@@ -12,23 +12,34 @@ const large = english(6001);
 const chinese = "望遠鏡".repeat(2000);
 const cards = result => result.assembly.items.filter(item => item.ref);
 
-function reader(documentCardBody, bodies, count = text => text.length, now = () => 0) {
-  return fixture({ count }, { size: 1, withLinkedCard: true, now, createService(deps) {
+function reader(documentCardBody, bodies, count = text => text.length, now = () => 0, order) {
+  return fixture({ count }, { size: order ? 2 : 1, withLinkedCard: true, now, createService(deps) {
     const { documentCards: store, contextRead } = deps.storage;
     const { get, cardsForMemories, visibilityInputs } = store;
     const { evidence } = contextRead;
     const original = ref => ref.type === "memory" ? ref : { ...ref, id: "field-notes" };
-    const variant = (card, id) => ({ ...card, id, body: bodies[Number(id)] ?? card.body });
-    store.cardsForMemories = async (...args) => (await cardsForMemories(...args)).flatMap(({ memoryId }) =>
-      bodies.map((_, i) => ({ memoryId, cardId: String(i) })));
+    const parent = id => "observation-" + id;
+    const variant = (card, id) => ({ ...card, id, body: bodies[Number(id)] ?? card.body,
+      ...(order && { title: "Log " + id,
+        ...(card.sourceMemories && { sourceMemories: [{ ...card.sourceMemories[0], id: parent(id) }] }) }),
+    });
+    store.cardsForMemories = async (...args) => order
+      ? bodies.map((_, i) => ({ memoryId: parent(i), cardId: String(i) }))
+      : (await cardsForMemories(...args)).flatMap(({ memoryId }) =>
+        bodies.map((_, i) => ({ memoryId, cardId: String(i) })));
     store.get = async (tx, scope, id) => variant(await get(tx, scope, "field-notes"), id);
     store.visibilityInputs = async (tx, scope, refs) =>
       (await visibilityInputs(tx, scope, refs.map(original))).map((row, i) =>
-        ({ ...row, sourceWithheld: false, card: variant(row.card, refs[i].id) }));
+        ({ ...row, sourceWithheld: false, card: variant(row.card, refs[i].id),
+          ...(order && { memoryStates: new Map([[parent(refs[i].id), row.memoryStates.get(parent(0))]]) }),
+        }));
     contextRead.evidence = async (tx, set, refs) =>
       (await evidence(tx, set, refs.map(original))).map((row, i) => row.type === "card"
-        ? { ...row, item: { ...variant(row.item, refs[i].id), ref: refs[i] } } : row);
-    return createMemoryService({ ...deps, documentCardBody });
+        ? { ...row, item: { ...variant(row.item, refs[i].id), ref: refs[i],
+          ...(order && { triggerMemoryRefs: [{ ...row.item.triggerMemoryRefs[0], id: parent(refs[i].id) }] }) } }
+        : order && row.ref.id === parent(0)
+          ? { ...row, receipts: [{ ...row.receipts[0], occurredAtMs: Date.UTC(2026, 0, 2) }] } : row);
+    return createMemoryService({ ...deps, contextReadOrder: order, documentCardBody });
   } });
 }
 
@@ -93,4 +104,44 @@ test("A2 deadline during the second trial rolls back both swaps", async () => {
 
 test("invalid document body mode is rejected", () => {
   assert.throws(() => reader("unknown", [middle]), { code: "invalid_input" });
+});
+
+for (const order of ["date", "rank"]) {
+  for (const size of [2, 1]) test(`whole ${order} order redeems ${size} linked cards`, async () => {
+    const bodies = ["a", "b"].slice(0, size).map(letter => "telescope\n" + letter.repeat(4200));
+    const { service } = reader("whole", bodies, text => Math.ceil(text.length / 2), undefined, order);
+    const result = await service.readContext(readSet, input);
+    assert.match(result.assembly.items[0].body, order === "rank" ? /observation 0/ : /observation 1/);
+    assert.equal(cards(result).length, size);
+    for (const item of cards(result)) {
+      const { title, page } = await service.fetchEvidence(readSet, { ref: item.ref });
+      assert.ok(item.body === title + "\n" + page.text, "whole body must match redeemed " + title);
+    }
+  });
+}
+
+test("rejected notice trial preserves the accepted snapshot room", async () => {
+  const first = "telescope\n" + "─".repeat(10000);
+  const trial = n => read("whole", [first, "telescope\n" + "界".repeat(n), "omitted"],
+    text => Math.ceil(text.length / 5));
+  // Locate the first three-byte increment that no longer fits with the notice.
+  // The plain variant still fits there, but not another 100 characters later.
+  let low = 9000, high = 12000;
+  assert.equal(cards(await trial(low))[1].excerpt, undefined);
+  assert.equal(cards(await trial(high))[1].excerpt, "Card excerpt.");
+
+  while (high - low > 1) {
+    const mid = Math.floor((low + high) / 2);
+    if (cards(await trial(mid))[1].excerpt) high = mid;
+    else low = mid;
+  }
+  assert.equal((await trial(low)).snapshot, null);
+  const accepted = await trial(high + 100);
+  const boundary = await trial(high);
+  assert.ok(boundary.assembly.omissions);
+  assert.equal(cards(boundary)[0].body, "Field Notes\n" + first);
+  assert.equal(cards(boundary)[1].excerpt, "Card excerpt.");
+  assert.deepEqual(boundary.assembly, accepted.assembly);
+  assert.ok(accepted.snapshot);
+  assert.ok(boundary.snapshot, "accepted pack still has room for its snapshot");
 });

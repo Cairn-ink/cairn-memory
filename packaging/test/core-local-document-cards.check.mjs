@@ -150,3 +150,131 @@ for (const mode of ['excerpt', 'whole']) {
     assert.ok(!JSON.stringify(found).includes(sentence));
   });
 }
+
+for (const order of ['date', 'rank']) {
+  for (const size of [2, 1]) test(`whole ${order} order redeems ${size} linked cards`, async t => {
+    const database = join(createTestWorkspace(t).path, 'ordered.sqlite');
+    await seed(database, { titleText: 'New', cards: ['west dome\n' + ' up'.repeat(2150)] });
+    const { storage, service, close } = await openStorage(database, undefined,
+      { contextReadOrder: order, contextReadDocumentCards: 'whole' });
+    t.after(close);
+    await storage.uow.run(owner, { pauseLock: true }, async tx => {
+      const date = Date.UTC(2026, 11, 3, 2, 10);
+      const text = 'The old equipment is in the west dome beside the stairs.';
+      const memory = await storage.memories.insert(tx, scope, {
+        text, textHash: 'sha256:' + sha256(text), kind: 'fact', origin: 'explicit', confidence: 1,
+        embedding: null, source: { kind: 'mcp', client: null, sessionId: null },
+      }, [{ client: 'fixture', sessionId: 'old', messageId: 'entry', role: 'user', excerpt: text, occurredAtMs: date }], date);
+      if (size === 1) return;
+      const body = 'west dome\n' + ' on'.repeat(2150);
+      await storage.documentCards.put(tx, scope, { scope, id: sha256('old'), title: 'Old', body,
+        contentHash: sha256(body), date, stale: [], sentences: [], origin: 'manual', sourceMessage: null,
+        sourceMemories: [{ id: memory.id, revision: memory.revision }] });
+    });
+    const { assembly } = await service.readContext(set, input);
+    assert.match(assembly.items[0].body, order === 'rank' ? /telescope/ : /old equipment/);
+    const cards = assembly.items.filter(item => item.ref);
+    assert.equal(cards.length, size);
+    for (const item of cards) {
+      const { title, page } = await service.fetchEvidence(set, { ref: item.ref });
+      assert.ok(item.body === title + '\n' + page.text, 'whole body must match redeemed ' + title);
+    }
+  });
+}
+
+test('C3 whole uses verified text even if a later store read would differ', async t => {
+  const database = join(createTestWorkspace(t).path, 'privacy.sqlite');
+  const { storage, service, close } = await privacyCard(database, 'whole');
+  t.after(close);
+  const sentinel = 'The unverified shutter is violet.';
+  const original = storage.documentCards.get;
+  let reads = 0;
+  const get = t.mock.method(storage.documentCards, 'get', async function (...args) {
+    const card = await original.apply(this, args);
+    // Qualification and final delivery both verify the card.
+    return ++reads <= 2 ? card : { ...card, body: card.body + '\n' + sentinel };
+  });
+  const { assembly } = await service.readContext(set, input);
+  assert.ok(!JSON.stringify(assembly).includes(sentinel), 'unverified store sentence reached the pack');
+  assert.ok(assembly.items[1].body === full);
+  assert.equal(get.mock.callCount(), 2, 'only qualification and delivery may load the card');
+});
+
+const authoredSentences = ['West dome observations.', 'The brass dial points north.', sentence];
+const observation = 'The wind rose' + ' up'.repeat(1500) + '.';
+const authoredBody = authoredSentences.join(' ' + observation + ' ');
+
+async function authoredCard(t, mode) {
+  const database = join(createTestWorkspace(t).path, 'authored.sqlite');
+  await seed(database, { cards: [authoredBody] });
+  const { storage, service, close } = await openStorage(database, undefined, { contextReadDocumentCards: mode });
+  t.after(close);
+  const id = sha256('0');
+  const read = () => service.readContext(set, input);
+  const find = () => service.findCandidates(set, search);
+  const fetch = args => service.fetchEvidence(set, args);
+  async function saveAndForget(text, writer = service) {
+    const source = { kind: 'mcp', client: null, sessionId: null };
+    const saved = await writer.save(scope, text, source);
+    assert.equal(saved.status, 'saved');
+    assert.ok(saved.item.text === text);
+    assert.equal((await writer.forget(scope, saved.item.id, source)).status, 'forgotten');
+  }
+  async function visibleCard(pack) {
+    const [memory, card] = pack.assembly.items;
+    assert.equal(memory.body, 'The telescope is in the west dome.');
+    assert.ok(card?.ref);
+    if (mode === 'whole') assert.ok(card.body === 'Observing log\n' + authoredBody);
+    else assert.equal(card.excerpt, 'Card excerpt.');
+    assert.ok((await find()).items.some(row => row.ref.id === id));
+    const pages = [];
+    let text = '', cursor;
+    do {
+      const args = { ref: card.ref, ...(cursor && { cursor }) };
+      pages.push(args);
+      const { page } = await fetch(args);
+      text += page.text;
+      cursor = page.nextCursor;
+    } while (cursor);
+    assert.ok(pages.length > 1 && text === authoredBody);
+    return { pages, text };
+  }
+  return { storage, id, read, find, fetch, saveAndForget, visibleCard };
+}
+
+for (const mode of ['excerpt', 'whole']) {
+  // Same owner, origin manual, sourceMessage null, no sentence bindings, parent visible.
+  // This records current behaviour while the same-text policy is pending.
+  // Expect this cell to flip when that policy lands.
+  test('C-a ' + mode + ' forget a separate sentence memory', async t => {
+    const { read, saveAndForget, visibleCard } = await authoredCard(t, mode);
+    await saveAndForget(sentence);
+    const pack = await read();
+    const { text } = await visibleCard(pack);
+    assert.equal(JSON.stringify(pack).includes(sentence), mode === 'whole');
+    assert.ok(text.includes(sentence));
+  });
+
+  test('C-b ' + mode + ' forget the full authored body', async t => {
+    const { storage, id, read, find, fetch, saveAndForget, visibleCard } = await authoredCard(t, mode);
+    const before = await read();
+    const { pages } = await visibleCard(before);
+    // SQLite also purges matching cards on erase. Replay the service's forget fact
+    // against the live card so read-time visibility has to block it independently.
+    const writer = await openStorage(join(createTestWorkspace(t).path, 'writer.sqlite'));
+    t.after(writer.close);
+    const write = t.mock.method(writer.storage.suppressions, 'writeFact');
+    await saveAndForget(authoredBody, writer.service);
+    const fact = write.mock.calls.map(call => call.arguments[1])
+      .find(row => row.origin === 'forget' && row.kind === 'text');
+    assert.ok(fact);
+    await seedFact(storage, fact);
+    const after = await read();
+    assert.deepEqual(after.assembly.items, before.assembly.items.slice(0, 1));
+    for (const result of [after, await find()]) {
+      const wire = JSON.stringify(result);
+      for (const marker of [id, observation, ...authoredSentences]) assert.ok(!wire.includes(marker));
+    }
+    for (const args of pages) await assert.rejects(fetch(args), { code: 'evidence_unavailable' });
+  });
+}

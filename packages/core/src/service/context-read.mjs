@@ -160,15 +160,20 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
 const WHOLE_MAX_TOKENS = 6000;
 const WHOLE_EXTRA_TOKENS = 6000;
 
-/** @param {Packed} packed @param {PackOptions} options @param {ReturnType<typeof meter>} metering */
-function expandLinkedCards(packed, { now, deadline, fitsBytes }, { limitedTokens, block }) {
+/** @param {Packed} packed @param {PackOptions} options
+ * @param {ReturnType<typeof meter>} metering @param {PackOptions["fitsBytes"]} fitsAlternate */
+function expandLinkedCards(packed, { now, deadline, fitsBytes }, { limitedTokens, block }, fitsAlternate) {
   let result = packed;
   let remaining = WHOLE_EXTRA_TOKENS;
-  for (const [i, card] of packed.selected.entries()) {
-    const { item } = card.evidence;
-    const detail = result.details[i];
+  // Selection stays in pick order even when rendering sorts parents by date.
+  for (const [i, detail] of packed.details.entries()) {
     const wire = packed.value.items[i];
-    if (!("linkedFrom" in detail) || !card.excerpted || item.type !== "card" || !("excerpt" in wire) || !wire.ref) continue;
+    if (!("linkedFrom" in detail) || !("excerpt" in wire) || !wire.ref) continue;
+    const key = assemblyRefKey(detail.ref);
+    const index = result.selected.findIndex(({ evidence }) => assemblyRefKey(evidence.item.ref) === key);
+    const card = result.selected[index];
+    if (!card?.excerpted || card.evidence.item.type !== "card") continue;
+    const { item } = card.evidence;
     if (now() >= deadline) return packed;
     const whole = item.body;
     if (limitedTokens(whole, WHOLE_MAX_TOKENS) > WHOLE_MAX_TOKENS) continue;
@@ -187,10 +192,10 @@ function expandLinkedCards(packed, { now, deadline, fitsBytes }, { limitedTokens
     details[i] = { ...detail, excerpted: false, body: { tokens: detail.body.tokens + added } };
     const diagnostics = { ...result.diagnostics, items: details };
     const selected = result.selected.slice();
-    selected[i] = { ...card, body, excerpted: false };
+    selected[index] = { ...card, body, excerpted: false };
     // Check the alternate notice first. Leave snapshot room priced for the actual response.
     const other = withOmissions(value, !value.omissions);
-    if (!fitsBytes(other, block(other, details), diagnostics, selected, packed.used) ||
+    if (!fitsAlternate(other, block(other, details), diagnostics, selected, packed.used) ||
         !fitsBytes(value, text, diagnostics, selected, packed.used)) continue;
     result = { ...result, value, details, diagnostics, selected };
     remaining -= added;
@@ -466,7 +471,13 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
       // Finish all delivery and deadline checks before trying optional swaps.
       if (documentCardBody === "whole" && linkedMeter && !hostedRead && packed.selected.length > deliveredMemories) {
         const room = compactSnapshotRoom;
-        const expanded = expandLinkedCards(packed, packing, linkedMeter);
+        const expanded = expandLinkedCards(packed, packing, linkedMeter, (...args) => {
+          // Only a successful check of the actual response may update snapshot room.
+          const acceptedRoom = compactSnapshotRoom;
+          const fits = packing.fitsBytes(...args);
+          compactSnapshotRoom = acceptedRoom;
+          return fits;
+        });
         if (expanded === packed) compactSnapshotRoom = room;
         packed = expanded;
       }
