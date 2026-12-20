@@ -1,5 +1,5 @@
 import { CoreError } from "../errors.mjs";
-import { coreDigest, coreFingerprintLabels, signBoundary, shingleGrams, signShingleGrams, textVariants } from "./fingerprint.mjs";
+import { coreDigest, coreFingerprintLabels, digestAliasInputs, signBoundary, shingleGrams, signShingleGrams, textVariants } from "./fingerprint.mjs";
 import { hasMaskEvidence, interiorMaskGrams, matchingAnchorSkips } from "./mask-evidence.mjs";
 import { lookupMaskSpellings } from "./mask-spelling-memo.mjs";
 import { redactCore, redactHostedCurrent, redactV1 } from "./redact.mjs";
@@ -160,8 +160,8 @@ export async function keyedExactText(raw, key) {
   return { digests, sentenceMacs };
 }
 
-/** @param {Signer} key @param {TextFact[]} facts */
-function prepareBoundaryFacts(key, facts) {
+/** @param {Signer} key @param {TextFact[]} facts @param {VerifiedSignatures} [verified] */
+function prepareBoundaryFacts(key, facts, verified) {
   const grams = new Set();
   let short = false;
   let exhaustive = false;
@@ -176,14 +176,26 @@ function prepareBoundaryFacts(key, facts) {
     exhaustive = true;
     break;
   }
-  return { grams, short, exhaustive };
+  // Compile the verified spellings once per signing domain. Coverage must
+  // include every stored shingle, even when the scan supplied other facts.
+  if (!exhaustive && grams.size && verified?.signer === key.signingKey) {
+    const possible = new Set();
+    const missing = new Set(grams);
+    for (const [gram, mac] of verified.macs) {
+      if (grams.has(mac)) possible.add(gram);
+      missing.delete(mac);
+    }
+    if (!missing.size) return { grams, short, exhaustive, possible };
+  }
+  return { grams, short, exhaustive, possible: undefined };
 }
 
 /** @typedef {ReturnType<typeof prepareBoundaryFacts>} BoundaryFacts */
+/** @typedef {{signer: CryptoKey, macs: ReadonlyMap<string, string>}} VerifiedSignatures */
 /** @typedef {{ targets: Set<string>, facts: TextFact[], prepared: WeakMap<CryptoKey, BoundaryFacts> }} Domain */
 
-/** @param {Parts} parts @param {Signer | undefined} key @param {BoundaryFacts} evidence */
-async function candidateRuns(parts, key, { grams, short, exhaustive }) {
+/** @param {Parts} parts */
+function joinSentences(parts) {
   const offsets = [];
   let joined = "";
   for (const { text, spaceBefore } of parts) {
@@ -191,6 +203,12 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
     offsets.push(joined.length);
     joined += text;
   }
+  return { joined, offsets };
+}
+
+/** @param {Parts} parts @param {Signer | undefined} key @param {BoundaryFacts} evidence */
+async function candidateRuns(parts, key, { grams, short, exhaustive, possible: known }) {
+  const { joined, offsets } = joinSentences(parts);
   // A Core fact can also carry prefixed MAC aliases or shingles of the
   // unredacted spelling. They are not proof about a transformed preimage.
   if (grams.size && (joined.includes("[redacted]") || joined.includes(coreFingerprintLabels.legacyExactPrefix))) {
@@ -204,9 +222,12 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
     const last = Array.from(text.slice(-8)).slice(-4);
     return last.length === 4 ? last.join("") : "";
   }) : [];
-  const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])];
-  const signed = key && distinct.length ? await signShingleGrams(distinct, key, coreFingerprintLabels) : [];
-  const possible = new Set(distinct.filter((_, index) => grams.has(signed[index])));
+  const possible = known ?? new Set();
+  if (!known && key && starts.length) {
+    const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])];
+    const signed = await signShingleGrams(distinct, key, coreFingerprintLabels);
+    distinct.forEach((gram, index) => { if (grams.has(signed[index])) possible.add(gram); });
+  }
   const lastStart = lastDistinctStart(parts);
   return (function* () {
     // Try shorter runs first. For legacy facts this prioritizes single
@@ -271,8 +292,9 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained, onLimi
     }
   }
   if (!domains.size) return;
-  /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed] */
-  return async (raw, keys, failClosed = true) => {
+  /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed]
+   * @param {VerifiedSignatures} [verified] */
+  return async (raw, keys, failClosed = true, verified) => {
     if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return retained ? "unavailable" : onLimit?.() ?? failClosed;
     const clean = cleanContent(raw);
     const normalized = clean.normalize("NFKC");
@@ -312,11 +334,11 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained, onLimi
           // Share only fact evidence within this matcher and signing domain.
           let evidence = key && prepared.get(key.signingKey);
           if (key && !evidence) {
-            evidence = prepareBoundaryFacts(key, facts);
+            evidence = prepareBoundaryFacts(key, facts, verified);
             prepared.set(key.signingKey, evidence);
           }
           // Retained signers have no shingle prefilter. Use the same bounded exhaustive scan.
-          evidence ??= { grams: new Set(), short: false, exhaustive: true };
+          evidence ??= { grams: new Set(), short: false, exhaustive: true, possible: undefined };
           for (const text of await candidateRuns(parts, key, evidence)) {
             if (seen.has(text)) continue;
             if (units < 200_000) {
@@ -342,14 +364,15 @@ export function keyedForgetPassages(scope, facts, hostedPrefix, retained, onLimi
   };
 }
 
-/** @param {Scope} scope @param {readonly TextFact[]} facts @param {{failClosed?: boolean, onLimit?: () => never}} [options] */
-export function forgetPassageMatcher(scope, facts, { failClosed, onLimit } = {}) {
-  return scopedPassageMatcher(scope, facts, { failClosed, onLimit });
+/** @param {Scope} scope @param {readonly TextFact[]} facts
+ * @param {{failClosed?: boolean, onLimit?: () => never, forgetText?: string}} [options] */
+export function forgetPassageMatcher(scope, facts, { failClosed, onLimit, forgetText } = {}) {
+  return scopedPassageMatcher(scope, facts, { failClosed, onLimit, forgetText });
 }
 
 /** @param {Scope} scope @param {readonly TextFact[]} facts
- * @param {{failClosed?: boolean, onLimit?: () => never, allOrigins?: boolean}} [options] */
-function scopedPassageMatcher(scope, facts, { failClosed = true, onLimit, allOrigins = false } = {}) {
+ * @param {{failClosed?: boolean, onLimit?: () => never, allOrigins?: boolean, forgetText?: string}} [options] */
+function scopedPassageMatcher(scope, facts, { failClosed = true, onLimit, allOrigins = false, forgetText } = {}) {
   const core = new Set();
   const hosted = new Set();
   for (const fact of facts) {
@@ -359,10 +382,23 @@ function scopedPassageMatcher(scope, facts, { failClosed = true, onLimit, allOri
       if (digest.alg === "sha256" && digest.keyId === null && digest.pipeline === "core") core.add(digest.value);
     }
   }
+  // Only the current write has the original text. Check the actual stored
+  // digests before using it, as an older spelling can survive in textHash.
+  const verified = new Map();
+  if ((core.size || hosted.size) && typeof forgetText === "string") {
+    const aliasHash = new StreamingSha256();
+    for (const text of new Set(digestAliasInputs(forgetText)
+      .filter(alias => alias.pipeline !== "engine-legacy").map(alias => alias.text))) {
+      if (!text) continue;
+      aliasHash.reset();
+      aliasHash.update(encoder.encode(text));
+      verified.set(Array.from(aliasHash.finish(), word => word.toString(16).padStart(8, "0")).join(""), text);
+    }
+  }
   const coreMatch = passageMatcher(core, raw => ({
     spellings: [redactCore(cleanContent(raw).normalize("NFKC"))], contextualSpelling: undefined,
-  }), failClosed, onLimit);
-  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed, onLimit);
+  }), failClosed, onLimit, verified);
+  const hostedMatch = passageMatcher(hosted, historicalSpellings, failClosed, onLimit, verified);
   if (!coreMatch) return hostedMatch;
   if (!hostedMatch) return coreMatch;
   return raw => coreMatch(raw) || hostedMatch(raw);
@@ -469,22 +505,31 @@ export const readTimePassageWithholding = (scope, facts, { failClosed, fingerpri
   return (/** @type {string} */ raw) => original(raw) || masked(raw);
 };
 
+/** Match only whole runs, with the same inter-sentence whitespace as the
+ * streaming matcher. A verified spelling needs no enumeration of run lengths.
+ * @param {Parts} parts @param {string[]} targets */
+function matchesKnownPassage(parts, targets) {
+  const { joined, offsets } = joinSentences(parts);
+  const ends = new Set(parts.map(({ text }, i) => offsets[i] + text.length));
+  return offsets.some(start => targets.some(target =>
+    ends.has(start + target.length) && joined.startsWith(target, start)));
+}
+
 /** @param {ReadonlySet<string>} digests
  * @param {(raw: string) => {spellings: Iterable<string>, contextualSpelling?: string}} spellingsFor
  * @param {boolean} [failClosed] @param {() => never} [onLimit]
+ * @param {ReadonlyMap<string, string>} [verified]
  * @returns {((raw: string) => boolean) | undefined}
  */
-function passageMatcher(digests, spellingsFor, failClosed = true, onLimit) {
+function passageMatcher(digests, spellingsFor, failClosed = true, onLimit, verified) {
   if (digests.size === 0) return undefined;
+  const targets = verified && [...digests].map(digest => verified.get(digest)).filter(text => text !== undefined);
   const prefixes = new Set([...digests].map(value => Number.parseInt(value.slice(0, 8), 16)));
 
-  return raw => {
-    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return onLimit?.() ?? failClosed;
+  function hashRuns() {
     const stream = new StreamingSha256();
     const copy = new StreamingSha256();
-    /** @param {ReturnType<typeof sentencesOf>} sentences */
-    function matches(sentences) {
-      if (sentences === null) return onLimit?.() ?? failClosed;
+    return (/** @type {Parts} */ sentences) => {
       const starts = sentences.map(({ text }) => encoder.encode(text));
       const tails = sentences.map(({ text, spaceBefore }, i) => spaceBefore ? encoder.encode(" " + text) : starts[i]);
       const lastStart = lastDistinctStart(sentences);
@@ -500,6 +545,16 @@ function passageMatcher(digests, spellingsFor, failClosed = true, onLimit) {
         }
       }
       return false;
+    };
+  }
+  const known = targets?.length === digests.size
+    ? (/** @type {Parts} */ parts) => matchesKnownPassage(parts, targets) : undefined;
+  return raw => {
+    if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return onLimit?.() ?? failClosed;
+    const compare = known ?? hashRuns();
+    /** @param {ReturnType<typeof sentencesOf>} sentences */
+    function matches(sentences) {
+      return sentences === null ? onLimit?.() ?? failClosed : compare(sentences);
     }
     const { spellings, contextualSpelling } = spellingsFor(raw);
     for (const spelling of spellings) {

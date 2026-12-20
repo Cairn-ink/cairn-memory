@@ -9,7 +9,7 @@ import { normalizeForHash, prepareCoreText } from "../../core/src/privacy/text.m
 import { forgetPassageMatcher, keyedForgetPassages, MAX_LEGACY_PASSAGE_SENTENCES } from "../../core/src/privacy/legacy-passages.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { isRegroupMaskMiss, maskDigest } from "./regroup-mask-cache.mjs";
-import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
+import { signFilteredShingles, verifiedForgetSignatures } from "./raw-text-fingerprints.mjs";
 
 /** @import { FactMatchRow, FingerprintKey, StoredFact } from "../../core/src/index.mjs" */
 /** @import { RawSegment, Scope } from "../../core/src/ports/index.d.ts" */
@@ -26,6 +26,7 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
  *   requireDigestKeys?: boolean,
  *   throwOnKeyFailure?: boolean | "forget",
  *   scanFingerprints?: RawScanFingerprints,
+ *   forgetText?: string,
  *   verifyGrams?: (keys: readonly FingerprintKey[]) => Promise<ReadonlySet<string> | undefined>,
  *   maskedRead?: (content: string, keys: readonly FingerprintKey[], address?: unknown) => Promise<MaskedTextVerdict>,
  *   regroupCache?: import("./regroup-mask-cache.mjs").RegroupMaskCache,
@@ -57,7 +58,7 @@ function exceedsSentenceCap(content) {
 
 /** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} options */
 export function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOnKeyFailure, requireDigestKeys,
-  scanFingerprints, verifyGrams, maskedRead, regroupCache, onLimit }) {
+  scanFingerprints, verifyGrams, forgetText, maskedRead, regroupCache, onLimit }) {
   const { owner } = scope;
   const policy = { hashSessionKey };
   const textFacts = facts.filter(({ fact }) => fact.kind === "text");
@@ -69,7 +70,7 @@ export function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, 
   const hasHostedMac = textFacts.some(({ fact }) =>
     fact.kind === "text" && fact.text.digests.some(digest => digest.alg === "hmac" && digest.pipeline === "hosted-v1"));
   const texts = textFacts.flatMap(({ fact }) => fact.kind === "text" ? [fact] : []);
-  const passage = forgetPassageMatcher(scope, texts, { onLimit });
+  const passage = forgetPassageMatcher(scope, texts, { onLimit, forgetText });
   const keyedPassage = keyedForgetPassages(scope, texts, HOSTED_FINGERPRINT_LABELS.legacyExactPrefix, undefined, onLimit);
   const full = texts.some(fact => fact.mode === "full" && !!fact.text.shingles?.length);
   // Share MACs across spellings and copies only within this batch and signing domain.
@@ -240,11 +241,12 @@ export function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, 
         }
         // Only a proven boundary hit is withheld. The existing resource checks below
         // own unavailable, which admission denies but a positive-only scan must ignore.
-        const boundary = await keyedPassage?.(content, activeKeys, false);
+        const boundary = await keyedPassage?.(content, activeKeys, false,
+          verifiedGrams && verifiedForgetSignatures(await verifiedGrams));
         if (boundary === true) return "withheld";
         if (boundary === "unavailable") return "unavailable";
         const matchPassage = positiveOnly && passage
-          ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false })) : passage;
+          ? (positivePassage ??= forgetPassageMatcher(scope, texts, { failClosed: false, forgetText })) : passage;
         if (matchPassage) {
           const withheld = passageKey && !positiveOnly
             ? preparedPassage(passageKey, content, () => matchPassage(content)) : matchPassage(content);

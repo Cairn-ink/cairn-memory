@@ -235,11 +235,18 @@ export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
   };
 }
 
+/** @param {readonly StoredFact[]} facts @param {ForgetFactTexts} [texts] */
+function currentForgetText(facts, texts) {
+  const id = facts.length === 1 && facts[0].factId;
+  return id ? texts?.get(id) : undefined;
+}
+
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
  * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
 export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
   const denies = forgottenSourceFilter(scope, facts, {
-    ...keys, scanFingerprints, verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
+    ...keys, scanFingerprints, forgetText: currentForgetText(facts, forgetTexts),
+    verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
   });
   if (!denies) return 0;
   const raw = await scanRawText(query, scope, { denies, record });
@@ -265,6 +272,7 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   /** @type {LedgerMatch | undefined} */
   const matchesForget = matchForget && (({ content, legacy_fingerprint }) => matchForget(content, legacy_fingerprint));
   const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints,
+    forgetText: currentForgetText(facts, options.forgetTexts),
     verifyGrams: grams && (() => Promise.resolve(grams)) });
   // Preserve an archived visible verdict if physical erasure removes the row before the ledger scan.
   /** @type {Set<string>} */
@@ -409,6 +417,9 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
   }
 }
 
+const LEDGER_WRITE_ADDRESSES = 2_000;
+const LEDGER_PATCH_UTF16 = 1_048_576;
+
 /** @param {Query} query @param {Scope} scope @param {readonly Session[]} sessions
  * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, messageIds?: Map<string, Set<string>>,
  *   ledgerSources?: MessageAddress[], denies?: SourceMatch, record?: RecordDenials, visibleBeforePurge?: Set<string>,
@@ -424,6 +435,44 @@ export async function scrubLedger(query, scope, sessions, {
   let ledgerBlanked = 0;
   let ledgerChanged = false;
   let denied = 0;
+  /** @type {MessageAddress[]} */
+  let withheld = [];
+  /** @type {MessageAddress[]} */
+  let removed = [];
+  /** @type {{client: string, event_id: string, body: string}[]} */
+  const patches = [];
+  let patchUnits = 0;
+
+  async function flush() {
+    // Record every denial before blanking any event in this batch.
+    const outboxOnly = await withoutArchivedSources(query, scope, withheld);
+    if (outboxOnly.length) denied += await record(outboxOnly);
+    withheld = [];
+    if (!patches.length) return;
+    if (patches.length === 1) {
+      // Avoid the array encoding overhead for an oversized event.
+      const { client, event_id, body } = patches[0];
+      await query(`UPDATE capture_events SET raw_request = $4::jsonb
+        WHERE user_id = $1 AND core_namespace IS NULL AND client = $2 AND event_id = $3`,
+      [scope.owner, client, event_id, body]);
+    } else {
+      await query(`UPDATE capture_events SET raw_request = patch.body::jsonb
+        FROM unnest($2::text[], $3::text[], $4::text[]) AS patch(client, event_id, body)
+        WHERE user_id = $1 AND core_namespace IS NULL
+          AND (capture_events.client, capture_events.event_id) = (patch.client, patch.event_id)`,
+      [scope.owner, patches.map(p => p.client), patches.map(p => p.event_id), patches.map(p => p.body)]);
+    }
+    ledgerChanged = true;
+    patches.length = 0;
+    patchUnits = 0;
+    await dropSourceQuantities(query, scope, removed);
+    // A matching capture copy is erasure evidence only if no Raw row survived at that address.
+    if (ledgerSources) {
+      for (const source of await withoutArchivedSources(query, scope, removed)) ledgerSources.push(source);
+    }
+    removed = [];
+  }
+
   /** @type {string | null} */
   let afterClient = null;
   /** @type {string | null} */
@@ -442,8 +491,6 @@ export async function scrubLedger(query, scope, sessions, {
     [scope.owner, afterClient, afterEvent, targets, !!(matches || denies), ...(namespace === null ? [] : [namespace])]);
     if (!rows.length) return { ledgerBlanked, ledgerChanged, denied };
     for (const chunk of chunksByBytes(rows, LEDGER_SCRUB_PAGE_BYTES)) {
-      /** @type {MessageAddress[]} */
-      const withheld = [];
       const { rows: payloads } = await query(`SELECT e.client, e.session_id, e.event_id, e.raw_request, e.core_outbox_metadata
         FROM capture_events e
         JOIN unnest($2::text[], $3::text[]) AS wanted(client, event_id)
@@ -456,9 +503,8 @@ export async function scrubLedger(query, scope, sessions, {
         const request = /** @type {{messages: LedgerMessage[]}} */ (decodeRequest(raw_request));
         const metadata = matches || messageIds || denies ? decodeRequest(core_outbox_metadata) : null;
         const ids = messageIds?.get(JSON.stringify([client, session_id]));
-        const removed = [];
-        /** @type {MessageAddress[]} */
-        const beforeBlank = [];
+        const eventWithheld = [];
+        const eventRemoved = [];
         let changed = false;
         for (const [index, message] of request.messages.entries()) {
           const messageId = metadata?.[index]?.id ?? message.id;
@@ -469,12 +515,12 @@ export async function scrubLedger(query, scope, sessions, {
           if (selected && denies && message.content !== "" && pgText(messageId) && messageId &&
               !visibleBeforePurge?.has(addressKey(source)) && (await matchesForget?.(message) || await denies({
                 ...source, content: message.content, occurredAtMs: metadata?.[index]?.occurredAtMs ?? null,
-              }))) (denialOnly ? withheld : beforeBlank).push(source);
+              }))) eventWithheld.push(source);
           if (denialOnly) continue;
           if (selected) {
             if (message.content !== "") {
               // Outbox IDs can escape characters that a ledger source's text column cannot store.
-              if (matches && pgText(messageId)) removed.push(source);
+              if (matches && pgText(messageId)) eventRemoved.push(source);
               message.content = "";
               ledgerBlanked++;
               changed = true;
@@ -491,23 +537,23 @@ export async function scrubLedger(query, scope, sessions, {
             changed = true;
           }
         }
+
+        // A small payload can expand into many source addresses. Keep events indivisible
+        // and flush an oversized event on its own, even within one fetch.
+        if (!changed && !eventWithheld.length) continue;
+        const body = !changed ? "" : legacy ? JSON.stringify(JSON.stringify(request)) : jsonbSource(request);
+        const addresses = Math.max(eventWithheld.length, eventRemoved.length);
+        if (Math.max(withheld.length, removed.length) + addresses > LEDGER_WRITE_ADDRESSES ||
+            patchUnits + body.length > LEDGER_PATCH_UTF16) await flush();
+        for (const source of eventWithheld) withheld.push(source);
+        for (const source of eventRemoved) removed.push(source);
         if (changed) {
-          const outboxOnly = await withoutArchivedSources(query, scope, beforeBlank);
-          if (outboxOnly.length) denied += await record(outboxOnly);
-          const patch = legacy ? JSON.stringify(JSON.stringify(request)) : jsonbSource(request);
-          await query(`UPDATE capture_events SET raw_request = $4::jsonb
-            WHERE user_id = $1 AND core_namespace IS NULL AND client = $2 AND event_id = $3`,
-          [scope.owner, client, event_id, patch]);
-          ledgerChanged = true;
+          patches.push({ client, event_id, body });
+          patchUnits += body.length;
         }
-        await dropSourceQuantities(query, scope, removed);
-        if (ledgerSources && removed.length) {
-          // A matching capture copy is erasure evidence only if no Raw row survived at that address.
-          ledgerSources.push(...await withoutArchivedSources(query, scope, removed));
-        }
+        if (addresses > LEDGER_WRITE_ADDRESSES || body.length > LEDGER_PATCH_UTF16) await flush();
       }
-      const outboxOnly = await withoutArchivedSources(query, scope, withheld);
-      if (outboxOnly.length) denied += await record(outboxOnly);
+      await flush();
     }
     ({ client: afterClient, event_id: afterEvent } = rows.at(-1));
   }

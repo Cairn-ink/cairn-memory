@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-c9fa69e352775d948336b01c222263e1c690566cc7e8d4cb5142e9ef61728ee5",
+  "engineId": "core-local-v1-747698a91d976d859cf7edb9e18ad099efbcde3b240505b7f79b52aaa8dd8959",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3113211,
-    "sha256": "ae65f6c34bd464d45292b692afc0531c9aa9517fe302801914de13159c74a6d3"
+    "bytes": 3113993,
+    "sha256": "c54d2afe6671e790ab0f26bf03217706aa97c4dffc075b0352f50c6d9e9b5e0b"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -123,7 +123,7 @@
     "packages/core/src/privacy/fact-match.mjs": "ec9dcb0ec6dda9b031433696f8e660b685122836e83ad863a4bdc27fd4e381f3",
     "packages/core/src/privacy/fingerprint.mjs": "2c18d4cccae2f6fcaf40ec5e52493cff22d73e6fd5f5ff822f4a0c858ed12a77",
     "packages/core/src/privacy/forget-steps.mjs": "404cb33d80def660424d7ae312f548eca76ebefd6cb73eeb14ab75a40776db3f",
-    "packages/core/src/privacy/legacy-passages.mjs": "c7a4fe6b73bc671d111612e03a76235c7efac4712faf1422aa4de81faf8d5770",
+    "packages/core/src/privacy/legacy-passages.mjs": "fd46c90bf0aa5497687629c13a8a23afa059b1001dd0e972e8cd510b684fc958",
     "packages/core/src/privacy/mask-evidence.mjs": "5698e582df884a5e94c3f50b3d6c9e158b9b8bcba47fabc768d7d9cdefd90bbe",
     "packages/core/src/privacy/mask-spelling-memo.mjs": "d96632a9ff213456aeaebaec55e2cd331e221c80dc2c8ce90f539a4cf01e6a97",
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
