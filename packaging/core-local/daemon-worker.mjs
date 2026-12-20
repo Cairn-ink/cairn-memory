@@ -31,12 +31,12 @@ async function reap(directory, paths, live, predecessor) {
 }
 
 async function run(args) {
-  const readerOptions = { allowLinkedCards: true, allowContextReadOrder: true };
+  const readerOptions = { allowLinkedCards: true, allowContextReadOrder: true, allowContextReadDocumentCards: true };
   const generation = managedGeneration(), vector = daemonVector(args, readerOptions);
   if (!generation || !vector.eligible) throw refuse('daemon_active_store');
-  const { path, namespace, contextReadLinkedCards, contextReadOrder } = vector.configuration;
+  const { path, namespace, contextReadLinkedCards, contextReadOrder, contextReadDocumentCards } = vector.configuration;
   const options = { database: path, owner: namespace.ownerId, project: namespace.projectId ?? undefined,
-    contextReadLinkedCards, contextReadOrder };
+    contextReadLinkedCards, contextReadOrder, contextReadDocumentCards };
   const store = await assertActiveAuthority(generation, options);
   const directory = await runtimeDirectory();
   await assertStoreLocation(path, directory);

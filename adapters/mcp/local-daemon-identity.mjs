@@ -32,7 +32,7 @@ export function canonical(value) {
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonical(value[key])).join(',') + '}';
 }
-export function daemonVector(args, { allowLinkedCards = false, allowContextReadOrder = false } = {}) {
+export function daemonVector(args, { allowLinkedCards = false, allowContextReadOrder = false, allowContextReadDocumentCards = false } = {}) {
   if (!Array.isArray(args)) return { eligible: false };
   const values = new Map(), switches = new Set(['--no-raw', '--no-raw-search', '--no-context-read']);
   for (let i = 0; i < args.length; i++) {
@@ -40,6 +40,7 @@ export function daemonVector(args, { allowLinkedCards = false, allowContextReadO
     if (values.has(flag)) return { eligible: false };
     if (switches.has(flag)) { values.set(flag, true); continue; }
     if ((flag === '--context-read-linked-cards' && allowLinkedCards && ['off', 'on', 'session'].includes(args[i + 1])) ||
+        (flag === '--context-read-document-cards' && allowContextReadDocumentCards && ['excerpt', 'whole'].includes(args[i + 1])) ||
         (flag === '--context-read-order' && allowContextReadOrder && ['date', 'rank'].includes(args[i + 1]))) {
       values.set(flag, args[++i]);
       continue;
@@ -57,6 +58,7 @@ export function daemonVector(args, { allowLinkedCards = false, allowContextReadO
     raw: !values.has('--no-raw'), rawSearch: !values.has('--no-raw-search'), contextRead: values.has('--no-context-read') ? false : 'context-read-v1',
     // Bind effective reader defaults so their explicit spellings share a daemon.
     ...(allowLinkedCards && { contextReadLinkedCards: values.get('--context-read-linked-cards') ?? 'session' }),
+    ...(allowContextReadDocumentCards && values.get('--context-read-document-cards') === 'whole' && { contextReadDocumentCards: 'whole' }),
     // Bind only the non-default order, so the default reader keeps its earlier identity.
     ...(allowContextReadOrder && values.get('--context-read-order') === 'date' && { contextReadOrder: 'date' }),
   } };
@@ -155,8 +157,8 @@ export async function engineBuild(root = packageRoot) {
 }
 export async function createIdentity(args, { key, environment = selectedEnvironment(), cwd,
   uid = process.getuid?.(), build, root = packageRoot, node = { executable: process.execPath, version: process.version, execArgv: process.execArgv },
-  protocol = DAEMON_PROTOCOL, filesystem, allowLinkedCards = false, allowContextReadOrder = false } = {}) {
-  const vector = daemonVector(args, { allowLinkedCards, allowContextReadOrder });
+  protocol = DAEMON_PROTOCOL, filesystem, allowLinkedCards = false, allowContextReadOrder = false, allowContextReadDocumentCards = false } = {}) {
+  const vector = daemonVector(args, { allowLinkedCards, allowContextReadOrder, allowContextReadDocumentCards });
   if (!vector.eligible) return vector;
   if (!Buffer.isBuffer(key) || key.length !== 32) throw refuse('daemon_identity_key');
   if (!Array.isArray(node.execArgv) || node.execArgv.some(arg => !['--no-warnings', '--experimental-sqlite'].includes(arg))) throw refuse('daemon_node_injection');

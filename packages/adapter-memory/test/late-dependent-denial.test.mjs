@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
 import test from "node:test";
-import { allDigests, coreDigest, factIncarnationBody } from "../../core/src/index.mjs";
+import { setTimeout as delay } from "node:timers/promises";
+import { allDigests, coreDigest, factIncarnationBody, FUSION_PRESETS, normalizeForHash } from "../../core/src/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 
 const echoCases = ["echo-single", "4a-mixed-echo"];
@@ -128,6 +129,19 @@ async function attach({ scope, storage, read, write }, w, visible) {
   }
 }
 
+// A vector-only probe cannot match while find falls back to lexical during a cache rebuild.
+async function waitForVectorCoverage({ storage, scope, read }, query) {
+  const readScope = { owner: scope.owner, namespaces: [scope.namespace] };
+  const embedding = vector(normalizeForHash(query));
+  const deadline = performance.now() + 10_000;
+  do {
+    const { coverage } = await read(tx => storage.vector.vector(tx, readScope, embedding, model, FUSION_PRESETS.hosted.pool));
+    if (coverage.complete === true) return;
+    await delay(10);
+  } while (performance.now() < deadline);
+  assert.fail("vector coverage incomplete after 10 s for " + scope.owner);
+}
+
 async function observe(context, phase, witnesses, visible, failures) {
   const { scope, service, semantic, storage, read, sibling, forgottenId, rawTurns } = context;
   const forbidden = context.forget ? [forgottenId, "automobile"] : [];
@@ -205,6 +219,7 @@ async function observe(context, phase, witnesses, visible, failures) {
   for (const w of witnesses) {
     for (const [kind, api] of [["lexical", service], ["vector", semantic]]) {
       const query = kind === "lexical" ? w.marker : w.marker + "vectorprobe";
+      if (visible && kind === "vector" && storage.vector) await waitForVectorCoverage(context, query);
       await check("find." + kind, () => pages(cursor => api.find(scope, query, {
         kinds: ["memory"], limit: 1, cursors: cursor === null ? {} : { memory: cursor },
       }), page => page.layers.memory.nextCursor), results => {

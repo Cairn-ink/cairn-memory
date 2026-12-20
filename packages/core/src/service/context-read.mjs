@@ -14,7 +14,7 @@ import { entry } from "./entry.mjs";
 /** @import { CallOptions, ClockAndHash,
   ContextLedgerDiagnostics, ContextLedgerErrorStage, ContextReadChannel, ContextReadError, ContextReadRef, ContextReadSet,
   MemoryService, ReadCompactContextInput, ReadCompactContextV2Input, ReadContextInput, ReadContractStorage } from "../ports/index.d.ts" */
-/** @import { AssemblyDiagnostics, PackOptions, Projection } from "./context-read-pack.mjs" */
+/** @import { AssemblyDiagnostics, Packed, PackOptions, Projection } from "./context-read-pack.mjs" */
 /** @import { LedgerCheck, LedgerReading, LedgerSelection } from "./context-read-assembly-evidence.mjs" */
 /** @import { KeylessMemoryServiceDeps } from "./index.d.mts" */
 /** @typedef {KeylessMemoryServiceDeps["storage"] & Partial<Pick<ReadContractStorage, "quantityLedger" | "memories" | "documentCards">>} KeylessStorage */
@@ -157,16 +157,63 @@ async function beforeLedgerDeadline(now, deadline, signal, waitForStore, attempt
   }
 }
 
+const WHOLE_MAX_TOKENS = 6000;
+const WHOLE_EXTRA_TOKENS = 6000;
+
+/** @param {Packed} packed @param {PackOptions} options
+ * @param {ReturnType<typeof meter>} metering @param {PackOptions["fitsBytes"]} fitsAlternate */
+function expandLinkedCards(packed, { now, deadline, fitsBytes }, { limitedTokens, block }, fitsAlternate) {
+  let result = packed;
+  let remaining = WHOLE_EXTRA_TOKENS;
+  // Selection stays in pick order even when rendering sorts parents by date.
+  for (const [i, detail] of packed.details.entries()) {
+    const wire = packed.value.items[i];
+    if (!("linkedFrom" in detail) || !("excerpt" in wire) || !wire.ref) continue;
+    const key = assemblyRefKey(detail.ref);
+    const index = result.selected.findIndex(({ evidence }) => assemblyRefKey(evidence.item.ref) === key);
+    const card = result.selected[index];
+    if (!card?.excerpted || card.evidence.item.type !== "card") continue;
+    const { item } = card.evidence;
+    if (now() >= deadline) return packed;
+    const whole = item.body;
+    if (limitedTokens(whole, WHOLE_MAX_TOKENS) > WHOLE_MAX_TOKENS) continue;
+    if (now() >= deadline) return packed;
+    const body = item.title ? item.title + "\n" + whole : whole;
+    const items = result.value.items.slice();
+    items[i] = { date: wire.date, body, ref: wire.ref };
+    const value = { ...result.value, items };
+    const baseline = limitedTokens(block(result.value, result.details), Infinity);
+    if (now() >= deadline) return packed;
+    const text = block(value, result.details);
+    const added = Math.max(0, limitedTokens(text, baseline + remaining) - baseline);
+    if (now() >= deadline) return packed;
+    if (added > remaining) continue;
+    const details = result.details.slice();
+    details[i] = { ...detail, excerpted: false, body: { tokens: detail.body.tokens + added } };
+    const diagnostics = { ...result.diagnostics, items: details };
+    const selected = result.selected.slice();
+    selected[index] = { ...card, body, excerpted: false };
+    // Check the alternate notice first. Leave snapshot room priced for the actual response.
+    const other = withOmissions(value, !value.omissions);
+    if (!fitsAlternate(other, block(other, details), diagnostics, selected, packed.used) ||
+        !fitsBytes(value, text, diagnostics, selected, packed.used)) continue;
+    result = { ...result, value, details, diagnostics, selected };
+    remaining -= added;
+  }
+  return now() >= deadline ? packed : result;
+}
+
 /** @param {{ storage: KeylessStorage | ReadContractStorage, clock: ClockAndHash,
  * find: CandidateMethods["findForAssembly"], startEmbedding?: CandidateMethods["startAssemblyEmbedding"],
  * fetch: ReturnType<typeof import("./context-read-assembly-evidence.mjs").fetchForAssembly>,
  * includeCompactItemRank?: boolean, compactOrder?: PackOptions["compactOrder"],
- * sessionLinkedCards?: boolean,
+ * documentCardBody?: "excerpt" | "whole", sessionLinkedCards?: boolean,
  * calendarReading?: boolean,
  * counter?: KeylessMemoryServiceDeps["contextReadCounter"], format?: KeylessMemoryServiceDeps["contextReadFormat"] }} deps
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
-  includeCompactItemRank = false, compactOrder = "date", sessionLinkedCards = false }) {
+  includeCompactItemRank = false, compactOrder = "date", documentCardBody = "excerpt", sessionLinkedCards = false }) {
+  if (documentCardBody !== "excerpt" && documentCardBody !== "whole") throw new CoreError("invalid_input");
   const repeatable = counter?.repeatable === true;
   const compactBlockParts = counter?.compactBlockParts?.bind(counter);
   const compactMaxItems = compactBlockParts ? COMPACT_MEMORY_MAX_ITEMS : COMPACT_MEMORY_LEGACY_MAX_ITEMS;
@@ -421,6 +468,19 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
         snapshot = await deliver(packed, signal);
       }
       if (includeLinkedCards && compactOrder === "rank") packed = (linkedMeter ?? meter(packing)).rankCompact(packed);
+      // Finish all delivery and deadline checks before trying optional swaps.
+      if (documentCardBody === "whole" && linkedMeter && !hostedRead && packed.selected.length > deliveredMemories) {
+        const room = compactSnapshotRoom;
+        const expanded = expandLinkedCards(packed, packing, linkedMeter, (...args) => {
+          // Only a successful check of the actual response may update snapshot room.
+          const acceptedRoom = compactSnapshotRoom;
+          const fits = packing.fitsBytes(...args);
+          compactSnapshotRoom = acceptedRoom;
+          return fits;
+        });
+        if (expanded === packed) compactSnapshotRoom = room;
+        packed = expanded;
+      }
       // A quoted snapshot replaces the four bytes of the null placeholder.
       return { packed, snapshot: typeof snapshot === "string" &&
         (!compact || snapshot.length - 2 <= compactSnapshotRoom) ? snapshot : null };
