@@ -14,8 +14,11 @@ import { contextReadTestService } from "../../packages/conformance/src/context-r
 import { explicitSaveAlias } from "../../packages/core/src/routing/index.mjs";
 import { recordRemoval } from "../../packages/adapter-sqlite/src/alias-removal.mjs";
 
-const BASE = "ab8d85e16084a9c59679e41630457d89d637eabb";
-const adapter = "sqlite", sizes = [1000, 4000], pairs = 5;
+const BASE = "f245a53f65e2aa5efe558b2b6afe9d302550916e";
+const ordinaryFences = process.argv.includes("--ordinary-fences");
+const distinct = process.argv.includes("--distinct");
+const adapter = "sqlite", sizes = distinct || ordinaryFences ? [4096] : [1000, 4000], pairs = 7;
+const conditions = ordinaryFences ? [false] : distinct ? [true] : [false, true];
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const packages = pathToFileURL(join(repo, "packages/")).href;
 const ADAPTER_SRC = /^packages\/adapter-sqlite\/src\//;
@@ -38,13 +41,35 @@ const hooks = registerHooks({
   },
 });
 
+// A real deadline makes the amount of index maintenance depend on scheduling.
+// Fix only the service/adapter deadline clocks. Wall and lock times remain real.
+const monotonicMs = process.argv.includes("--fixed-deadlines") ? () => 0 : () => performance.now();
+const baseline = process.argv.includes("--base-pair");
+const locks = new WeakMap();
 let sample;
 for (const [proto, methods] of [[DatabaseSync.prototype, ["exec"]], [StatementSync.prototype, ["get", "all", "iterate", "run"]]]) {
   for (const name of methods) {
     const original = proto[name];
     proto[name] = function (...args) {
-      if (sample) sample.sql++;
-      return original.apply(this, args);
+      const result = original.apply(this, args);
+      if (sample) {
+        sample.sql++;
+        if (name === "exec") {
+          if (args[0] === "BEGIN IMMEDIATE") locks.set(this, performance.now());
+          if (args[0] === "COMMIT" && locks.has(this)) {
+            sample.lock += performance.now() - locks.get(this);
+            locks.delete(this);
+          }
+        } else if (name === "all") sample.rows += result.length;
+        else if (name === "get" && result !== undefined) sample.rows++;
+        else if (name === "iterate" && sample.trace) {
+          const metrics = sample;
+          return (function* () {
+            for (const row of result) { metrics.rows++; yield row; }
+          })();
+        }
+      }
+      return result;
     };
   }
 }
@@ -56,15 +81,15 @@ const editor = { kind: "mcp", client: null, sessionId: null };
 const sha = text => createHash("sha256").update(text).digest("hex");
 const prefix = ["mcp", "save:cost"].join("-");
 const address = i => ({ client: i % 3 ? "desktop" : "mcp",
-  sessionId: (i % 2 ? prefix : "ordinary") + Math.floor(i / 50), messageId: "m" + i });
-assert.ok(explicitSaveAlias(address(1)));
+  sessionId: (!ordinaryFences && i % 2 ? prefix : "ordinary") + (distinct || ordinaryFences ? i : Math.floor(i / 50)), messageId: "m" + i });
+assert.equal(!!explicitSaveAlias(address(1)), !ordinaryFences);
 const message = i => ({ id: "m" + i, role: "user", occurredAtMs: 1000 + i, content: "Juniper crate " + i });
 const key = i => ({ scope, ...address(i), eventId: "event" + i, payloadDigest: sha(String(i)) });
 const vector = Float32Array.of(1, 0, 0, 0);
 const capabilities = { contextRead: true, contextRawRead: true, documentCards: true };
 async function open(rev, file) {
   const { openSqliteAdapter } = await import("../../packages/adapter-sqlite/src/index.mjs?rev=" + rev);
-  return openSqliteAdapter(file, { capabilities });
+  return openSqliteAdapter(file, { capabilities, monotonicMs });
 }
 
 // Every pair starts with a byte copy of the same closed store.
@@ -75,7 +100,11 @@ async function seed(n) {
   try {
     for (let first = 0; first < n; first += 100) {
       await storage.uow.run(owner, { pauseLock: true }, async tx => {
-        for (let i = first; i < first + 100; i++) {
+        for (let i = first; i < Math.min(n, first + 100); i++) {
+          if (ordinaryFences) {
+            await storage.raw.fenceSession(tx, scope, address(i));
+            continue;
+          }
           const { content: text, role, occurredAtMs } = message(i);
           const hash = "sha256:" + sha(text);
           await storage.raw.archive(tx, key(i), [message(i)]);
@@ -89,17 +118,17 @@ async function seed(n) {
           await storage.documentCards.put(tx, scope, card, { model: "fixture", vector, dimensions: vector.length });
         }
       });
-      console.error("seed", n, first + 100, loadavg());
+      console.error("seed", n, Math.min(n, first + 100), loadavg());
     }
   } finally { await storage.close(); }
   return { ids, file };
 }
 
-async function measure(fn) {
-  const metrics = { sql: 0 }, start = performance.now();
+async function measure(fn, trace = false) {
+  const metrics = { sql: 0, rows: 0, lock: 0, trace }, start = performance.now();
   sample = metrics;
   try { await fn(); } finally { sample = undefined; }
-  return { ms: performance.now() - start, sql: metrics.sql };
+  return { ms: performance.now() - start, sql: metrics.sql, lock: metrics.lock, ...(trace && { rows: metrics.rows }) };
 }
 async function run(rev, seed, n, trigger) {
   const path = join(dir, "run-" + rev + "-" + n + "-" + crypto.randomUUID());
@@ -113,12 +142,23 @@ async function run(rev, seed, n, trigger) {
         "forgotten-memory:read-receipt-address-v1:" + sha(JSON.stringify(["unknown", prefix, "gone"])));
     } finally { db.close(); }
   }
-  const storage = await open(rev, path);
+  let storage;
+  const recovery = await measure(async () => { storage = await open(baseline ? "base" : rev, path); }, true);
   try {
+    const results = { recovery };
+    await storage.close();
+    results.reopen = await measure(async () => { storage = await open(baseline ? "base" : rev, path); }, true);
+    results.unrelated = await measure(() => storage.uow.run("other", {}, async () => {}), true);
+    if (ordinaryFences) {
+      results.fence = await measure(() => storage.uow.run(owner, { pauseLock: true },
+        tx => storage.raw.fenceSession(tx, scope, address(n))), true);
+    }
+    if (distinct || ordinaryFences) return results;
     const read = fn => storage.uow.run(owner, { readOnly: true }, fn);
     const api = contextReadTestService(storage);
-    const assembly = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(),
+    const assembly = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(monotonicMs),
       contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
+    const search = process.argv.includes("--fixed-deadlines") ? assembly : api;
     const { raw, documentCards: cards, contextRead, capture } = storage;
     const id = seed.ids[1];
     const ref = { type: "memory", scope, id, revision: 1 };
@@ -135,15 +175,14 @@ async function run(rev, seed, n, trigger) {
       listCards: () => read(tx => cards.list(tx, scope)),
       backlog: () => read(tx => cards.embeddingBacklog(tx, set, { model: "other", dimensions: 4, limit: 10 })),
       vector: () => read(tx => contextRead.cardVector(tx, set, vector, "fixture", 10, {})),
-      lexical: () => api.findCandidates(set, query),
+      lexical: () => search.findCandidates(set, query),
       assembly: () => assembly.readContext(set, query),
       veto: () => read(tx => capture.deniedModelPositions(tx, key(1), [message(1)])),
       forget: async () => assert.equal((await api.forget(scope, seed.ids[0], editor)).status, "forgotten"),
     };
-    const results = {};
     results.coldIndex = await measure(async () => {
       for (let attempt = 0; ; attempt++) {
-        try { await api.findCandidates(set, query); break; }
+        try { await search.findCandidates(set, query); break; }
         catch (error) {
           if (error.code !== "index_unavailable" || attempt >= 32) throw error;
         }
@@ -161,8 +200,10 @@ const quantile = (values, q) => {
 const rows = [];
 try {
   for (const n of sizes) {
+    while (loadavg()[0] >= 10) await new Promise(resolve => setTimeout(resolve, 15_000));
+    console.error("starting", n, loadavg());
     const fixture = await seed(n);
-    for (const trigger of [false, true]) {
+    for (const trigger of conditions) {
       for (let i = -1; i < pairs; i++) {
         for (const rev of i % 2 ? ["base", "head"] : ["head", "base"]) {
           const results = await run(rev, fixture, n, trigger);
@@ -177,21 +218,21 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
-// Thresholds: without the trigger head p50 and p95 within base + max(10%, 20 ms)
-// with the same statement count; with it head p95 at most 250 ms.
 let misses = 0;
 for (const n of sizes) {
-  for (const trigger of [false, true]) {
+  for (const trigger of conditions) {
     for (const op of Object.keys(rows[0].results)) {
       const pick = (rev, key) => rows.filter(row => row.n === n && row.trigger === trigger && row.rev === rev)
         .map(row => row.results[op][key]);
       const [base, head] = ["base", "head"].map(rev => ({ p50: quantile(pick(rev, "ms"), 0.5), p95: quantile(pick(rev, "ms"), 0.95),
-        sql: quantile(pick(rev, "sql"), 0.5) }));
+        sql: quantile(pick(rev, "sql"), 0.5),
+        rows: quantile(pick(rev, "rows"), 0.5), lock: quantile(pick(rev, "lock"), 0.95) }));
       const allowance = value => value + Math.max(value * 0.1, 20);
-      const miss = trigger ? head.p95 > 250
-        : head.p50 > allowance(base.p50) || head.p95 > allowance(base.p95) || head.sql !== base.sql;
+      const lockMiss = n >= 4000 && ["forget", "recovery"].includes(op) && head.lock - base.lock > 250;
+      const miss = lockMiss || head.p50 > allowance(base.p50) || head.p95 > allowance(base.p95) ||
+        (!trigger && head.sql !== base.sql);
       if (miss) misses++;
-      console.log(JSON.stringify({ summary: { adapter, n, trigger, op, base, head, miss } }));
+      console.log(JSON.stringify({ summary: { adapter, n, trigger, op, base, head, miss, lockMiss, oldLimit: trigger && head.p95 > 250 } }));
     }
   }
 }

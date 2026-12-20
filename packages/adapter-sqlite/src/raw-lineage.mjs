@@ -1,3 +1,4 @@
+import { aliasClue } from "./alias-removal.mjs";
 import { createHmac } from "node:crypto";
 import { visibilityStatement } from "./port-scope.mjs";
 import { CoreError, factHidesRow } from "@cairn-ink/core";
@@ -138,6 +139,7 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
 
     /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly CaptureMessage[]} messages */
     record(db, scope, session, messages) {
+      if (messages.length) aliasClue(db, scope, session);
       const insert = db.prepare(`INSERT INTO cairn_raw_anchors
         (owner_id, client_key, message_tag, namespace_key, session_tag, session_hash, proof)
         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);

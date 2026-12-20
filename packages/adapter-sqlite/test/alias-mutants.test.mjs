@@ -40,3 +40,36 @@ for (const [name, module, before, after, suite, failure] of substitutions) {
       (line.includes("not ok") || line.includes("error:"))), log);
   });
 }
+
+// Inject the new call site into the guard's source reader only. Neither
+// deferred adapter is changed or executed by these static checks.
+for (const [name, target, addition, failure] of [
+  ["planner", "adapter-memory", 'export * from "../../adapter-sqlite/src/migrate/plan.mjs";', "only SQLite migration"],
+  ["memory", "adapter-memory", 'save({ client: "desktop", sessionId: "mcp-save:test" });', "reserved address accepted"],
+  ["postgres", "adapter-postgres", 'save({ client: "desktop", sessionId: "mcp-save:test" });', "reserved address accepted"],
+  ["correction", "core", "service.correct(scope, id, revision, text, editor, { receipt });", "Review correction options"],
+]) {
+  test("deferral guard rejects a new " + name + " path", () => {
+    const loader = `
+      import fs from "node:fs";
+      import { syncBuiltinESMExports } from "node:module";
+      const read = fs.readFileSync;
+      fs.readFileSync = function(file, ...args) {
+        const source = read.call(this, file, ...args);
+        if (file instanceof URL && file.pathname.endsWith("/packages/${target}/src/index.mjs")) {
+          console.error("injected ${name}");
+          return source + "\\n" + ${JSON.stringify(addition)};
+        }
+        return source;
+      };
+      syncBuiltinESMExports();`;
+    const child = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(loader),
+      "--test", "--test-reporter=tap", "--test-name-pattern=only SQLite migration|hosted engine",
+      fileURLToPath(new URL("./alias-deferral.test.mjs", import.meta.url))],
+    { encoding: "utf8", env: { ...process.env, NODE_TEST_CONTEXT: undefined } });
+    const log = child.stdout + child.stderr;
+    console.log(name, "rc", child.status);
+    assert.equal(child.status, 1, log);
+    assert.ok(log.includes("injected " + name) && log.includes(failure), log);
+  });
+}

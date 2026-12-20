@@ -1,3 +1,4 @@
+import { aliasClue } from "./alias-removal.mjs";
 import { CoreError, isErrorCode } from "@cairn-ink/core";
 import { finishCapture, validateFinishItems } from "./capture-finish.mjs";
 import { addressReceipt } from "./context-raw-read.mjs";
@@ -213,6 +214,7 @@ function assertUnpaused(db, owner) {
  * @param {bigint | null} expires @param {string | null} positions @param {string | null} proofs
  */
 function insertClaim(db, key, status, expires, positions, proofs) {
+  aliasClue(db, key.scope, key);
   return db.prepare(`INSERT INTO cairn_capture_claims
     (${identityColumns}, namespace_key, session_key, payload_digest, status, token, expires_at_ms, source_positions, source_proofs)
     VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'leased' THEN lower(hex(randomblob(16))) END, ?, ?, ?) RETURNING token`)

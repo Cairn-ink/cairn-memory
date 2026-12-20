@@ -1,11 +1,15 @@
 // Checks the packaged local CLI argument boundary, MCP save and correction
-// calls, hook input to wire identity, and the receipt rows produced by the
-// setup cutover planner. Hosted engine modules must not add correction calls.
+// calls and hook input to wire identity. Legacy addresses may pass cutover.
+// Check literal module edges to both copies of the SQLite planner in JS
+// sources, including re-exports, dynamic imports and require. Computed paths
+// and third-party dependencies are outside this check. In the shared core and
+// both deferred adapters reject literal reserved addresses without a proven
+// MCP client and correction calls supplying options. Dynamic addresses passed
+// directly by third-party service callers are outside this boundary.
 // This does not run an installer, a provider, or the cloud repository. Check
 // the cloud's own callers manually before every engine repin. Low-level
 // adapter ports intentionally accept arbitrary addresses for compatibility.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,12 +21,10 @@ import { parse } from "../../../tools/testing/vendor/acorn/acorn.mjs";
 import { callTool } from "../../../packaging/core-local/wire-tools.mjs";
 import { hookSelection } from "../../../packaging/core-local/capture-input.mjs";
 import { loadIdentity } from "../../../packaging/core-local/capture-state.mjs";
-import { planMigration } from "../src/migrate/plan.mjs";
 
 const root = new URL("../../../", import.meta.url);
 const sessionId = "mcp-save:manual", client = "codex";
 const scope = { owner: "local", namespace: null };
-const sha = value => createHash("sha256").update(value).digest("hex");
 function check(address) {
   assert.notEqual(explicitSaveAlias(address), "mcp", "reserved address accepted for " + address.client);
 }
@@ -56,20 +58,29 @@ for (const client of ["codex", "claude-code"]) {
     check({ client, sessionId: identity.wireSessionId });
   });
 }
-test("cutover receipt writer excludes reserved non-MCP addresses", () => {
-  const time = "2026-01-01T00:00:00.000Z";
-  const content = "A garden note.";
-  const plan = planMigration({
-    memories: [{ owner_id: scope.owner, scope: "personal", project_id: "", id: "note", revision: 1n,
-      created_at: time, updated_at: time, content, kind: "fact", origin: "explicit", confidence: 1,
-      fingerprint: sha(content.toLowerCase()), deleted: 0n }],
-    receipts: [{ id: "receipt", memory_id: "note", client, session_id: sessionId, event_id: "turn",
-      role: "user", excerpt: content, created_at: time, receipt_key: sha(content) }],
-    archive: { spans: new Map() }, placement: { topics: [], conflicts: [], completed: [] },
-    denials: [], namespaceEpochs: [], history: [], episodeControls: [], consent: [], rawControls: [],
-    hiddenReceiptIds: [], admissions: [], registered: [], rawPrivacy: null, forgottenReceiptAddresses: [],
-  });
-  for (const row of plan.receiptRows) check(JSON.parse(row.at(-1)));
+test("only SQLite migration modules import the legacy planner", () => {
+  const migration = "packages/adapter-sqlite/src/migrate/";
+  const roots = [migration, "packages/setup/runtime/cutover/files/" + migration];
+  const importers = new Set();
+  function inspect(dir) {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (/held|sealed|untouched|withheld|a89|credential|^\.|^node_modules$/i.test(entry.name)) continue;
+      const url = new URL(entry.name, dir);
+      if (entry.isDirectory()) inspect(new URL(url.href + "/"));
+      if (!entry.isFile() || !/\.[cm]?js$/.test(entry.name)) continue;
+      const source = readFileSync(url, "utf8");
+      if (!source.includes("plan.mjs") && !source.includes("planMigration")) continue;
+      walk(parse(source, { sourceType: "module", ecmaVersion: "latest" }), node => {
+        const arg = node.type === "CallExpression" && node.callee.name === "require"
+          ? node.arguments[0] : node.source;
+        const spec = arg?.type === "Literal" ? arg.value : arg?.quasis?.length === 1 && arg.quasis[0].value.cooked;
+        if (typeof spec !== "string" || !new URL(spec, url).pathname.endsWith("/" + migration + "plan.mjs")) return;
+        importers.add(url.href.slice(root.href.length));
+      });
+    }
+  }
+  inspect(root);
+  assert.deepEqual([...importers].sort(), roots.flatMap(dir => [dir + "index.mjs", dir + "placement.mjs"]).sort());
 });
 
 function walk(node, visit) {
@@ -90,6 +101,12 @@ function scan(dir) {
       if (n.type === "VariableDeclarator" && n.init?.property?.name === "correct") names.add(n.id.name);
     });
     walk(ast, n => {
+      if (n.type === "ObjectExpression") {
+        const field = key => n.properties.find(p => (p.key?.name ?? p.key?.value) === key)?.value;
+        const session = field("sessionId") ?? field("session_id");
+        const id = session?.type === "Literal" ? session.value : session?.quasis?.[0]?.value.cooked;
+        if (typeof id === "string") check({ client: field("client")?.value, sessionId: id });
+      }
       if (n.type !== "CallExpression") return;
       const method = n.callee.property?.name ?? n.callee.property?.value ?? n.callee.name;
       if (names.has(method)) assert.ok(n.arguments.length < 6 && !n.arguments.some(a => a.type === "SpreadElement"),
@@ -97,6 +114,6 @@ function scan(dir) {
     });
   }
 }
-test("hosted engine does not supply correction receipts", () => {
-  for (const dir of ["packages/adapter-postgres/src/", "packages/core/src/"]) scan(new URL(dir, root));
+test("hosted engine avoids reserved non-MCP addresses and correction receipts", () => {
+  for (const dir of ["packages/adapter-postgres/src/", "packages/adapter-memory/src/", "packages/core/src/"]) scan(new URL(dir, root));
 });

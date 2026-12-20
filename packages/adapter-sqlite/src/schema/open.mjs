@@ -4,7 +4,7 @@ import { CoreError } from "@cairn-ink/core";
 import { toSqliteError } from "../errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "../migrate/guard.mjs";
 import { readMigratedControls } from "../migrate/capture-controls.mjs";
-import { recoverAliases } from "../alias-removal.mjs";
+import { checkpointAliases, loadAliasScopes, recoverAliases, recoveryProjection, resolveClues } from "../alias-removal.mjs";
 import { olderStoreClients, sessionHasher, repairMigratedReceiptDenials } from "../suppressions.mjs";
 import { openAdapterUnitOfWork } from "../uow.mjs";
 import { CONTEXT_READ_TABLES, installContextReadSchema } from "./context-read.mjs";
@@ -26,15 +26,16 @@ export const vectorlessVersion = 9;
 export const cardVectorVersion = 10;
 
 /** @param {Reader} db */
-function readStoreIdentity(db) {
-  const identities = db.prepare("SELECT singleton, store_id, session_hash_key FROM cairn_store LIMIT 2").all();
+function readStoreIdentity(db, probe = false) {
+  const identities = db.prepare(`SELECT singleton, store_id, session_hash_key ${probe ? recoveryProjection : ""}
+    FROM cairn_store LIMIT 2`).all();
   const [identity] = identities;
   if (identities.length !== 1 || identity.singleton !== 1 ||
       typeof identity.store_id !== "string" || !identity.store_id ||
       typeof identity.session_hash_key !== "string" || !/^[0-9a-f]{64}$/u.test(identity.session_hash_key)) {
     throw new CoreError("storage_error");
   }
-  return { storeId: identity.store_id, sessionHashKey: identity.session_hash_key };
+  return { storeId: identity.store_id, sessionHashKey: identity.session_hash_key, aliasScopes:String(identity.alias_scopes ?? "[]") };
 }
 
 /** @param {Reader} db */
@@ -58,7 +59,7 @@ export function readSupportedStoreVersion(db) {
 /** Return the identity for an attested store, or null for an empty store.
  * @param {Reader} db
  */
-export function classifyStore(db) {
+export function classifyStore(db, serving = false) {
   const { app, version } = readSupportedStoreVersion(db);
   if (db.prepare("PRAGMA encoding").get()?.encoding !== "UTF-8") throw new CoreError("storage_error");
   if (app === 0 && version === 0 && !db.prepare("SELECT 1 FROM sqlite_schema LIMIT 1").get()) return null;
@@ -75,7 +76,12 @@ export function classifyStore(db) {
     throw new CoreError("storage_error");
   }
   if (migrated) assertMigrationComplete(db);
-  const identity = db.prepare("SELECT singleton, cursor_secret FROM cairn_inspect_identity LIMIT 2").all();
+  // Older pre-archive cutovers without receipts, card addresses or any
+  // subsequent inspect epoch cannot have a source to resolve.
+  const probe = serving && migrated ? `, (EXISTS(SELECT 1 FROM cairn_migration WHERE source_version >= 24)
+    OR EXISTS(SELECT 1 FROM cairn_inspect_epochs) OR EXISTS(SELECT 1 FROM cairn_receipts)
+    OR EXISTS(SELECT 1 FROM cairn_document_card_sources) OR EXISTS(SELECT 1 FROM cairn_document_card_amendments)) AS populated` : "";
+  const identity = db.prepare(`SELECT singleton, cursor_secret ${probe} FROM cairn_inspect_identity LIMIT 2`).all();
   if (identity.length !== 1 || identity[0].singleton !== 1 ||
       typeof identity[0].cursor_secret !== "string" || !/^[0-9a-f]{64}$/u.test(identity[0].cursor_secret)) {
     throw new CoreError("storage_error");
@@ -83,7 +89,7 @@ export function classifyStore(db) {
   const legacyRawHashing = migrated && db.prepare(
     "SELECT json_type(source_evidence, '$.legacyRawHashing') AS kind FROM cairn_migration").get()?.kind === "true";
   const controls = migrated ? readMigratedControls(db) : undefined;
-  return { version, ...readStoreIdentity(db), cursorSecret: identity[0].cursor_secret, legacyRawHashing, controls, migrated };
+  return { version, ...readStoreIdentity(db, serving && (!migrated || !!identity[0].populated)), cursorSecret: identity[0].cursor_secret, legacyRawHashing, controls, migrated };
 }
 
 /** @param {string} filename */
@@ -121,17 +127,34 @@ export async function openStorage(filename) {
   }
   /** @type {ReturnType<typeof sessionHasher> | undefined} */
   let repair;
-  const connection = openAdapterUnitOfWork(filename, db => {
-    if (repair && !recoverAliases(db, repair, olderStoreClients)) repair = undefined;
+  /** @type {string | undefined} */
+  let initial;
+  const connection = openAdapterUnitOfWork(filename, (db, changes) => {
+    if (!repair) return;
+    const hash = repair;
+    /** @param {string} owner @param {string} ns */
+    function visit(owner, ns) {
+      const scope = {owner, namespace:JSON.parse(ns)};
+      const pending = recoverAliases(db, scope, hash, olderStoreClients);
+      if (initial !== undefined || !pending || !changes.state.get(owner)?.mixed.has(ns)) checkpointAliases(db, scope, pending);
+      return pending;
+    }
+    if (initial !== undefined) {
+      loadAliasScopes(changes.state, initial, visit);
+      initial = undefined;
+      return;
+    }
+    return resolveClues(changes, visit);
   });
   const owner = "schema";
   try {
     const identity = await connection.uow.run(owner, {}, (tx) =>
       connection.port(tx, owner, { write: true }, (db) => {
-        const existing = classifyStore(db);
+        const existing = classifyStore(db, true);
         db.exec("PRAGMA secure_delete = ON");
         if (existing) {
-          const { version, migrated, ...identity } = existing;
+          const { version, migrated, aliasScopes, ...identity } = existing;
+          initial = aliasScopes;
           if (migrated) repairMigratedReceiptDenials(db);
           repair = sessionHasher(identity.sessionHashKey, identity.legacyRawHashing);
           return { ...identity, supportsCardVectors: version !== vectorlessVersion,
@@ -140,7 +163,9 @@ export async function openStorage(filename) {
         db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
         const cursorSecret = installInspectSchema(db);
         installContextReadSchema(db);
-        return { ...readStoreIdentity(db), cursorSecret, legacyRawHashing: false, controls: undefined,
+        const created = readStoreIdentity(db);
+        repair = sessionHasher(created.sessionHashKey);
+        return { ...created, cursorSecret, legacyRawHashing: false, controls: undefined,
           supportsCardVectors: true, supportsTopicTitleProvenance: true };
       }));
     const { storeId, cursorSecret, ...store } = identity;

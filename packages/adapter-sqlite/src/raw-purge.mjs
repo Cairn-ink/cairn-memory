@@ -1,4 +1,4 @@
-import { recordRemoval } from "./alias-removal.mjs";
+import { isServingWriter, mixedProjection, removalKeys } from "./alias-removal.mjs";
 import { decodeJson, scrubAttestedReceipts } from "./memory-rows.mjs";
 import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { decodeRawRow, rawRows, rawSessionKey, rawSessionWhere } from "./raw-rows.mjs";
@@ -166,8 +166,19 @@ export function receiptSourceDenier(db, scope, forget = false) {
   return (/** @type {Session} */ session, /** @type {string} */ messageId) => {
     const source = { ...session, messageId };
     const fingerprint = forget ? forgottenReceiptAddressDenial(source) : receiptAddressDenial(source);
-    recordRemoval(db, scope, source, fingerprint);
-    const inserted = Number(insert.run(...keys, fingerprint).changes) > 0;
+    // Keep the exact denial and any proof in one statement. A reopened
+    // scope may have reserved rows but no pending upgrade work.
+    const extra = removalKeys(db, scope, source, fingerprint);
+    const result = extra.length
+      ? db.prepare("INSERT OR IGNORE INTO cairn_legacy_denials SELECT ?, ?, value FROM json_each(?)")
+        .run(...keys, JSON.stringify([fingerprint, ...extra]))
+      : isServingWriter(db)
+        ? db.prepare(`WITH s(owner_id, namespace_key, fingerprint) AS (VALUES (?, ?, ?))
+            INSERT OR IGNORE INTO cairn_legacy_denials SELECT * FROM s
+            UNION ALL SELECT owner_id, namespace_key, 'alias-resolved-v1:' || fingerprint FROM s
+            WHERE ${mixedProjection}`).run(...keys, fingerprint)
+        : insert.run(...keys, fingerprint);
+    const inserted = Number(result.changes) > 0;
     if (forget && source.client !== "mcp" && source.sessionId.startsWith("mcp-save:")) {
       // Only physical Raw can use this digest to match an arbitrary logical client.
       return Number(insert.run(...keys, forgottenLogicalAddressDenial(source)).changes) > 0 || inserted;

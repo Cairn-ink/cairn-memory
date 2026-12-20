@@ -1,4 +1,4 @@
-import { aliasPolicy } from "./alias-removal.mjs";
+import { aliasClue, aliasPolicy } from "./alias-removal.mjs";
 import { receiptPolicyRows } from "./port-scope.mjs";
 import { createHmac } from "node:crypto";
 import { compareUtf8, CoreError, factBlocksIncoming, factBody, factHidesRow, hasLegacyPassageDigest, missingMaskComparisonEvidence, validateSuppressionFact } from "@cairn-ink/core";
@@ -647,6 +647,8 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
           VALUES (?, ?, ?, lower(hex(randomblob(16))), ?, ?, ?, ?, ?) RETURNING fact_id`)
           .get(...keys, incarnation, epoch.toString(), createdAtMs, JSON.stringify(actionId), factBody(fact));
         const scope = { owner, namespace };
+        if ("session" in fact && fact.session) aliasClue(db, scope, fact.session);
+        if ("client" in fact) aliasClue(db, scope, {client:fact.client});
         const factId = String(inserted?.fact_id);
         if (isReplacement(fact) && !firstReplacementEpoch.has(tx)) firstReplacementEpoch.set(tx, epoch);
         if (fact.kind === "rawSpan" && fact.origin === "forget") {

@@ -58,24 +58,30 @@ function oldDigest(db) {
     "forgotten-memory:read-receipt-address-v1:" + digest);
 }
 
-for (const first of [false, true]) {
-  test(`old digest remains effective when a clue arrives ${first ? "before" : "after"} cold indexing`, async t => {
+for (const order of ["before upgrade", "before first query", "after warm query"]) {
+  test(`old digest remains effective when a clue arrives ${order}`, async t => {
     const f = await fixture(t);
     await f.archive(target);
     await f.card("sample", target);
     const [hit] = (await contextReadTestService(f.storage).findCandidates(set, query)).items;
     assert.equal(hit.ref.id, "sample");
     const clue = (id = "clue") => f.card(id, { ...original, sessionId: "unrelated" }, elsewhere);
-    if (first) await clue();
+    if (order === "before upgrade") await clue();
     await f.reopen(oldDigest);
     async function hidden() {
       const api = createMemoryService({ profile: "keyless-local", storage: f.storage, clock: assemblyClock(),
         contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
       const fetched = await api.fetchEvidence(set, { refs: [hit.ref], intent: "current" }).catch(e => e.code);
       assert.equal(fetched, "evidence_unavailable");
-      const { assembly } = await api.readContext(set, query);
-      assert.deepEqual(assembly.items, []);
-      assert.ok(!JSON.stringify(assembly).includes(body));
+      for (const input of [query, { ...query, raw: false }]) {
+        const { assembly, diagnostics } = await api.readContext(set, input);
+        for (const item of assembly.items) {
+          assert.doesNotMatch(JSON.stringify(item), /juniper|sample/i, "Removed content in " + item.layer);
+        }
+        assert.deepEqual(assembly.items, []);
+        assert.ok(!JSON.stringify(assembly).includes(body));
+        assert.equal(diagnostics.coverage.raw === "unavailable", input.raw === false);
+      }
       const raw = await f.read(scope, tx => f.storage.contextRead.raw.search(tx, set, query.query,
         { limit: 10, lexicalOnly: true }));
       assert.deepEqual(raw.turns, []);
@@ -83,8 +89,8 @@ for (const first of [false, true]) {
       assert.deepEqual(await f.list(), []);
       assert.ok((await f.veto(target)).includes(0));
     }
-    await hidden();
-    if (!first) await clue();
+    if (order === "after warm query") await hidden();
+    if (order !== "before upgrade") await clue();
     await hidden();
     await clue("second");
     await hidden();
@@ -95,6 +101,8 @@ for (const first of [false, true]) {
     await f.reopen();
     await hidden();
     await clue("restored");
+    await hidden();
+    await f.reopen();
     await hidden();
   });
 }
@@ -215,5 +223,69 @@ for (const event of ["note", "another"]) {
     await f.write(scope, tx => f.storage.memories.erase(tx, scope, ids[0]));
     const result = await contextReadTestService(f.storage).inspect(scope, { memoryId: ids[1], includeQualification: true });
     assert.equal(result.receipts[0]?.excerpt, body);
+  });
+}
+
+for (const op of ["fenceSession", "deleteConversation"]) {
+  test(`Derived memory and source visibility match direct desktop ${op}`, async t => {
+    async function flow(client) {
+      const f = await fixture(t);
+      const { storage } = f;
+      const api = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(),
+        contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
+      const source = { ...target, client: "desktop" };
+      const text = "Keep an inventory of trees.";
+      // A bound card requires the completed capture to prove its exact Raw turn.
+      const capture = createMemoryService({ storage, clock: assemblyClock(), config: {},
+        gate: { async assertOpen() {} }, tokens: { countTokens: () => 1 },
+        model: { model: "fixture", contextWindow: 16384, countTokens: () => 1,
+          async call() { return { items: [{ kind: "fact", content: text, confidence: 0.9, sourceIndices: [0] }] }; } },
+        embedder: { model: "fixture", dimensions: 1536, async embed(xs) {
+          return xs.map(() => Float32Array.from({ length: 1536 }, (_, i) => Number(i === 0)));
+        } } });
+      const batch = { client: source.client, sessionId: source.sessionId, eventId: crypto.randomUUID() };
+      assert.equal((await capture.enqueueCapture(scope, { ...batch, messages: [
+        { id: source.messageId, role: "user", content: body, occurredAtMs: 1200 },
+      ] })).status, "accepted");
+      await capture.runCapture(scope, batch);
+      const { items } = await f.read(scope, tx => storage.memories.exportPage(tx, scope, { limit: 10, cursor: null }));
+      const { id } = items.find(row => row.text === text);
+      const rawOnly = (await api.readContext(set, query)).assembly.items;
+      assert.ok(rawOnly.some(item => item.layer === "Raw" && JSON.stringify(item).includes(body)));
+      assert.deepEqual((await api.readContext(set, { ...query, raw: false })).assembly.items, []);
+      await f.card("sample", source);
+      const rawSearch = () => f.read(scope, tx => storage.raw.raw(tx, set, query.query, "context", { limit: 10 }));
+      const [turn] = (await rawSearch()).segments;
+      assert.equal(turn.content, body);
+      const ref = () => f.read(scope, tx => storage.fence.readVisibleRawApplied(tx, set, [turn.ref.id]));
+      const card = () => f.read(scope, tx => storage.documentCards.get(tx, scope, "sample"));
+      const context = async () => (await api.readContext(set, query)).assembly.items;
+      assert.equal((await ref()).length, 1);
+      assert.ok(await card());
+      assert.ok(JSON.stringify(await context()).includes(body));
+      const read = () => capture.read(scope, { type: "memory", id });
+      const evidence = () => f.read(scope, tx => storage.contextRead.evidence(tx, set,
+        [{ type: "memory", id, revision: 1, scope }], "current"));
+      assert.equal((await read()).receipts.length, 1);
+      await f.write(scope, tx => storage.raw[op](tx, scope, { client, sessionId: target.sessionId }));
+      const memory = await read();
+      assert.equal(memory.status, "found");
+      assert.equal(memory.item.text, text);
+      const excerpts = [...memory.receipts, ...(await evidence()).flatMap(row => row.receipts)]
+        .flatMap(receipt => receipt.excerpt ? [receipt.excerpt] : []);
+      return { addresses: memory.receipts.map(({ client, sessionId, messageId, role, occurredAtMs }) =>
+        ({ client, sessionId, messageId, role, occurredAtMs })),
+        delivered: { text: memory.item.text, excerpts,
+          card: await card(), cards: await f.read(scope, tx => storage.documentCards.list(tx, scope)),
+          list: await f.list(), search: (await rawSearch()).segments, ref: await ref(), context: await context() } };
+    }
+    const direct = await flow("desktop");
+    const alias = await flow("mcp");
+    assert.deepEqual(alias.delivered, direct.delivered);
+    assert.ok(!direct.delivered.card);
+    for (const key of ["excerpts", "cards", "list", "search", "ref", "context"]) assert.deepEqual(direct.delivered[key], []);
+    assert.ok(alias.addresses.length <= direct.addresses.length);
+    for (const address of alias.addresses) assert.ok(direct.addresses.some(expected =>
+      JSON.stringify(address) === JSON.stringify(expected)));
   });
 }

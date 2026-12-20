@@ -323,4 +323,109 @@ const ordinaryCases = ["turn", "other"].map(messageId => ({
   },
 }));
 
-export const ALIAS_ONE_HOP_CASES = [...cardCases, ...associationCases, ...clientCases, ...queuedCases, ...ordinaryCases];
+/** Record both transports, including calls made by retries.
+ * @param {ReadContractStorage} storage @param {string} owner @param {() => Promise<void>} [onEmbed] */
+function dispatchHarness(storage, owner, onEmbed) {
+  /** @type {string[]} */
+  const calls = [], embeddings = /** @type {string[]} */ ([]);
+  const h = harness(storage, owner, {
+    model: { model: "fixture", contextWindow: 16_384, countTokens: () => 1,
+      async call(stage, request) {
+        calls.push(json({ stage, request }).toLowerCase());
+        const { messages } = /** @type {{messages: {index: number, content: string}[]}} */ (request.input);
+        return { items: messages.map(({ index, content }) => ({
+          kind: "fact", content, confidence: 0.9, sourceIndices: [index],
+        })) };
+      } },
+    embedder: { model: "fixture", dimensions, async embed(texts) {
+      embeddings.push(json(texts).toLowerCase());
+      await onEmbed?.();
+      return texts.map(text => {
+        const vector = new Float32Array(dimensions);
+        // Keep the two batches orthogonal so the first neighbor cannot
+        // absorb the second as a near duplicate.
+        const offset = text.includes(sessionId) ? 4 : 2;
+        vector[offset + Number(!text.toLowerCase().includes("violet"))] = 1;
+        return vector;
+      });
+    } },
+  });
+  /** @param {string} client @param {string} session @param {string[]} contents */
+  async function enqueue(client, session, contents) {
+    const selection = { client, sessionId: session, eventId: crypto.randomUUID() };
+    const messages = contents.map((content, i) => ({ content, id: i ? "neighbor" : "turn",
+      occurredAtMs: occurredAtMs + i, role: /** @type {const} */ ("user") }));
+    const result = await h.api.enqueueCapture(h.scope, { ...selection, messages });
+    equal(result.status, "accepted", "Queue " + session);
+    return () => h.api.runCapture(h.scope, selection);
+  }
+  return { ...h, calls, embeddings, enqueue };
+}
+
+const survivor = "Violet curtains hang upstairs.";
+const payloadCases = /** @type {const} */ (["forget", "erase", "deleteConversation", "fenceSession"]).flatMap(op =>
+  (op === "forget" || op === "erase" ? [false, true] : [false]).flatMap(replaced =>
+  ["mcp", "desktop"].flatMap(client => [true, false].map(queued => ({
+    title: `${queued ? "Queued" : "Late"} alias capture after ${op} by ${client}${replaced ? " with a replaced receipt" : ""} excludes withdrawn payloads`,
+    /** @param {ReadContractStorage} storage @param {string} owner */
+    async run(storage, owner) {
+      const h = dispatchHarness(storage, owner);
+      const alias = client === "mcp" ? "desktop" : "mcp";
+      const message = op === "forget" || op === "erase";
+      const source = { client, sessionId, messageId: "turn" };
+      await h.archive(client, sessionId, source.messageId, turn);
+      const id = message ? await h.insert(body, editor, { ...source, excerpt: turn }) : null;
+      if (replaced && id) {
+        const text = "Compass points north.";
+        await h.archive(client, "replacement", source.messageId, text);
+        const correction = await h.api.correct(h.scope, id, 1, text, editor, {
+          receipt: { ...source, sessionId: "replacement", role: "user", occurredAtMs },
+        });
+        equal(correction.status, "saved", "Replace receipt before removal");
+      }
+      const queue = () => h.enqueue(alias, sessionId, [turn]);
+      const run = queued ? await queue() : null;
+      const control = await h.enqueue("desktop", "ordinary", [survivor]);
+      h.calls.length = h.embeddings.length = 0;
+      if (op === "forget" && id) equal((await h.api.forget(h.scope, id, editor)).status, "forgotten", "Forget");
+      else if (op === "erase" && id) await h.write(tx => storage.memories.erase(tx, h.scope, id));
+      else if (!message) await h.remove(op, client);
+      await (run ?? await queue())();
+      await control();
+      for (const [label, requests] of Object.entries({ model: h.calls, embedder: h.embeddings })) {
+        check(requests.some(value => value.includes("violet")), label + " missing ordinary capture");
+        check(requests.every(value => !value.includes("saffron")), label + " received withdrawn capture");
+      }
+    },
+  })))));
+
+const neighborCase = {
+  title: "Ordinary and prefixed batches retain the same neighbors after exact forget during embedding",
+  /** @param {ReadContractStorage} storage @param {string} owner */
+  async run(storage, owner) {
+    const outcomes = [];
+    for (const session of ["ordinary", sessionId]) {
+      let forgotten = false;
+      const h = dispatchHarness(storage, owner, async () => {
+        if (forgotten) return;
+        forgotten = true;
+        equal((await h.api.forget(h.scope, id, editor)).status, "forgotten", "Forget during embedding");
+      });
+      const client = "desktop";
+      const content = turn + " " + session;
+      const neighbor = survivor + " " + session;
+      await h.archive(client, session, "turn", content);
+      const id = await h.insert(body + " " + session, editor, { client, sessionId: session, messageId: "turn", excerpt: content });
+      const run = await h.enqueue(client, session, [content, neighbor]);
+      await run();
+      check(forgotten && h.embeddings.some(value => value.includes("violet")), "Batch reached embedding");
+      const { items } = await h.read(tx => storage.memories.exportPage(tx, h.scope, page));
+      const built = items.some(item => item.text === neighbor);
+      console.info("Neighbor built", session === sessionId ? "prefixed" : "ordinary", built);
+      outcomes.push(built);
+    }
+    equal(outcomes[1], outcomes[0], "Session spelling changes neighbor retention");
+  },
+};
+
+export const ALIAS_ONE_HOP_CASES = [...cardCases, ...associationCases, ...clientCases, ...queuedCases, ...payloadCases, neighborCase, ...ordinaryCases];
