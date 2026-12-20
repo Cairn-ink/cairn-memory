@@ -506,7 +506,9 @@ export function rowVisibilityPolicy(hashSessionKey) {
 
 /** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact]
- * @param {boolean} [rows] Without readFact: decode for row checks only (see decodeVisibilityFact). */
+ * @param {boolean} [rows] Without readFact: decode for row checks only (see decodeVisibilityFact). The package
+ * exports this function as is; its callers get frozen facts unless they pass rows, and only engine code makes
+ * row readers. */
 export async function readVisibility(query, owner, hashSessionKey, cache, readFact, rows = false) {
   // The reader decides whether facts may carry an unfrozen embedding; the cache keeps the two apart.
   const rowMode = readFact === undefined ? rows : rowReaders.has(readFact);
