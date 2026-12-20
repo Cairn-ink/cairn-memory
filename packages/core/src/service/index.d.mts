@@ -93,6 +93,7 @@ export interface MemoryServiceDeps {
   readonly contextReadLinkedCards?: "session";
   /** Render fitted compact items by date (default) or candidate rank. */
   readonly contextReadOrder?: "date" | "rank";
+  readonly documentCardBody?: "excerpt" | "whole";
   /** Capture emits extract/core_finish/candidate_withheld once per core-filtered candidate after commit.
    * It emits capture/core_validation/capture_message_oversize once per omitted message on acceptance.
    * It emits extract/core_validation/ungrounded_extraction_quantity once per ungrounded ledger record. */
