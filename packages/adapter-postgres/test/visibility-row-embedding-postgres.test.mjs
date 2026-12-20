@@ -7,7 +7,7 @@ import {
   readVisibility as publicReadVisibility,
 } from "../src/index.mjs";
 import { readEntry } from "../src/memory-rows.mjs";
-import { readVisibility } from "../src/memory-visibility.mjs";
+import { readVisibility, visibilityFactReader, visibilityFactsSql } from "../src/memory-visibility.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 // Row checks decode a fact's text embedding without freezing it (a frozen double array is
@@ -84,6 +84,30 @@ test("row checks compare vectors without writing to the unfrozen embeddings", mi
       assert.equal(after.length, before[index].length);
       for (let i = 0; i < after.length; i++) assert.ok(Object.is(after[i], before[index][i]), `fact ${index} element ${i}`);
     });
+  });
+});
+
+test("frozen readers never receive row-check facts from a shared cache", migrationDbTest, async (t) => {
+  const { run } = await setup(t);
+  await run(owner, { readOnly: true }, async (tx) => {
+    const cache = new Map();
+    const rows = textFacts((await readVisibility(bound(tx), owner, undefined, cache, undefined, true)).selectedFacts([null]));
+    const frozen = textFacts((await readVisibility(bound(tx), owner, undefined, cache, undefined, false)).selectedFacts([null]));
+    assert.equal(rows.length, 2);
+    assert.equal(frozen.length, 2);
+    for (const { fact } of rows) assert.equal(Object.isFrozen(fact.text.embedding), false);
+    for (const { fact } of frozen) assert.ok(Object.isFrozen(fact.text.embedding));
+    assert.ok(frozen.every(stored => !rows.includes(stored)));
+    // The prepared-fact cache of a unit of work keys by reader mode as well.
+    const { rows: found } = await query(tx, visibilityFactsSql({ rowEvidence: true }), [owner]);
+    const unit = /** @type {any} */ ({ preparedVisibilityFacts: new Map() });
+    for (const row of found.filter(row => row.kind === "text" || row.legacy)) {
+      const row1 = visibilityFactReader(tx, unit, true)(row, owner).stored;
+      const plain = visibilityFactReader(tx, unit, false)(row, owner).stored;
+      assert.notEqual(plain, row1);
+      assert.ok(Object.isFrozen(plain.fact.text.embedding));
+      assert.equal(visibilityFactReader(tx, unit, true)(row, owner).stored, row1);
+    }
   });
 });
 
