@@ -30,7 +30,8 @@ export function createRegroupLocalProvider(options) {
 }
 
 export async function openStorage(database, localAuthority,
-  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup, contextReadLinkedCards, contextReadOrder = 'rank' } = {}) {
+  { model = null, embedder = null, provider, captureMessageMaxUnits, lexicalWarmup, contextReadLinkedCards, contextReadOrder = 'rank',
+    contextReadDocumentCards: documentCardBody = 'excerpt' } = {}) {
   if (provider && !documentCardsReady) throw new Error('cutover_model_configured');
   const storageClock = provider?.clock ?? (lexicalWarmup && localClock);
   // Every reader this host builds carries the same linked-card pick and compact order.
@@ -65,7 +66,7 @@ export async function openStorage(database, localAuthority,
       ...ports, config, captureMessageMaxUnits,
       ...(config.documentCards && { documentCardSessionKey: ({ client, sessionId }) =>
         storage.hashSessionKey(localAuthority.scope, client, sessionId) }),
-      contextReadCounter, contextReadFormat: formatBlock, contextReadOrder,
+      contextReadCounter, contextReadFormat: formatBlock, contextReadOrder, documentCardBody,
       ...(sessionLinkedCards && { contextReadLinkedCards }),
     });
     const withSource = provider?.withEmbeddingSource ?? ((_source, work) => work());
@@ -85,7 +86,7 @@ export async function openStorage(database, localAuthority,
           let embedding, deadlineAtMs;
           const read = readContextMethod({ storage, clock, find: findForAssembly, fetch,
             counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true, sessionLinkedCards,
-            compactOrder: contextReadOrder,
+            compactOrder: contextReadOrder, documentCardBody,
             startEmbedding(set, candidate, options) {
               if (deadlineAtMs === undefined) {
                 deadlineAtMs = options.deadlineAtMs;
@@ -137,7 +138,7 @@ export async function openStorage(database, localAuthority,
           ...(supportsCardVectors && { cardQueryTarget: target }) });
       const readContext = readContextMethod({ storage, clock, find: findForAssembly,
         startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: contextReadCounter, format: formatBlock,
-        sessionLinkedCards, compactOrder: contextReadOrder });
+        sessionLinkedCards, compactOrder: contextReadOrder, documentCardBody });
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       if (supportsCardVectors) {
