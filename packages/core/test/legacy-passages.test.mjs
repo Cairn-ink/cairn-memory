@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { coreDigest, hostedV1Digest, sha256Hex } from "../src/privacy/fingerprint.mjs";
-import { forgetPassageMatcher, legacyPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../src/privacy/legacy-passages.mjs";
+import { hostedV1Digest, sha256Hex } from "../src/privacy/fingerprint.mjs";
+import { legacyPassageMatcher, MAX_LEGACY_PASSAGE_SENTENCES } from "../src/privacy/legacy-passages.mjs";
 import { StreamingSha256 } from "../src/privacy/streaming-sha256.mjs";
 import { captureTextWithholding } from "../src/service/capture.mjs";
 import { createMemoryService } from "../src/service/index.mjs";
@@ -67,9 +67,8 @@ for (const [name, passage, text] of [
   ["redaction that consumes terminal punctuation", "A password=invalidFixtureSecret123.", "Begin. A password=invalidFixtureSecret123. Continue."],
 ]) {
   test(`legacy passages match ${name}`, async () => {
-    const facts = [await fact(passage)];
-    assert.equal(legacyPassageMatcher(scope, facts)(text), true);
-    assert.equal(forgetPassageMatcher(scope, facts, { forgetText: passage })(text), true);
+    const match = legacyPassageMatcher(scope, [await fact(passage)]);
+    assert.equal(match(text), true);
   });
 }
 
@@ -78,49 +77,10 @@ for (const [name, passage, text] of [
   ["a version", "2 is stable.", "v1.2 is stable."],
 ]) {
   test(`legacy passages do not start inside ${name}`, async () => {
-    const facts = [await fact(passage)];
-    assert.equal(legacyPassageMatcher(scope, facts)(text), false);
-    assert.equal(forgetPassageMatcher(scope, facts, { forgetText: passage })(text), false);
+    const match = legacyPassageMatcher(scope, [await fact(passage)]);
+    assert.equal(match(text), false);
   });
 }
-
-test("a verified forget compares whole runs without hashing every combination", async t => {
-  const target = "Green trees. 雨很大。";
-  const facts = [await fact(target)];
-  const finish = t.mock.method(StreamingSha256.prototype, "finish");
-  const match = forgetPassageMatcher(scope, facts, { forgetText: target });
-  const prepared = finish.mock.callCount();
-  const lines = sentences(MAX_LEGACY_PASSAGE_SENTENCES);
-  assert.equal(match(lines.join("\n")), false);
-  lines.splice(-2, 2, "Green trees.", "雨很大。");
-  assert.equal(match(lines.join("\n")), true);
-  assert.equal(match("Blue and green trees. 雨很大。"), false);
-  assert.equal(match("Green trees. 雨很大嗎。"), false);
-  assert.equal(finish.mock.callCount(), prepared);
-
-  const over = sentences(MAX_LEGACY_PASSAGE_SENTENCES + 1).join("\n");
-  assert.equal(match(over), true);
-  assert.equal(forgetPassageMatcher(scope, facts, { forgetText: target, failClosed: false })(over), false);
-  const onLimit = () => { throw new Error("limit"); };
-  assert.throws(() => forgetPassageMatcher(scope, facts, { forgetText: target, onLimit })(over), /limit/);
-});
-
-test("forget uses the original matcher for unknown spellings and preserves UTF-8 replacement", async () => {
-  const facts = [await fact(forgotten), await fact("Old wording.")];
-  const match = forgetPassageMatcher(scope, facts, { forgetText: forgotten });
-  assert.equal(match("Before. Old wording. After."), true);
-  assert.equal(match("Before. An unrelated sentence. After."), false);
-  assert.equal(forgetPassageMatcher(scope, facts, { forgetText: "Wrong." })("Before. Wrong. After."), false);
-  for (const target of ["Hello \uD800.", "🪴花園。", " ", "\0"]) {
-    const stored = await fact(target);
-    stored.text.digests = [await coreDigest(target)];
-    const original = forgetPassageMatcher(scope, [stored]);
-    const verified = forgetPassageMatcher(scope, [stored], { forgetText: target });
-    for (const raw of ["甲。乙。", "Before. Hello \uFFFD. After.", `Before. ${target} After.`]) {
-      assert.equal(verified(raw), original(raw));
-    }
-  }
-});
 
 test("capture withholding requires a scope for a legacy SHA passage fact", async () => {
   const passages = [{ fact: await fact(forgotten) }];
@@ -177,41 +137,4 @@ test("2,000 sentences and 50 legacy facts stay within the scanning budget", asyn
   const elapsed = performance.now() - started;
   t.diagnostic(`Legacy scan took ${Math.round(elapsed)} ms (budget 12,000 ms)`);
   assert.ok(elapsed < 12_000, `Legacy scan took ${elapsed} ms`);
-});
-
-test("a verified forget agrees with the hash matcher on generated sentence runs", async t => {
-  // Deterministic generator: the verified string comparison must never decide differently
-  // from the hash enumeration for the same stored digests, in either digest pipeline.
-  let seed = 0x9a443;
-  const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
-  const pick = items => items[Math.floor(next() * items.length)];
-  const words = ["gate", "cedar", "雨", "門", "ΟΣ", "İ", "1.2", "north", "the", "lantern"];
-  const ends = [".", "!", "?", "。", "！", "．", "…", ".)", "!\""];
-  const gaps = [" ", "  ", "\n", "\r\n", "", " \n "];
-  const sentence = () => Array.from({ length: 1 + Math.floor(next() * 3) }, () => pick(words)).join(" ") + pick(ends);
-  const join = parts => parts.map((part, i) => (i ? pick(gaps) : "") + part).join("");
-  const finish = t.mock.method(StreamingSha256.prototype, "finish");
-  let verifiedRuns = 0;
-  for (let round = 0; round < 150; round++) {
-    const parts = Array.from({ length: 2 + Math.floor(next() * 5) }, sentence);
-    const start = Math.floor(next() * parts.length);
-    const target = next() < 0.8 ? join(parts.slice(start, start + 1 + Math.floor(next() * 3))) : sentence();
-    const stored = await fact(target);
-    if (round % 2) stored.text.digests = [await coreDigest(target)];
-    const original = forgetPassageMatcher(scope, [stored]);
-    const verified = forgetPassageMatcher(scope, [stored], { forgetText: target });
-    const twice = [...parts.slice(0, start + 1), ...parts.slice(start)];
-    for (const raw of [join(parts), join([...parts].reverse()), `${pick(ends)} ${join(parts)}`, join(parts).toUpperCase(),
-      join(parts.slice(0, start)), `${sentence()} ${target}${pick(gaps)}${sentence()}`,
-      // Duplicate sentences, repeated targets, empty and punctuation-only segments, leading and trailing breaks.
-      join(twice), `${target} ${target}${pick(gaps)}${target}`, `\n\n${join(parts)}\n`, `. . ${join(parts)} 。。`,
-      `${join(parts.slice(0, start))} ... ${target}`, ` ${pick(gaps)}${target}`]) {
-      const before = finish.mock.callCount();
-      const decision = verified(raw);
-      if (finish.mock.callCount() === before) verifiedRuns++;
-      assert.equal(decision, original(raw), JSON.stringify({ round, target, raw }));
-    }
-  }
-  // The comparison is only meaningful if the verified path actually ran without hashing.
-  assert.ok(verifiedRuns > 1000, `verified path ran ${verifiedRuns} times`);
 });
