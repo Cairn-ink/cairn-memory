@@ -404,6 +404,32 @@ and keyed containment can prove a match. Inconclusive evidence preserves the
 stored row. A scrub keeps the hosted ledger's object or encoded-string
 representation and retains the message positions and their IDs.
 
+A live forget still scans the owner's Raw messages and capture events. It
+records source denials before fencing and reads current rows again for
+erasure. When the original text accounts for the stored SHA digests, the
+scan compares normalized sentence runs directly. Unknown spellings keep
+the exhaustive check. Each scan can reuse up to 4,096 verified shingle
+signatures under the same signing key. This evidence stays in memory.
+
+Ledger updates share a statement across events. A batch ends at 2,000
+source addresses or 1,048,576 UTF-16 units of replacement JSON. A single
+larger event runs alone. All batches stay in the owner's write transaction.
+
+To compare two revisions, set `CORE_PG_TEST_URL` to a disposable PostgreSQL
+test instance with permission to create databases and run the following
+from the repository root with adapter test dependencies installed.
+
+```sh
+node tools/testing/forget-scan-cost.qualification.mjs /path/to/baseline . 3
+# Limit the run to a burst of forty sequential forget requests.
+node tools/testing/forget-scan-cost.qualification.mjs /path/to/baseline . 3 forty-deletes
+```
+
+The fixture checks erasure and source denials after each sample. It reports
+median elapsed time, Node CPU time and SQL statements for ten and forty
+sequential deletes, short messages, long messages and many matching outbox events.
+The measurements exclude hosted product hooks and PostgreSQL CPU time.
+
 Hosted Raw writes require the personal (null) namespace. Suppression facts
 can still apply to ancestors in project namespaces. Migrations 0022 and 0023
 add concurrent Raw purge and capture ledger scan indexes. Archive withholds

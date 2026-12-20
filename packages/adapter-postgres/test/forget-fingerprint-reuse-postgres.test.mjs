@@ -157,9 +157,9 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
     digester.mock.restore();
     signer.mock.restore();
   }
-  // Each hosted spelling probes its first and last four code points.
-  assert.equal(boundaryMacs, 4);
-  assert.deepEqual(counts, { rawPages: 6, ledgerPages: 6, aliasSha: 9, hmac: 32 });
+  // Both boundary probes and row shingles use the verified signatures.
+  assert.equal(boundaryMacs, 0);
+  assert.deepEqual(counts, { rawPages: 6, ledgerPages: 6, aliasSha: 9, hmac: 23 });
   const { rows: archived } = await pool.query("SELECT id, content FROM raw_messages WHERE user_id = $1 ORDER BY id",
     [scope.owner]);
   assert.deepEqual(archived, [{ id: "replace", content: other }, { id: "visible", content: belowThreshold }]);
