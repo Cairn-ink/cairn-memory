@@ -7,7 +7,10 @@ import {
   readVisibility as publicReadVisibility,
 } from "../src/index.mjs";
 import { readEntry } from "../src/memory-rows.mjs";
-import { readVisibility, visibilityFactReader, visibilityFactsSql } from "../src/memory-visibility.mjs";
+import { factSlot } from "../src/facts.mjs";
+import {
+  decodeVisibilityFacts, prepareRowVisibilityFact, readVisibility, visibilityFactReader, visibilityFactsSql,
+} from "../src/memory-visibility.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 // Row checks decode a fact's text embedding without freezing it (a frozen double array is
@@ -139,5 +142,41 @@ test("a stored embedding the strict check rejects still fails row checks closed"
       }
       await assert.rejects(run(owner, { readOnly: true }, tx => hydrate.hydrate(tx, selection, [ref("near-core")], "read")));
     });
+  }
+});
+
+test("row-check decoding accepts and rejects exactly what the strict check does on parsed input", async (t) => {
+  // Storage reads already refuse non-finite numbers before decoding; this pins the decoder itself.
+  const fact = {
+    owner, namespace: null, kind: "text", origin: "forget", actionId: "forget-unit", mode: "full",
+    text: { digests: [await coreDigest("a unit sentence")], embedding: vector(0, 3) },
+  };
+  const { owner: _owner, actionId: _actionId, ...body } = fact;
+  const row = (/** @type {unknown} */ embedding) => ({
+    legacy: false, pending: false, fact_id: "fact-1", action_id: "forget-unit", incarnation: "a".repeat(64), epoch: "1",
+    created_at_us: "1000", kind: "text", origin: "forget", mode: "full", slot: factSlot(fact),
+    body: JSON.parse(JSON.stringify({ ...body, text: { ...body.text, embedding } }, (_key, value) => value)),
+  });
+  const at = (/** @type {number} */ index, /** @type {unknown} */ value) => {
+    const values = /** @type {unknown[]} */ (vector(0, 3)); values[index] = value; return values;
+  };
+  const variants = /** @type {[string, unknown][]} */ ([
+    ["valid", vector(0, 3)], ["empty", []], ["null", null], ["infinite", at(0, Infinity)], ["negative infinite", at(1535, -Infinity)],
+    ["NaN", at(7, NaN)], ["string", at(0, "0.5")], ["null element", at(3, null)], ["object", { 0: 1 }], ["boolean", at(0, true)],
+    ["nested", at(0, [1])],
+  ]);
+  for (const [label, embedding] of variants) {
+    const input = row(embedding);
+    // JSON cannot carry non-finite numbers; put them back as JSON.parse of a driver value with 1e999 would.
+    if (Array.isArray(embedding)) input.body.text.embedding = embedding.slice();
+    const outcome = (/** @type {() => unknown} */ decode) => {
+      try { decode(); return "accepted"; } catch (error) { return /** @type {any} */ (error).code ?? String(error); }
+    };
+    const strict = outcome(() => decodeVisibilityFacts([structuredClone(input)], owner));
+    const rows = outcome(() => prepareRowVisibilityFact(structuredClone(input), owner));
+    assert.equal(rows, strict, label);
+    if (label === "valid") assert.equal(strict, "accepted");
+    else if (label !== "empty" && label !== "null") assert.equal(strict, "invalid_input", label);
+    t.diagnostic(`${label}: ${rows}`);
   }
 });
