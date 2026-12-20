@@ -151,13 +151,20 @@ only on the new local engine. Cards can still appear in ordinary search results.
 With `"on"` instead of `"off"`, only cards linked directly to a memory in the
 reply are added.
 
-Setup does not keep these two entries. Remove them before you run
+To include mid-size linked document cards in full instead of showing an
+excerpt, add `"--context-read-document-cards", "whole"` yourself at the end
+of the `args` list of `cairn-local`, then restart the tool. This is off by
+default. A document body of up to 6,000 tokens can replace its excerpt.
+The cards share a limit of 6,000 extra tokens. If a full card would exceed
+the token or response size limit, you still get its excerpt and fetch ref.
+
+Setup does not keep either pair of extra arguments. Remove any you added before you run
 `setup --local` again or upgrade, and add them back afterwards. If they are
 still there, setup stops before replacing the entry, and your memories are not
 affected. Claude Code setup says "The Claude Code local entry changed. Check it
 before replacing it." and prints commands to remove and add the entry; Codex
 setup says "Codex settings changed while you answered. Setup stopped before
-writing." In either case, remove the two entries and run setup again.
+writing." In either case, remove the extra arguments and run setup again.
 
 Pass `{ref}` to `fetch_memory_candidate_evidence` for the first page and
 `{ref,cursor}` for a continuation using the returned `nextCursor`. Each
