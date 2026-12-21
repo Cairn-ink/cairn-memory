@@ -42,8 +42,11 @@ const allowed = new Map([
   ['packages/setup/runtime/cutover/files/packages/core/src/routing/index.mjs', [
     'if (!sessionId.startsWith("mcp-save:")) return undefined;',
   ]],
-  // A qualification harness, never shipped: it seeds one explicit-save root in its own scratch store.
+  // Qualification harnesses, never shipped: each seeds one explicit-save root in its own scratch store.
   ['tools/testing/late-mask-writes.qualification.mjs', [
+    'const parent = { client: "desk", sessionId: "mcp-save:root" };',
+  ]],
+  ['tools/testing/prb-write-amend-cost.qualification.mjs', [
     'const parent = { client: "desk", sessionId: "mcp-save:root" };',
   ]],
 ]);
