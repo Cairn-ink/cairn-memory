@@ -78,8 +78,17 @@ const specCompactReply = {
 };
 
 // Install in the real hook child before the hook imports its modules.
-function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, contextReplyUntil, cacheAccess, fifo, statePath }) {
+function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, clockAt, firstPauseAt, cacheLookupDone,
+  contextReplyUntil, cacheAccess, fifo, statePath }) {
   const event = (kind, details = {}) => process.send?.({ kind, ms: performance.now(), ...details });
+  // Virtual clock: before the hook loads, its clock is set to clockAt, and it
+  // reads firstPauseAt from the first pause reply on. Budget checks then see
+  // the same instants on any runner; the hook's real timers still bound the child.
+  let virtualNow = clockAt;
+  if (clockAt !== undefined || firstPauseAt !== undefined) {
+    const now = performance.now.bind(performance);
+    performance.now = () => virtualNow ?? now();
+  }
   const crypto = process.getBuiltinModule("node:crypto");
   const fs = process.getBuiltinModule("node:fs/promises");
   const modules = process.getBuiltinModule("node:module");
@@ -169,6 +178,28 @@ function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, cont
       return lookup(hostname, options, callback);
     };
   }
+  if (cacheLookupDone) {
+    // The route decision waits one timer tick for the state lookup. Report the
+    // lookup's last file operation (a missing directory, or closing the state
+    // file); the rest of the lookup is microtasks, so a test holding the hook
+    // input until this event routes on a settled lookup.
+    const lstat = fs.lstat, open = fs.open;
+    fs.lstat = async (...args) => {
+      try { return await lstat(...args); } catch (error) {
+        if (error?.code === "ENOENT" && /[/\\]hosted-context-read$/.test(String(args[0])))
+          event("cache-lookup-done", { missing: true });
+        throw error;
+      }
+    };
+    fs.open = async (...args) => {
+      const handle = await open(...args);
+      if (/[/\\]hosted-context-read[/\\][^/\\]+\.json$/.test(String(args[0]))) {
+        const close = handle.close.bind(handle);
+        handle.close = async () => { await close(); event("cache-lookup-done"); };
+      }
+      return handle;
+    };
+  }
   modules.syncBuiltinESMExports();
   const waitUntil = ms => new Promise(resolve => setTimeout(resolve, Math.max(0, Math.ceil(ms - performance.now()))));
   const fetch = globalThis.fetch;
@@ -176,6 +207,12 @@ function installRecallProbes({ directoryProbe, failScrypt, firstPauseUntil, cont
   globalThis.fetch = async (url, options) => {
     switch (new URL(url).pathname) {
       case "/api/memory/pause-state":
+        if (firstPauseAt !== undefined && !observed) {
+          observed = true;
+          const response = await fetch(url, options);
+          virtualNow = firstPauseAt;
+          return response;
+        }
         if (firstPauseUntil && !observed) {
           observed = true;
           const response = await fetch(url, options);
@@ -1146,11 +1183,16 @@ test("context-read never creates or changes recall quota state even during a quo
   assert.equal(await privateRead(f.quotaPath), quota);
 });
 
+// Runner speed cannot change the route: the hook input waits until the state
+// lookup has settled (instead of racing the route tick), and the hook's clock
+// stays at 100 ms after process start (instead of real elapsed time).
+const settledLookup = { probes: { cacheLookupDone: true, clockAt: 100 }, holdInputUntil: "cache-lookup-done" };
+
 test("state is closed, content-free, and account-bound on the same endpoint", async t => {
   const f = await fixture(t);
   f.replies[recall] = () => fallbackResponse;
-  await f.run();
-  await f.run();
+  await f.run(settledLookup);
+  await f.run(settledLookup);
   assert.deepEqual(f.routes(), [pause, recall, pause, context]);
   const file = await privateRead(f.statePath), saved = JSON.parse(file);
   assert.deepEqual(Object.keys(saved).sort(), ["account", "available_until", "cooldown_until",
@@ -1163,7 +1205,7 @@ test("state is closed, content-free, and account-bound on the same endpoint", as
   for (const value of [compact().id, compact().text, memory().id, memory().content, memory().receipts[0].excerpt, "Synthetic query",
     "source-session", "test-session", "project_id"]) assert.ok(!file.includes(value));
 
-  assert.equal((await f.run({ token: tokenB })).stdout, expectedOutput([memory()]));
+  assert.equal((await f.run({ token: tokenB, ...settledLookup })).stdout, expectedOutput([memory()]));
   assert.deepEqual(f.routes(), [pause, recall]);
   const replacement = await f.disk();
   assert.equal(replacement.account, f.accountB);
@@ -1307,7 +1349,10 @@ test("a pause wait leaving under 250 ms at dispatch records a skip and still del
   const f = await fixture(t);
   await f.seed({ failure_streak: 2 });
   f.replies[recall] = () => fallbackResponse;
-  const { stdout, events } = await f.run({ probes: { firstPauseUntil: 1960 } });
+  // The clock moves from 100 to 1960 at the first pause reply: under 250 ms
+  // remain for context-read, while the fallback still has its 1300 ms reserve.
+  const { stdout, events } = await f.run({ ...settledLookup,
+    probes: { ...settledLookup.probes, firstPauseAt: 1960 } });
   assert.deepEqual(f.routes(), [pause, pause, recall]);
   assert.equal(stdout, expectedOutput([memory()]));
   assert.ok(events.find(event => event.route === recall)?.ms >= 1960);
@@ -1318,7 +1363,7 @@ test("a pause wait leaving under 250 ms at dispatch records a skip and still del
   assert.equal(state.cooldown_until, null);
   assert.equal(state.available_until, iso(epoch + 3_600_000));
   // Ensure a later turn accepts the recorded outcome on read.
-  assert.equal((await f.run()).stdout, compactOutput());
+  assert.equal((await f.run(settledLookup)).stdout, compactOutput());
   assert.deepEqual(f.routes(), [pause, context]);
 });
 
