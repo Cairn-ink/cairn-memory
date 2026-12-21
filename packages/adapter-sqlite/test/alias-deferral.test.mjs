@@ -9,6 +9,10 @@
 // This does not run an installer, a provider, or the cloud repository. Check
 // the cloud's own callers manually before every engine repin. Low-level
 // adapter ports intentionally accept arbitrary addresses for compatibility.
+// Deferral premise: no path moves receipts from a local SQLite store into
+// Postgres or the cloud; local and cloud modes never migrate data between
+// each other. If such a path is ever added, the Postgres and memory adapters
+// can receive this data and their deferred cases stop being safe to defer.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
