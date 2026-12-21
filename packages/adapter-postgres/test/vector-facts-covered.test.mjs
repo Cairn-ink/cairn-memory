@@ -36,6 +36,13 @@ test("an entry with an exemption time is left out only when an entry without one
   // One element one float4 step apart: the texts differ, so both are sent.
   const nudged = vector(1);
   f32[0] = nudged[700]; u32[0] += 1; nudged[700] = f32[0];
+  // The last two elements swapped: same norm, so the same text length and the same first elements; only the end differs.
+  const swapped = vector(1);
+  [swapped[1534], swapped[1535]] = [swapped[1535], swapped[1534]];
+  const [left, right] = [sent(factVectorsJson([fact(withEmbedding(swapped))]))[0].embedding, sent(factVectorsJson([fact({})]))[0].embedding];
+  assert.equal(left.length, right.length);
+  assert.equal(left.slice(0, 1000), right.slice(0, 1000));
+  assert.notEqual(left, right);
   // One element one double step apart: it rounds to the same float4, so the sent texts are identical.
   const sameFloat4 = vector(1);
   sameFloat4[700] = sameFloat4[700] + Math.abs(sameFloat4[700]) * 2 ** -52;
@@ -49,7 +56,7 @@ test("an entry with an exemption time is left out only when an entry without one
     ["infinity is a time", [fact({ explicitSaveExemptAfterUs: "infinity" }), fact({ explicitSaveExemptAfterUs: "5" })], 2],
     ["two without a time", [core, fact({})], 2],
     ["no vector", [fact({ explicitSaveExemptAfterUs: "5", ...withEmbedding([0.5, 0.5]) }), fact(withEmbedding([0.5, 0.5]))], 2],
-    ["same start, other end", [fact({ explicitSaveExemptAfterUs: "5", ...withEmbedding([...vector(1).slice(0, 1535), 0.25]) }), core], 2],
+    ["same start, other end", [fact({ explicitSaveExemptAfterUs: "5", ...withEmbedding(swapped) }), core], 2],
     ["covers several", [legacy, fact({ explicitSaveExemptAfterUs: "7" }), core, fact({ namespace: "team:a" })], 2],
   ];
   for (const [label, facts, count] of cases) {
@@ -59,6 +66,9 @@ test("an entry with an exemption time is left out only when an entry without one
     assert.equal(stats.covered, facts.length - count, label);
     assert.ok(entries.some(entry => entry.exempt_after_us === null) || !facts.some(({ fact: f }) => f.explicitSaveExemptAfterUs === undefined), label);
   }
+  // Entries that are sent keep their exemption time.
+  assert.deepEqual(sent(factVectorsJson([fact({ explicitSaveExemptAfterUs: "5" }), fact({ explicitSaveExemptAfterUs: "9" }),
+    fact({ explicitSaveExemptAfterUs: "infinity", namespace: "team:a" })])).map(entry => entry.exempt_after_us), ["5", "9", "infinity"]);
 });
 
 test("vector_facts is read once, in the suppression EXISTS with this exemption clause", () => {
