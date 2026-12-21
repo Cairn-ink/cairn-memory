@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, realpathSync, unlinkSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -18,6 +18,13 @@ const { buildInstalledDocumentCards, confirmInstalledUpgrade, documentTopics, le
 const contextTools = ['find_memory_candidates', 'read_memory_context'];
 const query = (text, types = ['memory']) => ({ query: text, types, intent: 'current' });
 const save = content => ({ content: 'Synthetic ' + content + ' workshop note.' });
+// Replace a file the server reads the way setup writes it: a private temporary
+// file renamed over it, so a concurrent read never sees a half-written file.
+const replaceFile = (target, bytes) => {
+  const temporary = target + '.tmp-test-' + process.pid;
+  writeFileSync(temporary, bytes, { mode: 0o600, flag: 'wx' });
+  renameSync(temporary, target);
+};
 
 async function loadKeyedFixture() {
   // The qualification creates its scratch at import. macOS's /var alias
@@ -174,7 +181,7 @@ if (!hook) {
             }
             return current;
           } catch (error) {
-            log({ kind: 'authority-refusal', code: error.code });
+            log({ kind: 'authority-refusal', code: error.code, name: error.name, message: String(error.message).slice(0, 120) });
             throw error;
           }
         }
@@ -491,13 +498,14 @@ test('withdrawal with a running keyed session and installed capture', { skip: !s
         unlinkSync(consent);
         ok(await call('remember_memory', save('basalt')), 'save after withdrawal');
         const original = readFileSync(receipt);
-        writeFileSync(receipt, JSON.stringify({ ...JSON.parse(original), target: '0:0' }));
+        replaceFile(receipt, JSON.stringify({ ...JSON.parse(original), target: '0:0' }));
         try {
           assert.deepEqual((await call('find_memory_candidates', query('basalt'))).error,
             { code: -32603, message: 'Internal error' });
-          assert.equal((await observer.waitFor('authority-refusal', pid)).code, 'daemon_active_store');
+          assert.equal((await observer.waitFor('authority-refusal', pid)).code, 'daemon_active_store',
+            'refusals from the server: ' + JSON.stringify(observer.events('authority-refusal', pid)));
         } finally {
-          writeFileSync(receipt, original);
+          replaceFile(receipt, original);
         }
         ok(await call('find_memory_candidates', query('basalt')), 'authority works after restoring the receipt');
         assert.deepEqual(observer.sends(), []);
