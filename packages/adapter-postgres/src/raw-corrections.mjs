@@ -31,20 +31,38 @@ const STEP_COLUMNS = `c.correction_id AS "correctionId", c.group_id AS "groupId"
 const HISTORY_COLUMNS = `COALESCE(history.steps, '[]'::jsonb) AS steps, history.original_digests,
     a.version AS applied_version,
     CASE WHEN a.raw_id IS NOT NULL THEN jsonb_build_object('text', a.applied_text, 'hash', a.applied_hash) END AS applied`;
-const HISTORY_JOINS = `
+const HISTORY_STEPS = `
   LEFT JOIN LATERAL (
     SELECT jsonb_agg(to_jsonb(step) - 'raw_digest' ORDER BY step.version) AS steps,
       array_agg(DISTINCT step.raw_digest) AS original_digests
     FROM (SELECT ${STEP_COLUMNS}, c.raw_digest FROM core_raw_corrections c
       WHERE c.user_id = r.user_id AND c.raw_id = r.id) step
-  ) history ON true
+  ) history ON true`;
+const HISTORY_JOINS = `${HISTORY_STEPS}
   LEFT JOIN core_raw_applied_text a ON a.user_id = r.user_id AND a.raw_id = r.id`;
+// Each requested address is resolved by its own unique-index lookups. A LIMIT 1 subquery is not
+// flattened into the join, so the planner cannot replace the lookups with a scan of all of the
+// owner's Raw joined to all of the owner's applied rows. It chose that scan whenever its estimate
+// for the owner was small: with statistics taken before the owner's rows arrived, and with current
+// statistics for an owner far larger than average. Both keys are unique
+// (raw_messages_user_message_unique and the core_raw_applied_text primary key), so LIMIT 1 drops no row.
+const ADDRESS_JOINS = `
+  FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(address, position)
+  LEFT JOIN LATERAL (
+    SELECT r.user_id, r.id, r.client, r.session_id, r.message_id, r.content, r.occurred_at FROM raw_messages r
+    WHERE r.user_id = $1 AND r.client = input.address->>'client'
+      AND r.session_id = input.address->>'sessionId' AND r.message_id = input.address->>'messageId'
+    LIMIT 1
+  ) r ON true
+  ${HISTORY_STEPS}
+  LEFT JOIN LATERAL (
+    SELECT a.raw_id, a.client, a.session_id, a.message_id, a.applied_text, a.applied_hash, a.version
+    FROM core_raw_applied_text a WHERE a.user_id = r.user_id AND a.raw_id = r.id
+    LIMIT 1
+  ) a ON true`;
 const READ_CORRECTION_HISTORY = `
   SELECT r.id, r.content, ${HISTORY_COLUMNS}
-  FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(address, position)
-  LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = input.address->>'client'
-    AND r.session_id = input.address->>'sessionId' AND r.message_id = input.address->>'messageId'
-  ${HISTORY_JOINS}
+  ${ADDRESS_JOINS}
   ORDER BY input.position`;
 const RAW_WITH_CORRECTIONS = `
   SELECT r.id, r.content, (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs",
@@ -53,10 +71,7 @@ const RAW_WITH_CORRECTIONS = `
     (a.raw_id IS NULL OR (a.client, a.session_id, a.message_id) = (r.client, r.session_id, r.message_id))
       AND NOT EXISTS (SELECT 1 FROM core_raw_corrections c WHERE c.user_id = r.user_id AND c.raw_id = r.id
         AND (c.client, c.session_id, c.message_id) <> (r.client, r.session_id, r.message_id)) AS bound
-  FROM jsonb_array_elements($2::jsonb) WITH ORDINALITY AS input(address, position)
-  LEFT JOIN raw_messages r ON r.user_id = $1 AND r.client = input.address->>'client'
-    AND r.session_id = input.address->>'sessionId' AND r.message_id = input.address->>'messageId'
-  ${HISTORY_JOINS}
+  ${ADDRESS_JOINS}
   ORDER BY input.position`;
 
 const INSERT_CORRECTION = `
