@@ -14,7 +14,7 @@ import { forgetPassageMatcher, hasLegacyPassageDigest, legacyPassageMatcher,
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { redactCore } from "../privacy/redact.mjs";
 import { cleanContent, exceedsMaskedMemoryLimit,
-  normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
+  normalizeForHash, prepareCoreText, prepareMemoryText, receiptExcerpt } from "../privacy/text.mjs";
 import {
   passageWithholding, prepareMaskedPassageWithholding, prepareMaskedTextRead, preparePassageWithholding,
   requiresLegacyMacDomain, withholdsAnyPassage,
@@ -54,6 +54,8 @@ const HOSTED_EXTRACT_OUTPUT_TOKENS = 32_768;
 // The provider budget allows 1,024 tokens for schema and framing above the local count.
 const EXTRACT_FRAMING_TOKENS = 1024;
 const MAX_EXTRACT_REQUESTS = 12;
+// Allow a second change during recovery without letting a busy owner spin until expiry.
+const MAX_FINISH_RESCREENS = 2;
 // A segment request allows about one memory per this many content tokens.
 const SEGMENT_TOKENS_PER_ITEM = 250;
 const MAX_EXTRACT_OUTPUT_UNITS = 80_000;
@@ -381,7 +383,7 @@ function hostedCandidates(raw, policy, diagnostics, validate) {
  * @param {NonNullable<ReturnType<typeof captureDocumentSteps>>["validateExtraction"]} validate
  * @param {ExtractionMessage[]} [documentMessages] Messages in the extraction plan's index space.
  */
-function mergeExtraction(outputs, requests, diagnostics, validate, documentMessages) {
+export function mergeExtraction(outputs, requests, diagnostics, validate, documentMessages) {
   /** @param {number} index */
   function candidatesFor(index) {
     const { policy, sourceIndices } = requests[index];
@@ -394,17 +396,19 @@ function mergeExtraction(outputs, requests, diagnostics, validate, documentMessa
         emitDiagnostic(diagnostics, "extract", "core_validation", "document_instruction_as_context");
         kind = "context";
       }
-      return { ...candidate, kind, sourceIndices: indices };
+      return { ...candidate, kind, sourceIndices: indices, producers: new Set([index]) };
     });
   }
 
   if (requests.length === 1) return candidatesFor(0);
-  /** @type {Map<string, ReturnType<typeof hostedCandidates>[number]>} */
+  /** @type {Map<string, ReturnType<typeof candidatesFor>[number]>} */
   const merged = new Map();
   for (const index of requests.keys()) {
     for (const candidate of candidatesFor(index)) {
       const key = JSON.stringify([normalizeForHash(prepareCoreText(candidate.rawContent)), [...candidate.sourceIndices].sort((a, b) => a - b)]);
-      if (!merged.has(key)) merged.set(key, candidate);
+      const previous = merged.get(key);
+      if (previous) previous.producers.add(index);
+      else merged.set(key, candidate);
     }
   }
   return [...merged.values()];
@@ -498,6 +502,7 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
   }));
 }
 
+/** @typedef {{status: "withdrawn", withdrawn: Set<number>, live: Set<number>}} Withdrawal */
 /** @typedef {NonNullable<Awaited<ReturnType<typeof prepareCaptureCandidates>>[number]>} PreparedCandidate */
 /** @typedef {{status: "failed", code: "fingerprint_key_mismatch"}} CaptureKeyMismatch */
 /**
@@ -533,8 +538,8 @@ function filterCaptureCandidates(candidates, snapshot, scope, excludedSources) {
  * @param {CaptureDeadline} deadline
  * @param {AbortSignal | undefined} caller
  * @param {(batch: PreparedCandidate[]) => Promise<{survivors: PreparedCandidate[]} |
- *   CaptureKeyMismatch | null>} refresh
- * @returns {Promise<(PreparedCandidate & {item: FinishItem})[] | CaptureKeyMismatch | {status: "paused"}>}
+ *   CaptureKeyMismatch | Withdrawal | null>} refresh
+ * @returns {Promise<(PreparedCandidate & {item: FinishItem})[] | CaptureKeyMismatch | Withdrawal | {status: "paused"}>}
  */
 async function embedCaptureCandidates(prepared, owner, { storage, gate, embedder }, deadline, caller, refresh) {
   if (prepared.length === 0) return [];
@@ -595,6 +600,24 @@ export function captureMethods(deps) {
   /** @param {Tx} tx @param {SuppressionSnapshot["passages"]} passages */
   const sourceWriteKey = (tx, passages) =>
     capabilities.fingerprintKey && passages.length && keys.userKeyForWrite ? keys.userKeyForWrite(tx) : null;
+  // Receipt evidence also fails for a conflicting copy of an existing Raw
+  // turn. Only consult it for forgotten memories, and keep model-only denials separate
+  // from archive eligibility (a hidden copy can still belong in Raw).
+  /** @param {Tx} tx @param {CaptureKey} key @param {CaptureMessage[]} messages
+   * @param {number[]} positions @param {SuppressionSnapshot["passages"]} passages */
+  async function availableReceipts(tx, key, messages, positions, passages) {
+    if (!suppressions.receiptWithheld || !passages.some(({ fact }) => fact.origin === "forget" && fact.sourceMemory)) return positions;
+    const { scope, client, sessionId } = key;
+    const available = [];
+    for (const position of positions) {
+      const message = messages[position];
+      const { id: messageId, role, occurredAtMs, content } = message;
+      const receipt = { client, sessionId, messageId, role, occurredAtMs, excerpt: receiptExcerpt(content) };
+      if (await suppressions.receiptWithheld(tx, scope, receipt, message) === false) available.push(position);
+    }
+    return available;
+  }
+
   /** @param {CaptureSource[]} sources @param {FingerprintKey | undefined} initial */
   async function prepareSources(sources, initial) {
     const signer = initial ?? null;
@@ -672,8 +695,15 @@ export function captureMethods(deps) {
         }
         const fresh = await sourceWriteKey(tx, passages);
         const eligible = [...new Set(positions)];
-        const allowed = new Set(await filterScopedCaptureSources(scope, sourcePreparation || null,
-          incoming, eligible, passages, preparedKey, preparedEvidence, fresh));
+        const textAllowed = await filterScopedCaptureSources(scope, sourcePreparation || null,
+          incoming, eligible, passages, preparedKey, preparedEvidence, fresh);
+        const allowed = new Set(await availableReceipts(tx, key, prepared, textAllowed, passages));
+        if (allowed.size < textAllowed.length && capture.deniedModelPositions && !explicitSaveAlias(key)) {
+          // The adapter already denies these copies to the model. Preserve
+          // the independent Raw policy for ordinary archived text.
+          const denied = await capture.deniedModelPositions(tx, key, prepared, preparation);
+          for (const index of textAllowed) if (denied.includes(index)) allowed.add(index);
+        }
         const withheld = eligible.filter(index => !allowed.has(index));
         // A scrub can also be caused by an edit or unavailable evidence. The
         // adapter still evaluates only forget facts on the bound originals.
@@ -1059,6 +1089,8 @@ export function captureMethods(deps) {
       }
 
       let retryableExtraction = false;
+      let replacingReply = false;
+      let rescreenPending = false;
       /** @type {((positions: number[], checkDeadline: boolean) => Promise<
        * {status: "done", result: Awaited<ReturnType<typeof finish>>} |
        * Awaited<ReturnType<typeof abandonKeyMismatch>> | null>) | undefined} */
@@ -1086,15 +1118,17 @@ export function captureMethods(deps) {
         if (digesters?.length) await masks.prepare(admittedMessages.map(message => message.content));
         // Separate from admission. The same snapshot may serve repeated sends,
         // but each send checks the live facts, signing ring and address denials.
-        const dispatchPreparation = capture.prepareSourceDenials && await uow.run(owner, { readOnly: true },
+        let dispatchPreparation = capture.prepareSourceDenials && await uow.run(owner, { readOnly: true },
           async tx => capture.prepareSourceDenials?.(tx, key, admittedMessages));
         const sourcePreparation = dispatchPreparation && !digesters?.length && await prepareSources(sources, sourceKey);
         const filterCaptureSources = filterScopedCaptureSources.bind(null, scope, sourcePreparation || null);
         /** @param {Tx} tx @param {number[]} selected */
+        const readSourceSnapshot = (tx, selected) => suppressions.snapshot(tx, scope, {
+          client, sessionId, occurredAtMs: selected.map(position => admittedMessages[position].occurredAtMs),
+        });
+        /** @param {Tx} tx @param {number[]} selected */
         const readSourcePassages = async (tx, selected) => {
-          const { blockedSession, blockedMessages, passages } = await suppressions.snapshot(tx, scope, {
-            client, sessionId, occurredAtMs: selected.map(position => admittedMessages[position].occurredAtMs),
-          });
+          const { blockedSession, blockedMessages, passages } = await readSourceSnapshot(tx, selected);
           if (blockedSession !== false || blockedMessages.length) throw new CoreError("suppressed");
           return passages;
         };
@@ -1144,7 +1178,14 @@ export function captureMethods(deps) {
           // Finish rechecks passage eligibility on the previously screened subset.
           // It does not dispatch another copy or require a capture signing ring.
           if (!dispatchTx) return { allowed, forModel, forDocuments: forModel };
-          return modelGate(dispatchTx, allowed, forModel);
+          const screened = await modelGate(dispatchTx, allowed, forModel);
+          const checked = explicitSaveAlias(key) ? allowed : screened.forDocuments;
+          const available = await availableReceipts(dispatchTx, key, admittedMessages, checked, passages);
+          if (available.length === checked.length) return screened;
+          const withdrawn = new Set(checked.filter(i => !available.includes(i)));
+          return { allowed: allowed.filter(i => !withdrawn.has(i)),
+            forDocuments: screened.forDocuments.filter(i => !withdrawn.has(i)),
+            forModel: screened.forModel.filter(i => !withdrawn.has(i)) };
         }
         /** @param {Tx} dispatchTx @param {number[]} allowed @param {number[]} forModel */
         async function modelGate(dispatchTx, allowed, forModel) {
@@ -1261,14 +1302,25 @@ export function captureMethods(deps) {
           signal: transport.signal,
           onDiagnostic: diagnostics && (event => emitDiagnostic(diagnostics, event.stage, event.layer, event.reason)),
         };
-        await assertSendGeneration(deadline);
+        // A batch may screen only a subset. Keep unscreened Raw-only positions,
+        // but never restore a position removed by a signed screen.
+        /** @param {number[]} checked @param {number[]} allowed */
+        function restrictArchive(checked, allowed) {
+          if (checked.length === allowed.length) return;
+          const removed = new Set(checked);
+          for (const position of allowed) removed.delete(position);
+          archivePositions = archivePositions.filter(position => !removed.has(position));
+        }
         async function refreshExtraction() {
           transport.check();
           try {
             modelPositions = await run(lock, async tx => {
               if (await pauseChanged(tx)) throw new CoreError("capture_paused");
+              // Preserve the original pre-dispatch failure for a changed
+              // admission. Once dispatched, shrink later sends in this run.
               const screened = await screenSourcePositions(tx, modelPositions);
-              if (screened?.allowed.length !== modelPositions.length) throw new CoreError("ingest_inputs_changed");
+              if (screened) restrictArchive(modelPositions, screened.allowed);
+              if (!screened || (!sends && screened.allowed.length !== modelPositions.length)) throw new CoreError("ingest_inputs_changed");
               return screened.forModel;
             }, { deadline });
           } catch (error) {
@@ -1282,201 +1334,308 @@ export function captureMethods(deps) {
           // waited or ran ends the send here; an untouched transport needs no clock read.
           if (transport.signal.aborted) transport.check();
         }
-        await refreshExtraction();
-        await gate.assertOpen(owner, "dispatch");
         const provider = model;
         /** @param {ModelRequest} request */
         async function sendExtraction(request) {
           transport.check();
           return provider.call("extract", request, portOptions);
         }
-        /** @type {Promise<unknown>[]} */
-        const pending = [];
         /** @type {ExtractionRequest[]} */
-        const sentRequests = [];
-        let outputs;
-        try {
-          const unsent = requests.slice();
-          while (unsent.length) {
-            const planned = /** @type {ExtractionRequest} */ (unsent.shift());
-            await refreshExtraction();
-            const allowed = new Set(modelPositions);
-            const remaining = planned.sourceIndices.filter(index => allowed.has(plannedPositions[index]));
-            if (remaining.length !== planned.sourceIndices.length) {
-              // Rebuild only the affected unsent request and keep its indices in the original message list.
-              if (remaining.length) {
-                const revised = planExtraction(remaining.map(index => messages[index]), provider, extractionSpec);
-                unsent.unshift(...revised.map(next => ({ ...next, sourceIndices: next.sourceIndices.map(index => remaining[index]) })));
+        let sentRequests = [];
+        /** @type {unknown[]} */
+        let outputs = [];
+        let sends = 0;
+        /** @param {number[]} remaining */
+        function replan(remaining) {
+          if (!remaining.length) return [];
+          const revised = planExtraction(remaining.map(index => messages[index]), provider, extractionSpec);
+          return revised.map(next => ({ ...next, sourceIndices: next.sourceIndices.map(index => remaining[index]) }));
+        }
+        /** @param {ExtractionRequest[]} unsent */
+        async function dispatchRequests(unsent) {
+          if (replacingReply) await gate.assertOpen(owner, "pre-send");
+          await assertSendGeneration(deadline);
+          await refreshExtraction();
+          await gate.assertOpen(owner, "dispatch");
+          /** @type {Promise<unknown>[]} */
+          const pending = [];
+          try {
+            while (unsent.length) {
+              const planned = /** @type {ExtractionRequest} */ (unsent.shift());
+              await refreshExtraction();
+              // No gate, storage read or await between this check and the provider.
+              const allowed = new Set(modelPositions);
+              const remaining = planned.sourceIndices.filter(index => allowed.has(plannedPositions[index]));
+              if (remaining.length !== planned.sourceIndices.length) {
+                // Rebuild only the affected unsent request and keep its indices in the original message list.
+                unsent.unshift(...replan(remaining));
+                continue;
               }
+              if (sends >= MAX_EXTRACT_REQUESTS) throw new CoreError("ingest_inputs_changed");
+              sends++;
+              const response = sendExtraction(planned.request);
+              // Earlier segments can settle while the next segment's sources are checked.
+              response.catch(() => {});
+              pending.push(response);
+              sentRequests.push(planned);
+            }
+            try {
+              outputs.push(...await untilAborted(transport.signal, Promise.all(pending)));
+            } catch (error) {
+              transport.check();
+              const failure = entryError(error);
+              if (failure.code === "model_timeout" || failure.code === "model_cancelled" ||
+                  failure.code === "context_budget_exceeded" || failure.code === "token_count_unavailable" ||
+                  failure.code === "invalid_model_output") throw failure;
+              retryableExtraction = failure.kind === "retryable";
+              emitDiagnostic(diagnostics, "extract", "core_call", "provider_failure");
+              throw new CoreError("extraction_failed");
+            }
+          } finally {
+            if (pending.length) await gate.assertOpen(owner, "post-send");
+          }
+        }
+
+        // Never use a reply's own citations to decide which inputs could have
+        // influenced it. Re-merge only intact replies, including every surviving
+        // producer of a duplicate, before preparing any replacement writes.
+        /** @param {number[]} forModel */
+        function withdrawal(forModel) {
+          const live = new Set(forModel);
+          const withdrawn = new Set(sentRequests.flatMap(({ sourceIndices }, index) =>
+            sourceIndices.every(i => live.has(plannedPositions[i])) ? [] : [index]));
+          if (withdrawn.size) return /** @type {const} */ ({ status: "withdrawn", withdrawn, live });
+        }
+
+        let finishRescreens = 0;
+        let unsent = requests.slice();
+        for (;;) {
+          if (unsent.length) await dispatchRequests(unsent);
+          transport.check();
+          const result = await processReplies();
+          if (result.status !== "withdrawn") return result;
+          replacingReply = true;
+          modelPositions = modelPositions.filter(position => result.live.has(position));
+          unsent = [];
+          for (const index of result.withdrawn) {
+            const remaining = sentRequests[index].sourceIndices.filter(i => result.live.has(plannedPositions[i]));
+            unsent.push(...replan(remaining));
+          }
+          sentRequests = sentRequests.filter((_, index) => !result.withdrawn.has(index));
+          outputs = outputs.filter((_, index) => !result.withdrawn.has(index));
+        }
+
+        async function processReplies() {
+          const candidates = mergeExtraction(outputs, sentRequests, diagnostics, documents?.validateExtraction,
+            document ? messages : undefined);
+          const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
+          const preparedByPosition = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
+          const prepared = preparedByPosition.filter(candidate => candidate !== null);
+          if (digesters?.length) await masks.prepare(prepared.filter(candidate => candidate.before).map(candidate => candidate.raw));
+          const droppedForLength = candidates.length - prepared.length;
+          // This projection is only for the existing whole-passage and source exclusion policy.
+          /** @param {Tx} tx @param {PreparedCandidate[]} batch */
+          const readFacts = (tx, batch) => suppressions.snapshot(tx, scope, {
+            client, sessionId, passages: batch.flatMap(candidate => candidate.passages),
+          });
+          /** @template {PreparedCandidate} T @param {Tx} tx @param {T[]} batch @param {SuppressionSnapshot} snapshot */
+          async function screenWritePolicy(tx, batch, snapshot) {
+            const original = filterCaptureCandidates(batch, snapshot, scope, excludedSources);
+            const source = /** @type {const} */ ({ kind: "capture", client, sessionId });
+            const preimages = original.flatMap(candidate => candidate.before ? [{ candidate, query: candidate.before }] : []);
+            if (!preimages.length) return original;
+            // A forgotten stored memory can match the old spelling without a text fact.
+            const oldPolicy = await storage.memories.readWritePolicy(tx, scope, preimages.map(({ query }) => query), source, "full");
+            if (oldPolicy.blockedSession) throw new CoreError("suppressed");
+            const denied = new Set();
+            for (const [position, { candidate }] of preimages.entries()) {
+              if (decideWrite(oldPolicy, position).status !== "suppressed") continue;
+              denied.add(candidate);
+              for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
+            }
+            return original.filter(candidate => !denied.has(candidate));
+          }
+          /** @template {PreparedCandidate} T @param {T[]} batch @param {SuppressionSnapshot["passages"]} passages */
+          async function screenCandidates(batch, passages) {
+            if (!batch.length || !passages.length) return batch;
+            // Only the unprojected source snapshot can rule out a sentence within a longer answer.
+            // A generated-only hit supplies no evidence against the admitted Raw address.
+            const facts = passages.map(({ fact }) => fact);
+            if (facts.some(fact => fact?.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) {
+              throw new CoreError("internal_error");
+            }
+            const forgotten = forgetPassageMatcher(scope, facts);
+            const live = facts.filter(fact => fact.origin === "forget");
+            const exact = live.flatMap(fact => fact.mode === "exact" ? fact.text.digests.filter(d =>
+              d.alg === "hmac" && d.pipeline === "core" && (d.label === undefined || d.label === "core")) : []);
+            const compare = preparePassageWithholding(live.filter(fact => !hasMaskEvidence(fact)));
+            // Compare the stored spelling too, discounting shared mask interiors in marked facts.
+            const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, masks.lookups);
+            const readMasked = batch.some(({ before }) => before) && facts.some(hasMaskEvidence)
+              ? await prepareMaskedTextRead(scope, facts, async () => ({ fingerprintKey, digesters: masks.lookups }), { allOrigins: true })
+              : undefined;
+            const survivors = [];
+            for (const candidate of batch) {
+              const { raw, spellings, sentenceEvidence } = candidate;
+              if (forgotten && spellings.some(forgotten)) continue;
+              if (exact.some(({ keyId, value }) => !keyId || sentenceEvidence.get(keyId)?.has(value) !== false)) continue;
+              if (compare(candidate.passages) !== false || compareMasked(candidate.passages) !== false) continue;
+              if (candidate.before && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
+              survivors.push(candidate);
+            }
+            return survivors;
+          }
+          // Only the unprojected source snapshot is complete. Each successful
+          // dispatch screen supersedes the previous one, even between batches.
+          /** @type {Set<string>} */
+          let screenedFacts = new Set();
+          /** @param {Tx} tx @param {PreparedCandidate[]} batch @param {number[]} sourcePositions */
+          async function screenEmbedding(tx, batch, sourcePositions) {
+            const eligible = new Set(await readEligible(tx, key, admittedMessages));
+            if (prepared.length && (keys.userKeyForWrite || capabilities.fingerprintKey) &&
+                (await selectWriteKey(tx))?.id !== fingerprintKey?.id) {
+              return abandonKeyMismatch(tx);
+            }
+            const allowedByPassage = batch.length
+              ? await screenWritePolicy(tx, batch, await readFacts(tx, batch)) : batch;
+            const screened = await screenSourcePositions(tx, sourcePositions.filter(position => eligible.has(position)), documentPositions);
+            if (screened === null) return abandonKeyMismatch(tx);
+            restrictArchive(sourcePositions, screened.allowed);
+            screenedFacts = new Set(screened.passages.flatMap(({ factId, fact }) =>
+              fact.origin === "forget" && fact.sourceMemory ? [factId] : []));
+            const changed = withdrawal(screened.forModel);
+            if (changed) return changed;
+            const survivors = await screenCandidates(allowedByPassage, screened.passages);
+            return { ...screened, survivors };
+          }
+          const preEmbed = await runAtGeneration(tx => screenEmbedding(tx, prepared, archivePositions), deadline);
+          if (preEmbed === null) return /** @type {const} */ ({ status: "paused" });
+          if ("status" in preEmbed) return preEmbed;
+          const embedded = await embedCaptureCandidates(preEmbed.survivors, owner, deps, deadline, signal, batch =>
+            runAtGeneration(tx => screenEmbedding(tx, batch, preEmbed.forModel), deadline));
+          if ("status" in embedded) return embedded;
+          if (supplemental) {
+            const embeddingStopped = await supplemental.embed(deadline, preEmbed.forDocuments);
+            if (embeddingStopped) return embeddingStopped;
+          }
+
+          // Reuse paid results until a signed screen actually withdraws a
+          // request. A changed answer goes back through dispatch and embedding.
+          let current = preEmbed;
+          for (;;) {
+            let eligibilityRefused = false;
+            let rescreen = false;
+            const completed = await runAtGeneration(async tx => {
+              checkCaptureAbort(signal, deadline);
+              const stillCurrent = await unchangedPositions(tx, current.allowed);
+              try {
+                await capture.assertEligible(tx, key, stillCurrent);
+              } catch (error) {
+                eligibilityRefused = entryError(error).code === "suppressed";
+                throw error;
+              }
+              const missing = withdrawal(stillCurrent);
+              if (missing) return missing;
+              let writeKey;
+              if (prepared.length && keys.userKeyForWrite) writeKey = await keys.userKeyForWrite(tx);
+              const snapshot = await readFacts(tx, embedded);
+              if (prepared.length && !keys.userKeyForWrite) writeKey = await keys.userKey(owner);
+              const keyChanged = prepared.length > 0 && writeKey?.id !== fingerprintKey?.id;
+              const allowedCandidates = keyChanged ? [] : await screenWritePolicy(tx, embedded, snapshot);
+
+              // Source checks need the same unprojected text facts as admission.
+              const { blockedSession, blockedMessages, passages: sourcePassages } = await readSourceSnapshot(tx, stillCurrent);
+              if (blockedSession !== false) throw new CoreError("suppressed");
+              if (blockedMessages.length) {
+                // Window positions refer to the submitted time array, not the
+                // original outbox. Keep a refused source out of later archives.
+                const blocked = new Set(blockedMessages.map(i => stillCurrent[i]));
+                const changed = withdrawal(stillCurrent.filter(i => !blocked.has(i)));
+                if (!changed || blockedMessages.some(i => !Number.isSafeInteger(i) || i < 0 || i >= stillCurrent.length)) throw new CoreError("suppressed");
+                archivePositions = archivePositions.filter(i => !blocked.has(i));
+                return changed;
+              }
+              // Receipt checks may need a dispatch signer. Roll back before
+              // resolving even an apparently unrelated new address withdrawal.
+              // An empty source set has no dispatch screen or remaining reply.
+              if (stillCurrent.length && sourcePassages.some(({ factId, fact }) =>
+                fact.origin === "forget" && fact.sourceMemory && !screenedFacts.has(factId))) {
+                rescreen = true;
+                throw new CoreError("ingest_inputs_changed");
+              }
+              if (keyChanged) return abandonKeyMismatch(tx);
+              let currentSourceKey = null;
+              if (capabilities.fingerprintKey && sourcePassages.length) {
+                currentSourceKey = writeKey === undefined ? await selectWriteKey(tx) : writeKey;
+                if (sourceKey !== undefined && currentSourceKey?.id !== sourceKey?.id) return abandonKeyMismatch(tx);
+              }
+              const { allowed: allowedPositions, forModel, forDocuments } = await screenSourceText(undefined, stillCurrent, sourcePassages,
+                currentSourceKey, current.forDocuments);
+              // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
+              const allowedMessages = allowedPositions.map(position => admittedMessages[position]);
+              const documentIds = new Set(forDocuments.map(position => admittedMessages[position].id));
+              const changed = withdrawal(forModel);
+              if (changed) return changed;
+              const survivors = await screenCandidates(allowedCandidates, sourcePassages);
+              const items = survivors.map(({ item }) => item);
+              supplemental?.trackQuantities(candidates, preparedByPosition, items);
+              checkCaptureAbort(signal, deadline);
+              const result = await finish(tx, items);
+              const eligible = allowedMessages.filter(({ id }) => !excludedSources.has(id));
+              const rawMessages = eligible.filter(inWindow);
+              const documentMessages = eligible.filter(({ id }) => documentIds.has(id));
+              if (archive && eligible.length && await archive.archiveAllowed(tx, key) === true) {
+                if (rawMessages.length) await archive.archive(tx, key, rawMessages, dispatchPreparation);
+                if (supplemental) await supplemental.finishDocuments(tx, documentMessages, items, result);
+              } else if (!archive && supplemental) await supplemental.finishDocuments(tx, documentMessages, items, result);
+              if (hooks) await finishHook(tx, result, allowedPositions);
+              return /** @type {const} */ ({ status: "done", result, withheld: prepared.length - items.length });
+            }, deadline).catch(async error => {
+              if (rescreen && entryError(error).code === "ingest_inputs_changed") {
+                return /** @type {const} */ ({ status: "rescreen" });
+              }
+              if (!eligibilityRefused || entryError(error).code !== "suppressed") throw error;
+              // The assertion identifies no positions. Let the failed transaction
+              // roll back before taking a fresh eligibility read for redispatch.
+              return runAtGeneration(async tx => {
+                const eligible = new Set(await readEligible(tx, key, admittedMessages));
+                const unchanged = await unchangedPositions(tx, current.allowed);
+                const changed = withdrawal(unchanged.filter(position => eligible.has(position)));
+                if (!changed) throw error;
+                return changed;
+              }, deadline);
+            });
+            if (completed?.status === "rescreen") {
+              rescreenPending = true;
+              if (finishRescreens >= MAX_FINISH_RESCREENS) throw new CoreError("ingest_inputs_changed");
+              finishRescreens++;
+              replacingReply = true;
+              const refreshed = await runAtGeneration(async tx => {
+                // The earlier preparation is bound to the old fact set. Refresh
+                // the hint for both dispatch and archive. Only sources need a
+                // signed screen here. Finish checks the paid candidates again.
+                dispatchPreparation = await capture.prepareSourceDenials?.(tx, key, admittedMessages);
+                return screenEmbedding(tx, [], archivePositions);
+              }, deadline);
+              rescreenPending = false;
+              if (refreshed === null) return /** @type {const} */ ({ status: "paused" });
+              if ("status" in refreshed) return refreshed;
+              current = refreshed;
               continue;
             }
-            const response = sendExtraction(planned.request);
-            // Earlier segments can settle while the next segment's sources are checked.
-            response.catch(() => {});
-            pending.push(response);
-            sentRequests.push(planned);
+            if (completed === null) return /** @type {const} */ ({ status: "paused" });
+            if (completed.status !== "done") return completed;
+            for (let i = 0; i < completed.withheld; i++) emitDiagnostic(diagnostics, "extract", "core_finish", "candidate_withheld");
+            if (supplemental) await supplemental.afterCommit();
+            const result = await completedResult(completed.result, writtenCards);
+            return { status: /** @type {const} */ ("done"), result: droppedForLength === 0 ? result : {
+              ...result, counters: { ...result.counters, masked_memory_too_long: droppedForLength },
+            } };
           }
-          try {
-            outputs = await untilAborted(transport.signal, Promise.all(pending));
-          } catch (error) {
-            transport.check();
-            const failure = entryError(error);
-            if (failure.code === "model_timeout" || failure.code === "model_cancelled" ||
-                failure.code === "context_budget_exceeded" || failure.code === "token_count_unavailable" ||
-                failure.code === "invalid_model_output") throw failure;
-            retryableExtraction = failure.kind === "retryable";
-            emitDiagnostic(diagnostics, "extract", "core_call", "provider_failure");
-            throw new CoreError("extraction_failed");
-          }
-        } finally {
-          if (pending.length) await gate.assertOpen(owner, "post-send");
         }
-        transport.check();
-        const candidates = mergeExtraction(outputs, sentRequests, diagnostics, documents?.validateExtraction,
-          document ? messages : undefined);
-        const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
-        const preparedByPosition = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
-        const prepared = preparedByPosition.filter(candidate => candidate !== null);
-        if (digesters?.length) await masks.prepare(prepared.filter(candidate => candidate.before).map(candidate => candidate.raw));
-        const droppedForLength = candidates.length - prepared.length;
-        // This projection is only for the existing whole-passage and source exclusion policy.
-        /** @param {Tx} tx @param {PreparedCandidate[]} batch */
-        const readFacts = (tx, batch) => suppressions.snapshot(tx, scope, {
-          client, sessionId, passages: batch.flatMap(candidate => candidate.passages),
-        });
-        /** @template {PreparedCandidate} T @param {Tx} tx @param {T[]} batch @param {SuppressionSnapshot} snapshot */
-        async function screenWritePolicy(tx, batch, snapshot) {
-          const original = filterCaptureCandidates(batch, snapshot, scope, excludedSources);
-          const source = /** @type {const} */ ({ kind: "capture", client, sessionId });
-          const preimages = original.flatMap(candidate => candidate.before ? [{ candidate, query: candidate.before }] : []);
-          if (!preimages.length) return original;
-          // A forgotten stored memory can match the old spelling without a text fact.
-          const oldPolicy = await storage.memories.readWritePolicy(tx, scope, preimages.map(({ query }) => query), source, "full");
-          if (oldPolicy.blockedSession) throw new CoreError("suppressed");
-          const denied = new Set();
-          for (const [position, { candidate }] of preimages.entries()) {
-            if (decideWrite(oldPolicy, position).status !== "suppressed") continue;
-            denied.add(candidate);
-            for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
-          }
-          return original.filter(candidate => !denied.has(candidate));
-        }
-        /** @template {PreparedCandidate} T @param {T[]} batch @param {SuppressionSnapshot["passages"]} passages */
-        async function screenCandidates(batch, passages) {
-          if (!batch.length || !passages.length) return batch;
-          // Only the unprojected source snapshot can rule out a sentence within a longer answer.
-          // A generated-only hit supplies no evidence against the admitted Raw address.
-          const facts = passages.map(({ fact }) => fact);
-          if (facts.some(fact => fact?.owner !== scope.owner || (fact.namespace ?? null) !== scope.namespace)) {
-            throw new CoreError("internal_error");
-          }
-          const forgotten = forgetPassageMatcher(scope, facts);
-          const live = facts.filter(fact => fact.origin === "forget");
-          const exact = live.flatMap(fact => fact.mode === "exact" ? fact.text.digests.filter(d =>
-            d.alg === "hmac" && d.pipeline === "core" && (d.label === undefined || d.label === "core")) : []);
-          const compare = preparePassageWithholding(live.filter(fact => !hasMaskEvidence(fact)));
-          // Compare the stored spelling too, discounting shared mask interiors in marked facts.
-          const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, masks.lookups);
-          const readMasked = batch.some(({ before }) => before) && facts.some(hasMaskEvidence)
-            ? await prepareMaskedTextRead(scope, facts, async () => ({ fingerprintKey, digesters: masks.lookups }), { allOrigins: true })
-            : undefined;
-          const survivors = [];
-          for (const candidate of batch) {
-            const { raw, spellings, sentenceEvidence } = candidate;
-            if (forgotten && spellings.some(forgotten)) continue;
-            if (exact.some(({ keyId, value }) => !keyId || sentenceEvidence.get(keyId)?.has(value) !== false)) continue;
-            if (compare(candidate.passages) !== false || compareMasked(candidate.passages) !== false) continue;
-            if (candidate.before && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
-            survivors.push(candidate);
-          }
-          return survivors;
-        }
-        /** @param {Tx} tx @param {PreparedCandidate[]} batch @param {number[]} sourcePositions */
-        async function screenEmbedding(tx, batch, sourcePositions) {
-          const eligible = new Set(await readEligible(tx, key, admittedMessages));
-          if (prepared.length && (keys.userKeyForWrite || capabilities.fingerprintKey) &&
-              (await selectWriteKey(tx))?.id !== fingerprintKey?.id) {
-            return abandonKeyMismatch(tx);
-          }
-          const allowedByPassage = batch.length
-            ? await screenWritePolicy(tx, batch, await readFacts(tx, batch)) : batch;
-          const screened = await screenSourcePositions(tx, sourcePositions.filter(position => eligible.has(position)), documentPositions);
-          if (screened === null) return abandonKeyMismatch(tx);
-          const eligibleIds = new Set(screened.forModel.map(position => admittedMessages[position].id));
-          const fromEligibleSources = allowedByPassage.filter(({ item }) =>
-            item.receipts.every(({ messageId }) => eligibleIds.has(messageId)));
-          const survivors = await screenCandidates(fromEligibleSources, screened.passages);
-          return { ...screened, survivors };
-        }
-        const preEmbed = await runAtGeneration(tx => screenEmbedding(tx, prepared, archivePositions), deadline);
-        if (preEmbed === null) return { status: "paused" };
-        if ("status" in preEmbed) return preEmbed;
-        const embedded = await embedCaptureCandidates(preEmbed.survivors, owner, deps, deadline, signal, batch => {
-          const sources = new Set(batch.flatMap(({ item }) => item.receipts.map(receipt => receipt.messageId)));
-          const batchPositions = preEmbed.forModel.filter(position => sources.has(admittedMessages[position].id));
-          return runAtGeneration(tx => screenEmbedding(tx, batch, batchPositions), deadline);
-        });
-        if ("status" in embedded) return embedded;
-        if (supplemental) {
-          const embeddingStopped = await supplemental.embed(deadline, preEmbed.forDocuments);
-          if (embeddingStopped) return embeddingStopped;
-        }
-
-        const completed = await runAtGeneration(async tx => {
-          checkCaptureAbort(signal, deadline);
-          const stillCurrent = await unchangedPositions(tx, preEmbed.allowed);
-          await capture.assertEligible(tx, key, stillCurrent);
-          let writeKey;
-          if (prepared.length && keys.userKeyForWrite) {
-            writeKey = await keys.userKeyForWrite(tx);
-            if (writeKey?.id !== fingerprintKey?.id) return abandonKeyMismatch(tx);
-          }
-          const snapshot = await readFacts(tx, embedded);
-          if (prepared.length && !keys.userKeyForWrite) {
-            writeKey = await keys.userKey(owner);
-            if (writeKey?.id !== fingerprintKey?.id) return abandonKeyMismatch(tx);
-          }
-          const allowedCandidates = await screenWritePolicy(tx, embedded, snapshot);
-
-          // Source checks need the same unprojected text facts as admission.
-          const sourcePassages = await readSourcePassages(tx, stillCurrent);
-          let currentSourceKey = null;
-          if (capabilities.fingerprintKey && sourcePassages.length) {
-            currentSourceKey = writeKey === undefined ? await selectWriteKey(tx) : writeKey;
-            if (sourceKey !== undefined && currentSourceKey?.id !== sourceKey?.id) return abandonKeyMismatch(tx);
-          }
-          const { allowed: allowedPositions, forModel } = await screenSourceText(undefined, stillCurrent, sourcePassages,
-            currentSourceKey, preEmbed.forDocuments);
-          // Every allowed position passed sourceUnchanged, so its admitted copy equals the stored content.
-          const allowedMessages = allowedPositions.map(position => admittedMessages[position]);
-          const allowedIds = new Set(forModel.map(position => admittedMessages[position].id));
-          const fromEligibleSources = allowedCandidates.filter(({ item }) =>
-            item.receipts.every(({ messageId }) => allowedIds.has(messageId)));
-          const survivors = await screenCandidates(fromEligibleSources, sourcePassages);
-          const items = survivors.map(({ item }) => item);
-          supplemental?.trackQuantities(candidates, preparedByPosition, items);
-          checkCaptureAbort(signal, deadline);
-          const result = await finish(tx, items);
-          const eligible = allowedMessages.filter(({ id }) => !excludedSources.has(id));
-          const rawMessages = eligible.filter(inWindow);
-          const documentMessages = eligible.filter(({ id }) => allowedIds.has(id));
-          if (archive && eligible.length && await archive.archiveAllowed(tx, key) === true) {
-            if (rawMessages.length) await archive.archive(tx, key, rawMessages, dispatchPreparation);
-            if (supplemental) await supplemental.finishDocuments(tx, documentMessages, items, result);
-          } else if (!archive && supplemental) await supplemental.finishDocuments(tx, documentMessages, items, result);
-          if (hooks) await finishHook(tx, result, allowedPositions);
-          return /** @type {const} */ ({ status: "done", result, withheld: prepared.length - items.length });
-        }, deadline);
-        if (completed === null) return { status: "paused" };
-        if (completed.status === "failed") return completed;
-        for (let i = 0; i < completed.withheld; i++) emitDiagnostic(diagnostics, "extract", "core_finish", "candidate_withheld");
-        if (supplemental) await supplemental.afterCommit();
-        const result = await completedResult(completed.result, writtenCards);
-        return { status: "done", result: droppedForLength === 0 ? result : {
-          ...result, counters: { ...result.counters, masked_memory_too_long: droppedForLength },
-        } };
       } catch (error) {
         let failure = entryError(error);
+        if (replacingReply && failure.code === "model_timeout") failure = new CoreError("ingest_inputs_changed");
         let hookFailure = isHostWriteHookFailure(error);
         if (failure.code === "commit_outcome_unknown") return resolveUnknownCommit();
         // A Raw fallback skipped or stopped by the host's time limit, or failed by a transient error,
@@ -1510,11 +1669,15 @@ export function captureMethods(deps) {
         let paused = failure.kind === "paused";
         // A new run starts without the sources this run withheld because a candidate matched forgotten text,
         // and its Raw fallback could archive them. A capture that withheld such a source closes instead.
-        const retryable = excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
+        // A finish interrupted by churn or unavailable signing evidence must
+        // leave its claim pending even if the discarded pass filtered an item.
+        const retryScreen = rescreenPending &&
+          (failure.code === "ingest_inputs_changed" || failure.code === "fingerprint_unavailable");
+        const retryable = retryScreen || (excludedSources.size === 0 && !fallbackTerminal && (failure.kind === "retryable" ||
           (failure.code === "model_timeout" && options?.retryableTimeout === true) ||
           failure.code === "fingerprint_unavailable" ||
           (failure.code === "extraction_failed" && retryableExtraction) ||
-          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable);
+          (failure.code === "model_cancelled" && reachedTimeLimit(signal)) || fallbackRetryable));
         try {
           await run(lock, async tx => {
             if (!hookFailure && !explicitOnly) {

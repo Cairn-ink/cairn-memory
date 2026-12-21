@@ -72,12 +72,18 @@ test("a forget committed before the run keeps the source out of extraction and R
 
 test("a forget committed during embedding keeps the original source out of Raw and finish receipts", async () => {
   const fake = await setup();
+  const batches = [];
   fake.hooks.embed = async texts => {
-    assert.deepEqual(texts, [bookkeeping.toLowerCase(), unrelated.toLowerCase()]);
-    await fake.forget();
+    batches.push([...texts]);
+    if (batches.length === 1) await fake.forget();
   };
   assert.equal((await fake.run()).status, "done");
-  assert.deepEqual(modelSources(fake), messages.map(({ content }) => content));
+  assert.deepEqual(batches, [[bookkeeping.toLowerCase(), unrelated.toLowerCase()], [unrelated.toLowerCase()]]);
+  assert.deepEqual(modelSources(fake), [...messages.map(({ content }) => content), unrelated]);
+  const requests = fake.calls.filter(([method]) => method === "model.call");
+  assert.equal(requests.length, 2);
+  assert.ok(!JSON.stringify(requests[1][2]).includes(forgotten));
+  assert.deepEqual(fake.committed(scope.owner).rows.map(row => row.text), [unrelated]);
   assertUnrelatedFinishes(fake);
 });
 

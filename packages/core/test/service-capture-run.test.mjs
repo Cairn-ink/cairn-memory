@@ -584,16 +584,25 @@ for (const keepUnrelated of [false, true]) {
   test(`J1 a window committed during extraction with ${keepUnrelated ? "mixed" : "only windowed"} evidence`, async () => {
     const f = setup({ rawArchive: true });
     await f.admit(scope, keepUnrelated ? [compassSource, orchids] : [compassSource]);
-    f.hooks.model = async () => {
+    f.hooks.model = async (_, request) => {
+      if (request.input.messages[0].content === orchids.content) {
+        assert.ok(!JSON.stringify(request).includes(compassSource.content));
+        return { items: [fact(orchids.content, [0])] };
+      }
       const forgotten = { ...scope, kind: "window", origin: "forget", actionId: "forget-window",
         client: selection.client, window: { startMs: 90, endMs: 110 } };
       await f.storage.uow.run(scope.owner, { pauseLock: true },
         tx => f.storage.suppressions.writeFact(tx, forgotten, "forget-fixture"));
       return { items: keepUnrelated
-        ? [fact(compass), fact("Look up the cabinet and watering schedule.", [0, 1]), fact(orchids.content, [1])]
+        ? [fact(compass), fact("Look up the cabinet and watering schedule.", [0, 1]), fact("An old reminder about the orchids.", [1])]
         : [fact(compass)] };
     };
     const result = await f.run();
+    const requests = f.calls.filter(([method]) => method === "model.call").map(call => call[2].input.messages);
+    const input = (content, index) => ({ index, role: "user", content });
+    assert.deepEqual(requests, keepUnrelated
+      ? [[input(compassSource.content, 0), input(orchids.content, 1)], [input(orchids.content, 0)]]
+      : [[input(compassSource.content, 0)]]);
     assert.deepEqual(f.calls.filter(([method]) => method === "embed"),
       keepUnrelated ? [["embed", [orchids.content.toLowerCase()]]] : []);
     assert.equal(result.status, "done");
