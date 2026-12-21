@@ -1,3 +1,4 @@
+import { isServingWriter, mixedProjection, removalKeys } from "./alias-removal.mjs";
 import { decodeJson, scrubAttestedReceipts } from "./memory-rows.mjs";
 import { forgetTextFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { decodeRawRow, rawRows, rawSessionKey, rawSessionWhere } from "./raw-rows.mjs";
@@ -98,11 +99,15 @@ function scrubOutbox(db, scope, matches, onlySession, onBlank) {
   return ledgerBlanked;
 }
 
-/** @param {Connection} db @param {Scope} scope @param {readonly Session[]} sessions */
-export function eraseRawSessions(db, scope, sessions) {
+/** @param {Connection} db @param {Scope} scope @param {readonly Session[]} sessions
+ * @param {{sessionFenced?: boolean}} [options] */
+export function eraseRawSessions(db, scope, sessions, { sessionFenced = false } = {}) {
   const list = db.prepare(`SELECT message_key FROM cairn_raw_messages WHERE ${rawSessionWhere}`);
   const remove = db.prepare(`DELETE FROM cairn_raw_messages WHERE ${rawSessionWhere}`);
-  const suppress = receiptSourceDenier(db, scope);
+  // deleteConversation already persisted a requester proof covering every
+  // message, including late arrivals. Keep the physical denials exactly as
+  // before. A standalone erase still needs individual alias proofs.
+  const suppress = receiptSourceDenier(db, scope, false, sessionFenced);
   let rawDeleted = 0;
   let ledgerBlanked = 0;
   for (const session of sessions) {
@@ -158,14 +163,29 @@ export function purgeRawMessages(db, scope, facts, hashSession, { legacyRawHashi
   return { rawDeleted, ledgerBlanked, denied };
 }
 
-/** @param {Connection} db @param {Scope} scope @param {boolean} [forget] */
-export function receiptSourceDenier(db, scope, forget = false) {
+/** @param {Connection} db @param {Scope} scope @param {boolean} [forget] @param {boolean} [sessionFenced] */
+export function receiptSourceDenier(db, scope, forget = false, sessionFenced = false) {
   const insert = db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const keys = scopeKey(scope);
   return (/** @type {Session} */ session, /** @type {string} */ messageId) => {
     const source = { ...session, messageId };
+    if (sessionFenced) return Number(insert.run(...keys, receiptAddressDenial(source)).changes) > 0;
     const fingerprint = forget ? forgottenReceiptAddressDenial(source) : receiptAddressDenial(source);
-    const inserted = Number(insert.run(...keys, fingerprint).changes) > 0;
+    // Keep the exact denial and any proof in one statement. A reopened
+    // scope may have reserved rows but no pending upgrade work.
+    const extra = removalKeys(db, scope, source, fingerprint);
+    const result = extra.length
+      ? db.prepare("INSERT OR IGNORE INTO cairn_legacy_denials SELECT ?, ?, value FROM json_each(?)")
+        .run(...keys, JSON.stringify([fingerprint, ...extra]))
+      // An ordinary physical delete cannot match a reserved address. Only
+      // unresolved forget digests participate in the scope-wide veto.
+      : forget && isServingWriter(db)
+        ? db.prepare(`WITH s(owner_id, namespace_key, fingerprint) AS (VALUES (?, ?, ?))
+            INSERT OR IGNORE INTO cairn_legacy_denials SELECT * FROM s
+            UNION ALL SELECT owner_id, namespace_key, 'alias-resolved-v1:' || fingerprint FROM s
+            WHERE ${mixedProjection}`).run(...keys, fingerprint)
+        : insert.run(...keys, fingerprint);
+    const inserted = Number(result.changes) > 0;
     if (forget && source.client !== "mcp" && source.sessionId.startsWith("mcp-save:")) {
       // Only physical Raw can use this digest to match an arbitrary logical client.
       return Number(insert.run(...keys, forgottenLogicalAddressDenial(source)).changes) > 0 || inserted;
