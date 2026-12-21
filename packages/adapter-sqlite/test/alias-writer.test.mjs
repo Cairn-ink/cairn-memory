@@ -250,7 +250,7 @@ test("a known client adding an ordinary message resolves only its exact outstand
   assert.match(JSON.stringify(await f.list()), /Saffron/);
 });
 
-import { checkpoint } from "./alias-checkpoint.mjs";
+import { checkpoint, lateClue, lateTurn } from "./alias-checkpoint.mjs";
 
 for (const writer of ["current", "sql"]) {
   for (const order of ["receipt last", "forget last", ...(writer === "sql" ? ["new client"] : [])]) {
@@ -258,5 +258,24 @@ for (const writer of ["current", "sql"]) {
       test(`checkpoint after ${writer} commit, ${order}, ${forget ? "removed" : "control"}`,
         t => checkpoint(t, writer, order, forget));
     }
+  }
+}
+
+const clueWriters = [
+  ["plain SQL while open", { writer: "sql", live: true }],
+  ["plain SQL before reopen", { writer: "sql" }],
+  ["a second process opened before the fence", { writer: "current" }],
+  ["plain SQL without an unrelated digest", { writer: "sql", live: true, digest: false }],
+];
+for (const [label, options] of clueWriters) {
+  for (const fenced of [true, false]) {
+    test(`an old fence resolves when ${label} supplies its client name, ${fenced ? "removed" : "control"}`,
+      t => lateClue(t, { ...options, fenced }));
+  }
+}
+for (const live of [true, false]) {
+  for (const fenced of [true, false]) {
+    test(`a late turn from plain SQL ${live ? "while open" : "before reopen"} in an old fenced session, ${fenced ? "removed" : "control"}`,
+      t => lateTurn(t, { writer: "sql", live, fenced }));
   }
 }

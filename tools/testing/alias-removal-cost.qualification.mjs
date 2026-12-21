@@ -14,7 +14,7 @@ import { contextReadTestService } from "../../packages/conformance/src/context-r
 import { explicitSaveAlias } from "../../packages/core/src/routing/index.mjs";
 import { recordRemoval } from "../../packages/adapter-sqlite/src/alias-removal.mjs";
 
-const BASE = "c098d09880a0b42d63cfd3b28602a0963cc2d042";
+const BASE = "9a0015ce17396d62a2d10ed5d2a9719c213369eb";
 // Run each additional block separately with --conversations, --inserts,
 // --ordinary-fences or --distinct. The default block uses live deadlines.
 // --fixed-deadlines holds index work constant, --base-pair compares main to itself.
@@ -23,7 +23,8 @@ const distinct = process.argv.includes("--distinct");
 const conversations = process.argv.includes("--conversations");
 const inserts = process.argv.includes("--inserts");
 const adapter = "sqlite", pairs = 7;
-const supportedSizes = distinct || ordinaryFences ? [4096] : conversations ? [500, 1000, 4000] : [1000, 4000];
+const supportedSizes = distinct || ordinaryFences ? [4096] : conversations ? [500, 1000, 4000]
+  : inserts ? [1000, 4000, 8000] : [1000, 4000];
 const option = process.argv.indexOf("--size");
 const sizes = option < 0 ? supportedSizes : [Number(process.argv[option + 1])];
 assert.ok(sizes.every(n => supportedSizes.includes(n)), "Unsupported --size for this block");
@@ -207,6 +208,18 @@ async function run(rev, seed, n, trigger, operation) {
         }), true);
         assert.equal(elapsed.holds.length, 1);
         appends["insert" + (i - n + 1)] = elapsed;
+      }
+      // A reopen takes the checkpoint. The first append after it is the first
+      // clue-bearing write after open, and the second shows it walks only once.
+      await storage.close();
+      appends.insertReopen = await measure(async () => { storage = await open(baseline ? "base" : rev, path); }, true);
+      for (const i of [n + 2, n + 3]) {
+        const elapsed = await measure(() => storage.uow.run(owner, { pauseLock: true }, async tx => {
+          const result = await storage.raw.archive(tx, { ...key(i, trigger), ...existing(1, trigger) }, [message(i)]);
+          assert.equal(result.archived, 1);
+        }), true);
+        assert.equal(elapsed.holds.length, 1);
+        appends["insertAfterReopen" + (i - n - 1)] = elapsed;
       }
       return appends;
     }

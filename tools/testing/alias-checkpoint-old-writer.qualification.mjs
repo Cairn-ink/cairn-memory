@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
-import { checkpoint } from "../../packages/adapter-sqlite/test/alias-checkpoint.mjs";
+import { checkpoint, lateClue, lateTurn } from "../../packages/adapter-sqlite/test/alias-checkpoint.mjs";
 
 const dir = mkdtempSync(join(tmpdir(), "prior-"));
 test.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -21,4 +21,11 @@ for (const order of ["receipt last", "forget last"]) {
     test(`checkpoint after older writer, ${order}, ${forget ? "removed" : "control"}`,
       t => checkpoint(t, "old", order, forget, pathToFileURL(join(adapter, "src/index.mjs"))));
   }
+}
+for (const fenced of [true, false]) {
+  const older = pathToFileURL(join(adapter, "src/index.mjs"));
+  test(`an old fence resolves when an older writer supplies its client name, ${fenced ? "removed" : "control"}`,
+    t => lateClue(t, { writer: "old", fenced }, older));
+  test(`a late turn from an older writer in an old fenced session, ${fenced ? "removed" : "control"}`,
+    t => lateTurn(t, { writer: "old", fenced }, older));
 }
