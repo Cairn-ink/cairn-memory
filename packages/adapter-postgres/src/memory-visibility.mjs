@@ -242,6 +242,9 @@ export function endpointEvidenceSql(currentness) {
   ].join(" || ");
 }
 
+// Every query whose rows reach a fact reader (these columns, the legacy row object in visibilityFactsSql,
+// and FACT_COLUMNS in suppression-read.mjs) must project a given fact the same way: a read-only run decodes
+// each fact id once and reuses it without comparing rows (see visibilityFactReader).
 const CORE_VISIBILITY_COLUMNS = `fact_id, action_id, incarnation, epoch::text, body,
   ${CREATED_AT_US}::text AS created_at_us, kind, origin, mode, slot`;
 
@@ -562,6 +565,9 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
       .then(({ rows: found }) => prepareVisibilityFacts(found, owner, reader));
     if (entry) entry[slot] = facts;
   }
+  // The last argument: any reader also marks incoming candidates as trusted copies (see visibilityForFacts).
+  // Only the write port calls blocks and blocksSession, and it copies candidates first; the read paths that
+  // pass a shared reader never call them. A read path that starts to must copy its candidates first.
   return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
     if (!ids.length) return new Set();
     const { rows } = await query(deniedMemorySourcesSql("$2::text[]"), [owner, ids]);
