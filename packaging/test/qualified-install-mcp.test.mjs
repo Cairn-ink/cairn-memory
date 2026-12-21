@@ -28,24 +28,48 @@ function install(t, mode) {
   const receipt = JSON.parse(readFileSync(report.receiptPath, 'utf8'));
   assert.deepEqual(receipt.stdio, report.stdio); return receipt;
 }
-const daemonRuntimes = new WeakMap();
+const daemonRuntimes = new WeakMap(), finishFailed = new WeakSet();
 async function daemonRuntime(t) {
   const owner = workspace(t);
   if (!daemonRuntimes.has(owner)) daemonRuntimes.set(owner, installedDaemonRuntime({ diagnostic: text => t.diagnostic(text) }).then(runtime => {
-    owner.defer(() => runtime.finish({ stopDaemons: true }));
+    owner.defer(() => runtime.finish({ stopDaemons: true }).catch(error => { finishFailed.add(owner); throw error; }));
     return runtime;
   }));
   return daemonRuntimes.get(owner);
 }
+// Keep each installed server's stderr (last 4 KB) and print it only when the
+// test or its daemon accounting fails: a refused daemon connection otherwise
+// falls back without a trace. Registered before the runtime so it runs after it.
+const serverLogs = new WeakMap();
+function serverLog(t) {
+  const owner = workspace(t);
+  if (!serverLogs.has(owner)) {
+    const logs = [];
+    serverLogs.set(owner, logs);
+    owner.defer(() => {
+      if (t.passed && !finishFailed.has(owner)) return;
+      logs.forEach((log, index) => { if (log.text.trim()) t.diagnostic(`installed server stderr ${index + 1}/${logs.length}: ${JSON.stringify(log.text)}`); });
+    });
+  }
+  return stream => {
+    const log = { text: '' };
+    serverLogs.get(owner).push(log);
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => { log.text = (log.text + chunk).slice(-4096); });
+  };
+}
 
 async function start(t, receipt, env) {
+  const keepStderr = serverLog(t);
   const runtime = await daemonRuntime(t);
   const session = { command: receipt.stdio.command, args: receipt.stdio.args, cwd: workspace(t).path, env: { ...getDefaultEnvironment(), ...env } };
   const accounting = runtime.register(session, { expected: receipt.stdio.args.includes('--capture-qualification') ? 0 : 1 });
   const client = new Client({ name: 'synthetic-install-receipt', version: '1.0.0' });
   workspace(t).defer(() => client.close());
   // Consume the generated command and args unchanged, including its mode flag.
-  await client.connect(new StdioClientTransport({ ...session, stderr: 'ignore' }));
+  const transport = new StdioClientTransport({ ...session, stderr: 'pipe' });
+  keepStderr(transport.stderr);
+  await client.connect(transport);
   await accounting.observe();
   return client;
 }
