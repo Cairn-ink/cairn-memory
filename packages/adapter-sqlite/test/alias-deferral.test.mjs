@@ -13,6 +13,10 @@
 // Postgres or the cloud; local and cloud modes never migrate data between
 // each other. If such a path is ever added, the Postgres and memory adapters
 // can receive this data and their deferred cases stop being safe to defer.
+// Scope: local entry points only. The plugin hook forwards host session ids
+// unchanged, so a host-chosen reserved session reaches these callers as-is.
+// Hosted forwarding is checked in the cloud repository, not here; hosted
+// deployments recount their reserved-session callers before an engine repin.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
