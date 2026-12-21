@@ -108,6 +108,7 @@ export const captureImports = {
       "Boolean"
     ]
   },
+  "integrations/client/raw/local-work-limit.mjs": {},
   "integrations/client/raw/message.mjs": {
     "builtins": {
       "crypto": "createHmac"

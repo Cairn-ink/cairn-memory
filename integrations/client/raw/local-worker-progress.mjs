@@ -25,11 +25,36 @@ function timestamp(previous = 0) {
   return now;
 }
 
+// Four full passes leave no room for three header checks and three anchors.
+// Near the cap, reuse this much of the scan for the opaque identity only.
+// Preparation and the independent fresh-file proof always read the source.
+function scanPrefix(source, start, end) {
+  const overhead = 3 * (65537 + 4096);
+  if (end-start < RECORD_LIMIT-overhead) return;
+  const prefix = Buffer.alloc(overhead);
+  return { start, clear: () => prefix.fill(0),
+    scanner: {
+      async read(buffer, offset, length, position) {
+        const result = await source.read(buffer,offset,length,position);
+        if (position-start < prefix.length) buffer.copy(prefix,position-start,offset,offset+result.bytesRead);
+        return result;
+      },
+    },
+    replay: {
+      read(buffer, offset, length, position) {
+        const at = position-start;
+        if (at >= prefix.length) return source.read(buffer,offset,length,position);
+        return { bytesRead:prefix.copy(buffer,offset,at,at+length) };
+      },
+    },
+  };
+}
+
 // The caller owns the per-session lock and source handle for this entire run.
 export async function runProgress({ options,identity,context,opened,cursor,operation,bytes,skippedOverLimitRecords = 0 }) {
   const initialOffset = cursor.offset;
   const counts = { completedRecords:0,completedParts:0,dispatchedParts:0,savedParts:0,skippedParts:0,skippedOverLimitRecords };
-  let scan, scanEnd, scanSnapshot, selected, binding, range, batch, recovery = false, persistenceFault = false, retried = false;
+  let scan, scanEnd, scanSnapshot, prefix, selected, binding, range, batch, recovery = false, persistenceFault = false, retried = false;
   const finish = (status,reason,remainingWork = false) => summary(status,reason,cursor,
     { ...counts,bytesAdvanced:cursor.offset-initialOffset,remainingWork });
   const persist = async next => {
@@ -98,7 +123,9 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
             scanSnapshot = await sourceSnapshot(identity,opened);
             scanEnd = cursor.offset+Math.min(scanSnapshot.size-cursor.offset,RECORD_LIMIT);
             const { limits,signal } = producerOptions(identity,operation);
-            scan = scanRawRecordRanges({ source:opened.source,start:cursor.offset,end:scanEnd },{ limits,signal });
+            prefix?.clear();
+            prefix = scanPrefix(opened.source,cursor.offset,scanEnd);
+            scan = scanRawRecordRanges({ source:prefix?.scanner ?? opened.source,start:cursor.offset,end:scanEnd },{ limits,signal });
           }
           try {
             const record = await scan.next();
@@ -116,13 +143,24 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
           }
           if (range.start !== cursor.offset) fault('source_changed');
           binding = producerInput(options,identity,context,opened.source,range,cursor.issuedOrdinal+1,cursor.selection);
-          if (range.end-range.start > RECORD_LIMIT) {
+          if (range.end-range.start <= RECORD_LIMIT) {
+            try { selected = await prepareRawRecord(binding,producerOptions(identity,operation)); }
+            catch (error) {
+              if (sourceReason(error,bytes) !== 'producer_record_limit') throw error;
+              // Do not commit a replacement row after the failed parse.
+              if ((await sourceSnapshot(identity,opened)).revision !== scanSnapshot.revision) return waitForBudget();
+            }
+          }
+          if (!selected) {
             const next = clone(cursor);
             next.offset = range.end;
             // An opaque row may have started a Cairn skill turn.
             next.selection = options.authority.client === 'claude-code' ? { ownSkillTurn:true,awaitingUserBoundary:true } : {};
             try {
-              const expected = await rawRecordSourceIdentity(binding,producerOptions(identity,operation));
+              const bounded = range.end-range.start <= RECORD_LIMIT;
+              const source = bounded && prefix?.start === range.start ? prefix.replay : binding.source;
+              const expected = await rawRecordSourceIdentity({ ...binding, source },producerOptions(identity,operation));
+              if (bounded && (await sourceSnapshot(identity,opened)).revision !== scanSnapshot.revision) return waitForBudget();
               next.source.anchor = await prove(expected,range.end,true);
             } catch (error) {
               if (!bytes.exhausted) throw error;
@@ -132,7 +170,6 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
             counts.skippedOverLimitRecords = await noteRecordLimitSkip(identity,cursor,counts.skippedOverLimitRecords);
             continue;
           }
-          selected = await prepareRawRecord(binding,producerOptions(identity,operation));
           if (selected.disposition === 'excluded') {
             if (!availableProof()) return finish('waiting','work_limit',true);
             const sourceAnchor = await prove(selected.sourceIdentity,range.end);
@@ -216,6 +253,7 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
   } catch (error) {
     if (persistenceFault) return finish('blocked','state_invalid',true);
     let reason = sourceReason(error,bytes);
+    if (reason === 'producer_record_limit') reason = 'source_changed'; // Pending projection no longer reproducible.
     try { operation.check(); } catch (deadline) { reason = deadline.reason; }
     if (reason === 'work_limit' || reason === 'cancelled') {
       if (cursor.pending?.state === 'dispatched') {
@@ -224,5 +262,5 @@ export async function runProgress({ options,identity,context,opened,cursor,opera
       return finish('waiting',reason,true);
     }
     return await block(reason);
-  } finally { await selected?.message?.close(); await scan?.return(); }
+  } finally { await selected?.message?.close(); await scan?.return(); prefix?.clear(); }
 }

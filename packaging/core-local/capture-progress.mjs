@@ -1,10 +1,11 @@
-import { verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
+import { trackWorkLimits } from '../../integrations/client/raw/local-work-limit.mjs';
+import { rawRecordSourceIdentity, verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
 import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/planner.mjs';
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
 import { clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
 import { MAX_REDACTED_MESSAGE_UNITS, RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
-  sourceSize, verifyCursorSource, anchor, sourceReason }
+  sourceSnapshot, verifyCursorSource, anchor, sourceReason }
   from './capture-source.mjs';
 
 function selectionAfter(client, cursor, selected) {
@@ -29,7 +30,11 @@ async function captureMessage(message, selectedUnitBound) {
   return { id, role, occurredAtMs: occurredAt === null ? null : Date.parse(occurredAt), content: parts.join('') };
 }
 
-export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch }) {
+export function advanceCapture(input) {
+  return trackWorkLimits(input.identity, input.cursor, () => progress(input), input.operation);
+}
+
+export async function progress({ options, identity, context, opened, cursor, operation, bytes, dispatch }) {
   const { client, namespace } = options.authority;
   const projectId = namespace.projectId || null;
   if (cursor.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
@@ -49,7 +54,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
     } finally { await fresh.close(); }
   }
   try {
-    const sourceEnd = await sourceSize(opened);
+    const { size: sourceEnd, revision } = await sourceSnapshot(opened);
     let dispatched = 0;
     for (let records = 0; records < 64 && dispatched < 32; records++) {
       operation.check();
@@ -79,7 +84,13 @@ export async function advanceCapture({ options, identity, context, opened, curso
       if (range.start !== cursor.offset) fault('source_changed');
       const binding = producerInput(options, identity, context, opened.source, range,
         pending ? pending.projection.messageOrdinal : cursor.issuedOrdinal + 1, cursor.selection);
-      selected = await prepareCaptureRecord(binding, producerOptions(identity, operation));
+      try { selected = await prepareCaptureRecord(binding, producerOptions(identity, operation)); }
+      catch (error) {
+        if (sourceReason(error, bytes) !== 'producer_record_limit') throw error;
+        selected = { disposition: 'over_limit', nextSelectionState: cursor.selection,
+          sourceIdentity: await rawRecordSourceIdentity(binding, producerOptions(identity, operation)) };
+        if ((await sourceSnapshot(opened)).revision !== revision) return { status: 'waiting', reason: 'work_limit' };
+      }
       if (selected.disposition !== 'selected') {
         const overLimit = selected.disposition === 'over_limit';
         if (pending) {
@@ -136,7 +147,8 @@ export async function advanceCapture({ options, identity, context, opened, curso
   } catch (error) {
     // A failed cursor write may already have renamed the new cursor into place.
     if (cursorWriteFailed) return { status: 'blocked', reason: 'state_invalid' };
-    const reason = sourceReason(error, bytes);
+    let reason = sourceReason(error, bytes);
+    try { operation.check(); } catch (stop) { reason = stop.reason; }
     if (['cancelled', 'work_limit'].includes(reason) && cursor.pending?.state === 'dispatched') {
       const nextEligibleAt = Math.max(Date.now(), cursor.pending.lastAttemptAt) + 125000;
       await save({ ...cursor, pending: { ...cursor.pending, state: 'uncertain', nextEligibleAt } });
