@@ -12,10 +12,9 @@ import { receiptExcerpt, maskMemoryText } from "../privacy/text.mjs";
 import { createTextWithholding, prepareCardEvidence, prepareMaskedTextRead } from "../privacy/withholds.mjs";
 import {
   buildDocumentCard, cardPassageTexts, checkChangeCandidates, detectCardAmendments, detectCardExcerpts,
-  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, explicitSaveAlias, routeDocumentMessages,
+  documentCardEmbeddingPayload, documentCardEmbeddingText, documentCardMemoryLinks, documentCardVisible, routeDocumentMessages,
 } from "../routing/index.mjs";
 import { redactDocumentText } from "../routing/redaction.mjs";
-import { pauseResult } from "./pause.mjs";
 import { validWriteEmbedding } from "./writes.mjs";
 
 /** @import {CaptureKey, CaptureMessage, DocumentCardEmbedding, DocumentCardSession, FinishItem, FinishResult, ItemRef,
@@ -51,6 +50,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   generation: number,
  *   signal: AbortSignal | undefined,
  *   writtenCards: WrittenCards | undefined,
+ *   readPause: (tx: Tx) => Promise<{paused: boolean, generation: number, explicitOnly: boolean}>,
  *   run: CaptureWrite,
  * }} CaptureContext
  */
@@ -107,7 +107,7 @@ const readScope = ({ owner, namespace }) => ({ owner, namespaces: [namespace] })
  */
 export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbort) {
   const { storage, config, model, embedder, clock, gate, diagnostics } = deps;
-  const { capabilities, uow, suppressions, raw, hydrate, fence, pause, keys } = storage;
+  const { capabilities, uow, suppressions, raw, hydrate, fence, keys } = storage;
   const cards = capabilities.documentCards && config.documentCards?.enabled ? storage.documentCards : undefined;
   const skipExtraction = model === null;
   const ledger = !skipExtraction && capabilities.quantityLedger && config.quantityLedger?.enabled
@@ -356,9 +356,10 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    * @param {CaptureKey} key @param {readonly CaptureMessage[]} messages @param {number} generation
    * @param {(deadline?: CaptureDeadline) => Promise<void>} assertSendGeneration @param {AbortSignal | undefined} caller
    * @param {(tx: Tx, sources: readonly CaptureMessage[]) => Promise<boolean>} sourcesStillEligible
+   * @param {CaptureContext["readPause"]} readPause
    * @param {CaptureWrite} run
    */
-  async function amend(key, messages, generation, assertSendGeneration, caller, sourcesStillEligible, run) {
+  async function amend(key, messages, generation, assertSendGeneration, caller, sourcesStillEligible, readPause, run) {
     if (!cards || !config.documentCards?.amendments || !model || !messages.some(({ role }) => role === "user")) return;
     const cardStore = cards;
     try {
@@ -422,9 +423,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
       /** @param {Tx} tx */
       async function refreshDetection(tx) {
-        const stored = await pause.get(tx, owner);
-        if (stored.explicitOnly && explicitSaveAlias(key) === undefined) throw new CoreError("capture_explicit_only");
-        const state = pauseResult(stored);
+        const state = await readPause(tx);
+        if (state.explicitOnly) throw new CoreError("capture_explicit_only");
         if (state.paused || state.generation !== generation) throw new CoreError("capture_paused");
         return detectionEligible(tx);
       }
@@ -521,9 +521,8 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       if (amendments.length) {
         try {
           await run({ pauseLock: true }, async tx => {
-            const stored = await pause.get(tx, owner);
-            if (stored.explicitOnly && explicitSaveAlias(key) === undefined) return;
-            const state = pauseResult(stored);
+            const state = await readPause(tx);
+            if (state.explicitOnly) return;
             if (state.paused || state.generation !== generation || caller?.aborted) return;
             const withholds = await detectionEligible(tx);
             if (!withholds) {
@@ -557,7 +556,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
   function forCapture(context) {
     const { key, messages, inWindow, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
       filterSources, abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook, assertSendGeneration, generation,
-      signal, writtenCards, run } = context;
+      signal, writtenCards, readPause, run } = context;
     const { capture } = storage;
     const archive = capabilities.rawArchive ? raw : undefined;
     // Candidate preparation and embedding preserve the receipts array through finish.
@@ -720,7 +719,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
         return positions.every(position => eligible.has(position)) &&
           (await unchangedPositions(tx, positions)).length === positions.length &&
           (await currentSources(tx, positions))?.forModel.length === positions.length;
-      }, run);
+      }, readPause, run);
     }
 
     /** @param {number[]} positions @param {number[]} modelPositions @param {CaptureDeadline} deadline @param {boolean} checkCards */
