@@ -132,8 +132,9 @@ export function factVectorsJson(facts, stats) {
   return sent.length ? `[${sent.join(",")}]` : null;
 }
 
-/** The type of the binary vector array: its element type's OID, which the binary array format carries. */
-export const VECTOR_TYPE_SQL = "SELECT 'vector'::regtype::oid::text AS oid";
+/** The type of the binary vector array: its element type's OID, which the binary array format carries. NULL,
+ * not an error, when no vector type is visible; then every fact vector goes as text. */
+export const VECTOR_TYPE_SQL = "SELECT to_regtype('vector')::oid::text AS oid";
 /** The vector_facts rows sent as JSON text ($11). */
 export const TEXT_FACT_ROWS = "SELECT * FROM jsonb_to_recordset($11::jsonb) AS f(namespace text, embedding vector(1536), exempt_after_us numeric)";
 /** The vector_facts rows sent as binary vectors ($13), with their namespaces ($12) and exemption times ($14);
@@ -405,9 +406,10 @@ export function createPostgresMemoryCandidates(options = {}) {
           }
           if (!embedded) return { rows: [], coverage: { eligible, embedded, complete: eligible === 0 } };
 
-          // Every page and mode sends the same fact vectors: build their parameters once per request.
-          const binaryCandidates = facts.some(({ fact }) => fact.kind === "text" && fact.mode === "full" &&
-            fact.text.embedding?.length === VECTOR_DIMENSION);
+          // Every page and mode sends the same fact vectors: build their parameters once per request. Binary
+          // vectors need a connection that binds a Uint8Array in binary format (see driver.d.mts).
+          const binaryCandidates = run.connection.binaryParameters === true && facts.some(({ fact }) =>
+            fact.kind === "text" && fact.mode === "full" && fact.text.embedding?.length === VECTOR_DIMENSION);
           const vectorType = binaryCandidates ? await vectorTypeOid(query, run) : null;
           const vectorStats = { covered: 0 };
           const vectorParams = factVectorParams(facts, vectorType, vectorStats);

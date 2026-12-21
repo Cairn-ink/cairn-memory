@@ -148,7 +148,9 @@ test("in any order, both forms send exactly what the covered rule allows", () =>
   }
 });
 
-test("every candidate page sends the same binary parameters, and the vector type is read once per run", async () => {
+/** Runs two vector reads in one run over a connection that may declare binary parameters.
+ * @param {boolean | undefined} binaryParameters */
+async function readPages(binaryParameters) {
   const owner = "owner";
   const axis = new Float32Array(1536);
   axis[0] = 1;
@@ -167,10 +169,13 @@ test("every candidate page sends the same binary parameters, and the vector type
     revision: 1, updated_us: String(i), distance: i / 4000, vector_hidden: true, logical_hash: `sha256:${"1".repeat(64)}` }));
   /** @type {unknown[][]} */
   const sent = [];
+  /** @type {string[]} */
+  const statements = [];
   let typeReads = 0;
   const { run } = createPostgresUnitOfWork({
     async connect() {
       return {
+        ...(binaryParameters === undefined ? {} : { binaryParameters }),
         release() {},
         async query(/** @type {string} */ sql, /** @type {any[]} */ values) {
           const result = (/** @type {unknown[]} */ rows) => ({ command: "SELECT", rows });
@@ -184,7 +189,7 @@ test("every candidate page sends the same binary parameters, and the vector type
           if (sql.includes("vector_norm(embedding) = 0")) return result([]);
           if (sql.startsWith("WITH candidates")) {
             assert.match(sql, /FROM vector_facts f/u);
-            assert.match(sql, /UNION ALL\s+SELECT \* FROM unnest\(\$12::text\[\], \$13::vector\[\], \$14::numeric\[\]\)/u);
+            statements.push(sql);
             sent.push(values.slice(10));
             const excluded = new Set(Array.isArray(values[9]) ? values[9] : []);
             return result(candidates.filter(row => !excluded.has(row.id)).slice(0, values[8]));
@@ -199,6 +204,12 @@ test("every candidate page sends the same binary parameters, and the vector type
     await vectors.vector(tx, { owner, namespaces: [null] }, axis, "test", 50);
     await vectors.vector(tx, { owner, namespaces: [null] }, axis, "test", 50);
   });
+  return { sent, statements, typeReads, factBody: body };
+}
+
+test("every candidate page sends the same binary parameters, and the vector type is read once per run", async () => {
+  const { sent, statements, typeReads } = await readPages(true);
+  for (const sql of statements) assert.match(sql, /UNION ALL\s+SELECT \* FROM unnest\(\$12::text\[\], \$13::vector\[\], \$14::numeric\[\]\)/u);
   assert.equal(typeReads, 1);
   assert.ok(sent.length >= 4, `pages read: ${sent.length}`);
   for (const values of sent) assert.deepEqual(values, sent[0]);
@@ -207,4 +218,14 @@ test("every candidate page sends the same binary parameters, and the vector type
   assert.deepEqual(namespaces, [null]);
   assert.deepEqual(exempts, [null]);
   assert.deepEqual(decode(/** @type {Uint8Array} */ (vectors)), [float4s(vector(5))]);
+});
+
+test("a connection that does not declare binary parameters gets the text it got before", async () => {
+  for (const declared of [undefined, false]) {
+    const { sent, statements, typeReads, factBody } = await readPages(declared);
+    assert.equal(typeReads, 0, `no type read (${declared})`);
+    assert.ok(sent.length >= 4, `pages read: ${sent.length}`);
+    for (const values of sent) assert.deepEqual(values, [factVectorsJson([{ fact: factBody }])]);
+    for (const sql of statements) assert.doesNotMatch(sql, /unnest\(\$12/u);
+  }
 });
