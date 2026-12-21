@@ -27,7 +27,8 @@ export const cardVectorVersion = 10;
 
 /** @param {Reader} db */
 function readStoreIdentity(db, probe = false) {
-  const identities = db.prepare(`SELECT singleton, store_id, session_hash_key ${probe ? recoveryProjection : ""}
+  const projection = probe ? recoveryProjection + ", (SELECT data_version FROM pragma_data_version) AS writer_version" : "";
+  const identities = db.prepare(`SELECT singleton, store_id, session_hash_key ${projection}
     FROM cairn_store LIMIT 2`).all();
   const [identity] = identities;
   if (identities.length !== 1 || identity.singleton !== 1 ||
@@ -35,7 +36,7 @@ function readStoreIdentity(db, probe = false) {
       typeof identity.session_hash_key !== "string" || !/^[0-9a-f]{64}$/u.test(identity.session_hash_key)) {
     throw new CoreError("storage_error");
   }
-  return { storeId: identity.store_id, sessionHashKey: identity.session_hash_key, aliasScopes:String(identity.alias_scopes ?? "[]") };
+  return { storeId: identity.store_id, sessionHashKey: identity.session_hash_key, aliasScopes:String(identity.alias_scopes ?? "[]"), writerVersion:identity.writer_version };
 }
 
 /** @param {Reader} db */
@@ -129,22 +130,71 @@ export async function openStorage(filename) {
   let repair;
   /** @type {string | undefined} */
   let initial;
+  /** @type {unknown} */
+  let versionSeen;
   const connection = openAdapterUnitOfWork(filename, (db, changes) => {
     if (!repair) return;
     const hash = repair;
-    /** @param {string} owner @param {string} ns */
-    function visit(owner, ns) {
-      const scope = {owner, namespace:JSON.parse(ns)};
-      const pending = recoverAliases(db, scope, hash, olderStoreClients);
-      if (initial !== undefined || !pending || !changes.state.get(owner)?.mixed.has(ns)) checkpointAliases(db, scope, pending);
+    // Only compare versions on the same physical connection under BEGIN
+    // IMMEDIATE. Other writers can change both the pending and mixed sets.
+    const { state, owner } = changes;
+    const opening = initial !== undefined;
+    if (!opening && !changes.clients.size) return;
+    if (!opening && !changes.sessions.size && !state.get(owner)?.pending.size &&
+        (changes.version === undefined || changes.version === versionSeen)) return;
+    const version = opening ? versionSeen : changes.version ?? db.prepare("PRAGMA main.data_version").get()?.data_version;
+    const refresh = !opening && versionSeen !== version;
+    const scopes = refresh ? String(db.prepare(`SELECT 1 ${recoveryProjection}`).get()?.alias_scopes) : initial;
+    /** @type {import("../alias-removal.mjs").RecoveryState} */
+    const next = refresh ? new Map() : state;
+    /** @type {Map<string,Set<string>>} */
+    const names = new Map();
+    /** @param {string} id */
+    function known(id) {
+      let clients = names.get(id);
+      if (!clients) {
+        const prior = next.get(id)?.names;
+        clients = new Set(prior?.size ? prior : ["mcp", ...olderStoreClients(db, id)]);
+        if (!opening && owner === id) for (const client of changes.clients) clients.add(client);
+        names.set(id, clients);
+      }
+      return clients;
+    }
+    const visited = new Set();
+    /** @param {string} id @param {string} ns @param {Set<string>} [added] */
+    function visit(id, ns, added) {
+      if (id === owner) {
+        if (visited.has(ns)) return true;
+        visited.add(ns);
+      }
+      const scope = {owner:id, namespace:JSON.parse(ns)};
+      const pending = recoverAliases(db, scope, hash, () => [...known(id)].filter(name => name !== "mcp"), added);
+      if (scopes !== undefined || !pending || !next.get(id)?.mixed.has(ns)) checkpointAliases(db, scope, pending);
       return pending;
     }
-    if (initial !== undefined) {
-      loadAliasScopes(changes.state, initial, visit);
-      initial = undefined;
-      return;
+    if (scopes !== undefined) {
+      loadAliasScopes(next, scopes, visit);
+      for (const [id, entry] of next) {
+        if ([...entry.pending].some(ns => entry.mixed.has(ns))) {
+          known(id);
+          if (refresh) entry.names = state.get(id)?.names ?? new Set();
+        }
+      }
     }
-    return resolveClues(changes, visit);
+    const publish = opening ? undefined : resolveClues({...changes, state:next}, visit);
+    return () => {
+      publish?.();
+      for (const [id, clients] of names) {
+        const entry = next.get(id);
+        if (entry) entry.names = clients;
+      }
+      if (refresh) {
+        state.clear();
+        for (const [id, entry] of next) state.set(id, entry);
+      }
+      initial = undefined;
+      versionSeen = version;
+    };
   });
   const owner = "schema";
   try {
@@ -153,8 +203,9 @@ export async function openStorage(filename) {
         const existing = classifyStore(db, true);
         db.exec("PRAGMA secure_delete = ON");
         if (existing) {
-          const { version, migrated, aliasScopes, ...identity } = existing;
+          const { version, migrated, aliasScopes, writerVersion, ...identity } = existing;
           initial = aliasScopes;
+          versionSeen = writerVersion;
           if (migrated) repairMigratedReceiptDenials(db);
           repair = sessionHasher(identity.sessionHashKey, identity.legacyRawHashing);
           return { ...identity, supportsCardVectors: version !== vectorlessVersion,
@@ -163,7 +214,8 @@ export async function openStorage(filename) {
         db.exec(STORAGE_SCHEMA + INITIALIZE_STORE);
         const cursorSecret = installInspectSchema(db);
         installContextReadSchema(db);
-        const created = readStoreIdentity(db);
+        const created = readStoreIdentity(db, true);
+        versionSeen = created.writerVersion;
         repair = sessionHasher(created.sessionHashKey);
         return { ...created, cursorSecret, legacyRawHashing: false, controls: undefined,
           supportsCardVectors: true, supportsTopicTitleProvenance: true };

@@ -282,7 +282,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         // Keep late turns with previously unseen message IDs from restoring the session.
         const fenced = addFence(db, selection, session);
         const sessions = eraseAddresses(selection, [session]);
-        const counts = eraseRawSessions(db, selection, sessions);
+        const counts = eraseRawSessions(db, selection, sessions, { sessionFenced: true });
         purgeCards?.(db, tx, selection, sessions);
         eraseWithheldSourceVectors?.(db, selection.owner);
         const { rawDeleted } = changed(db, tx, selection, counts, fenced);

@@ -89,7 +89,7 @@ export function rawWriter(db, scope, session) {
   const keys = rawSessionKey(scope, session);
   return (/** @type {CaptureMessage} */ { id, role, content, occurredAtMs }) => {
     const added = stmt.run(...keys, JSON.stringify(id), role, JSON.stringify(content), occurredAtMs).changes !== 0;
-    if (added) aliasClue(db, scope, session);
+    if (added) aliasClue(db, scope, session, id);
     return added;
   };
 }

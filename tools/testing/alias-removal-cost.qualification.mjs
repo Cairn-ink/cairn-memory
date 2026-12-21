@@ -14,10 +14,16 @@ import { contextReadTestService } from "../../packages/conformance/src/context-r
 import { explicitSaveAlias } from "../../packages/core/src/routing/index.mjs";
 import { recordRemoval } from "../../packages/adapter-sqlite/src/alias-removal.mjs";
 
-const BASE = "f245a53f65e2aa5efe558b2b6afe9d302550916e";
+const BASE = "5ced6cce3515c4685c221ac066e812ba1f648903";
+// Run each additional block separately with --conversations, --inserts,
+// --ordinary-fences or --distinct. The default block uses live deadlines.
+// --fixed-deadlines holds index work constant, --base-pair compares main to itself.
 const ordinaryFences = process.argv.includes("--ordinary-fences");
 const distinct = process.argv.includes("--distinct");
-const adapter = "sqlite", sizes = distinct || ordinaryFences ? [4096] : [1000, 4000], pairs = 7;
+const conversations = process.argv.includes("--conversations");
+const inserts = process.argv.includes("--inserts");
+const adapter = "sqlite", pairs = 7;
+const sizes = distinct || ordinaryFences ? [4096] : conversations ? [500, 1000, 4000] : [1000, 4000];
 const conditions = ordinaryFences ? [false] : distinct ? [true] : [false, true];
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const packages = pathToFileURL(join(repo, "packages/")).href;
@@ -34,6 +40,15 @@ const hooks = registerHooks({
     return ADAPTER_SRC.test(path) ? { ...result, url: `${result.url}?rev=${tag}` } : result;
   },
   load(url, context, next) {
+    // Count the resolver's candidate batch, including incremental addresses
+    // supplied from the current transaction without another SQL query.
+    if (url.endsWith("/adapter-sqlite/src/alias-removal.mjs?rev=head")) {
+      const result = next(url, context);
+      const source = result.source.toString();
+      const anchor = "const walked = new Set();";
+      assert.equal(source.split(anchor).length, 2);
+      return { ...result, source: source.replace(anchor, `globalThis.countAliasRows(rows.length); ${anchor}`) };
+    }
     if (!url.endsWith("?rev=base")) return next(url, context);
     const path = relative(repo, fileURLToPath(url.slice(0, -"?rev=base".length)));
     const source = execFileSync("git", ["-C", repo, "show", `${BASE}:${path}`], { encoding: "utf8", maxBuffer: 1 << 26 });
@@ -47,6 +62,7 @@ const monotonicMs = process.argv.includes("--fixed-deadlines") ? () => 0 : () =>
 const baseline = process.argv.includes("--base-pair");
 const locks = new WeakMap();
 let sample;
+globalThis.countAliasRows = count => { if (sample) sample.candidates += count; };
 for (const [proto, methods] of [[DatabaseSync.prototype, ["exec"]], [StatementSync.prototype, ["get", "all", "iterate", "run"]]]) {
   for (const name of methods) {
     const original = proto[name];
@@ -57,11 +73,16 @@ for (const [proto, methods] of [[DatabaseSync.prototype, ["exec"]], [StatementSy
         if (name === "exec") {
           if (args[0] === "BEGIN IMMEDIATE") locks.set(this, performance.now());
           if (args[0] === "COMMIT" && locks.has(this)) {
-            sample.lock += performance.now() - locks.get(this);
+            sample.holds.push(performance.now() - locks.get(this));
             locks.delete(this);
           }
-        } else if (name === "all") sample.rows += result.length;
-        else if (name === "get" && result !== undefined) sample.rows++;
+        } else if (name === "all") {
+          sample.rows += result.length;
+          if (sample.trace && result.length && "session_key" in result[0] && this.sourceSQL.includes("UNION")
+              && this.sourceSQL.includes("cairn_raw_messages") && this.sourceSQL.includes("cairn_document_card_sources")) {
+            sample.scanned += result.length;
+          }
+        } else if (name === "get" && result !== undefined) sample.rows++;
         else if (name === "iterate" && sample.trace) {
           const metrics = sample;
           return (function* () {
@@ -80,11 +101,12 @@ const set = { ...selection, accessGenerations: [1] };
 const editor = { kind: "mcp", client: null, sessionId: null };
 const sha = text => createHash("sha256").update(text).digest("hex");
 const prefix = ["mcp", "save:cost"].join("-");
-const address = i => ({ client: i % 3 ? "desktop" : "mcp",
-  sessionId: (!ordinaryFences && i % 2 ? prefix : "ordinary") + (distinct || ordinaryFences ? i : Math.floor(i / 50)), messageId: "m" + i });
-assert.equal(!!explicitSaveAlias(address(1)), !ordinaryFences);
+const address = (i, trigger) => ({ client: i % 3 ? "desktop" : "mcp",
+  sessionId: (trigger && i % 2 ? prefix : "ordinary") + (distinct || ordinaryFences ? i : Math.floor(i / 50)), messageId: "m" + i });
+assert.ok(explicitSaveAlias(address(1, true)));
+assert.ok(!explicitSaveAlias(address(1, false)));
 const message = i => ({ id: "m" + i, role: "user", occurredAtMs: 1000 + i, content: "Juniper crate " + i });
-const key = i => ({ scope, ...address(i), eventId: "event" + i, payloadDigest: sha(String(i)) });
+const key = (i, trigger) => ({ scope, ...address(i, trigger), eventId: "event" + i, payloadDigest: sha(String(i)) });
 const vector = Float32Array.of(1, 0, 0, 0);
 const capabilities = { contextRead: true, contextRawRead: true, documentCards: true };
 async function open(rev, file) {
@@ -93,51 +115,70 @@ async function open(rev, file) {
 }
 
 // Every pair starts with a byte copy of the same closed store.
-async function seed(n) {
-  const file = join(dir, "seed" + n);
+const session = trigger => ({ client: "desktop", sessionId: trigger ? prefix : "ordinary" });
+function existing(i, trigger) {
+  return { client: "writer" + (i % 96), sessionId: trigger && i === 0 ? prefix : "ordinary" };
+}
+
+async function seed(n, trigger) {
+  const file = join(dir, "seed" + n + trigger);
   const storage = await open("head", file);
   const ids = [];
   try {
     for (let first = 0; first < n; first += 100) {
       await storage.uow.run(owner, { pauseLock: true }, async tx => {
         for (let i = first; i < Math.min(n, first + 100); i++) {
+          if (inserts || conversations) {
+            const source = inserts ? existing(i, trigger) : session(trigger);
+            const result = await storage.raw.archive(tx, { ...key(i, trigger), ...source }, [message(i)]);
+            assert.equal(result.archived, 1);
+            continue;
+          }
           if (ordinaryFences) {
-            await storage.raw.fenceSession(tx, scope, address(i));
+            await storage.raw.fenceSession(tx, scope, address(i, trigger));
             continue;
           }
           const { content: text, role, occurredAtMs } = message(i);
           const hash = "sha256:" + sha(text);
-          await storage.raw.archive(tx, key(i), [message(i)]);
+          await storage.raw.archive(tx, key(i, trigger), [message(i)]);
           const { id } = await storage.memories.insert(tx, scope, { text, textHash: hash,
             kind: "fact", confidence: 1, origin: "explicit", source: editor, embedding: null },
-          [{ ...address(i), role, occurredAtMs }], 2000 + i);
+          [{ ...address(i, trigger), role, occurredAtMs }], 2000 + i);
           ids.push(id);
           const card = { id: "card" + i, scope, title: text, body: text, contentHash: hash, date: null,
             origin: "manual", sourceMessage: null, sourceMemories: [], stale: [],
-            sentences: [{ source: address(i), start: 0, end: text.length }] };
+            sentences: [{ source: address(i, trigger), start: 0, end: text.length }] };
           await storage.documentCards.put(tx, scope, card, { model: "fixture", vector, dimensions: vector.length });
         }
       });
       console.error("seed", n, Math.min(n, first + 100), loadavg());
     }
   } finally { await storage.close(); }
+  const verify = new DatabaseSync(file);
+  try {
+    const sessions = verify.prepare("SELECT DISTINCT session_key FROM cairn_raw_messages").all();
+    const reserved = sessions.filter(row => explicitSaveAlias({client:"mcp", sessionId:JSON.parse(row.session_key)}));
+    assert.equal(reserved.length, trigger ? (inserts || conversations ? 1 : distinct ? n / 2 : n / 50) : 0);
+    if (inserts) assert.equal(verify.prepare("SELECT COUNT(DISTINCT client_key) AS n FROM cairn_raw_messages").get().n, 96);
+  } finally { verify.close(); }
   return { ids, file };
 }
 
 async function measure(fn, trace = false) {
-  const metrics = { sql: 0, rows: 0, lock: 0, trace }, start = performance.now();
+  const metrics = { sql: 0, rows: 0, holds: [], scanned: 0, candidates: 0, trace }, start = performance.now();
   sample = metrics;
   try { await fn(); } finally { sample = undefined; }
-  return { ms: performance.now() - start, sql: metrics.sql, lock: metrics.lock, ...(trace && { rows: metrics.rows }) };
+  return { ms: performance.now() - start, sql: metrics.sql, holds: metrics.holds,
+    ...(trace && { rows: metrics.rows, scanned: metrics.scanned, candidates: metrics.candidates }) };
 }
-async function run(rev, seed, n, trigger) {
+async function run(rev, seed, n, trigger, operation) {
   const path = join(dir, "run-" + rev + "-" + n + "-" + crypto.randomUUID());
   copyFileSync(seed.file, path);
   if (trigger) {
     const db = new DatabaseSync(path);
     try {
-      recordRemoval(db, scope, { ...address(1), client: "mcp" });
-      recordRemoval(db, scope, { client: "mcp", sessionId: address(51).sessionId });
+      recordRemoval(db, scope, { ...address(1, true), client: "mcp" });
+      recordRemoval(db, scope, { client: "mcp", sessionId: address(51, true).sessionId });
       db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?)").run(owner, "null",
         "forgotten-memory:read-receipt-address-v1:" + sha(JSON.stringify(["unknown", prefix, "gone"])));
     } finally { db.close(); }
@@ -145,13 +186,34 @@ async function run(rev, seed, n, trigger) {
   let storage;
   const recovery = await measure(async () => { storage = await open(baseline ? "base" : rev, path); }, true);
   try {
+    if (conversations) {
+      const elapsed = await measure(() => storage.uow.run(owner, { pauseLock: true }, async tx => {
+        const result = await storage.raw[operation](tx, scope, session(trigger));
+        if (operation === "deleteConversation") assert.equal(result.rawDeleted, n);
+      }), true);
+      assert.equal(elapsed.holds.length, 1);
+      return { [operation]: elapsed };
+    }
+    if (inserts) {
+      // The upgrade scan is outside both measured appends.
+      const appends = { insertRecovery: recovery };
+      for (const i of [n, n + 1]) {
+        const elapsed = await measure(() => storage.uow.run(owner, { pauseLock: true }, async tx => {
+          const result = await storage.raw.archive(tx, { ...key(i, trigger), ...existing(1, trigger) }, [message(i)]);
+          assert.equal(result.archived, 1);
+        }), true);
+        assert.equal(elapsed.holds.length, 1);
+        appends["insert" + (i - n + 1)] = elapsed;
+      }
+      return appends;
+    }
     const results = { recovery };
     await storage.close();
     results.reopen = await measure(async () => { storage = await open(baseline ? "base" : rev, path); }, true);
     results.unrelated = await measure(() => storage.uow.run("other", {}, async () => {}), true);
     if (ordinaryFences) {
       results.fence = await measure(() => storage.uow.run(owner, { pauseLock: true },
-        tx => storage.raw.fenceSession(tx, scope, address(n))), true);
+        tx => storage.raw.fenceSession(tx, scope, address(n, trigger))), true);
     }
     if (distinct || ordinaryFences) return results;
     const read = fn => storage.uow.run(owner, { readOnly: true }, fn);
@@ -177,7 +239,7 @@ async function run(rev, seed, n, trigger) {
       vector: () => read(tx => contextRead.cardVector(tx, set, vector, "fixture", 10, {})),
       lexical: () => search.findCandidates(set, query),
       assembly: () => assembly.readContext(set, query),
-      veto: () => read(tx => capture.deniedModelPositions(tx, key(1), [message(1)])),
+      veto: () => read(tx => capture.deniedModelPositions(tx, key(1, trigger), [message(1)])),
       forget: async () => assert.equal((await api.forget(scope, seed.ids[0], editor)).status, "forgotten"),
     };
     results.coldIndex = await measure(async () => {
@@ -202,11 +264,14 @@ try {
   for (const n of sizes) {
     while (loadavg()[0] >= 10) await new Promise(resolve => setTimeout(resolve, 15_000));
     console.error("starting", n, loadavg());
-    const fixture = await seed(n);
     for (const trigger of conditions) {
+      const fixture = await seed(n, trigger);
       for (let i = -1; i < pairs; i++) {
         for (const rev of i % 2 ? ["base", "head"] : ["head", "base"]) {
-          const results = await run(rev, fixture, n, trigger);
+          const results = conversations
+            ? { ...await run(rev, fixture, n, trigger, "deleteConversation"),
+                ...await run(rev, fixture, n, trigger, "fenceSession") }
+            : await run(rev, fixture, n, trigger);
           console.log(JSON.stringify({ adapter, n, trigger, i, rev, results, load: loadavg() }));
           if (i >= 0) rows.push({ n, trigger, rev, results });
         }
@@ -214,6 +279,7 @@ try {
     }
   }
 } finally {
+  delete globalThis.countAliasRows;
   hooks.deregister();
   rmSync(dir, { recursive: true, force: true });
 }
@@ -226,13 +292,20 @@ for (const n of sizes) {
         .map(row => row.results[op][key]);
       const [base, head] = ["base", "head"].map(rev => ({ p50: quantile(pick(rev, "ms"), 0.5), p95: quantile(pick(rev, "ms"), 0.95),
         sql: quantile(pick(rev, "sql"), 0.5),
-        rows: quantile(pick(rev, "rows"), 0.5), lock: quantile(pick(rev, "lock"), 0.95) }));
+        rows: quantile(pick(rev, "rows"), 0.5), scanned: quantile(pick(rev, "scanned"), 0.5),
+        candidates: quantile(pick(rev, "candidates"), 0.5),
+        lock: quantile(pick(rev, "holds").map(holds => Math.max(0, ...holds)), 0.5) }));
       const allowance = value => value + Math.max(value * 0.1, 20);
-      const lockMiss = n >= 4000 && ["forget", "recovery"].includes(op) && head.lock - base.lock > 250;
+      // Pair by round and transaction ordinal. An additional hold has a zero baseline.
+      const before = pick("base", "holds"), after = pick("head", "holds");
+      const deltas = Array.from({ length: Math.max(...after.map(holds => holds.length)) }, (_, j) =>
+        quantile(after.map((holds, i) => (holds[j] ?? 0) - (before[i][j] ?? 0)), 0.5));
+      const added = deltas.length ? Math.max(...deltas) : 0;
+      const lockMiss = added > 250;
       const miss = lockMiss || head.p50 > allowance(base.p50) || head.p95 > allowance(base.p95) ||
         (!trigger && head.sql !== base.sql);
       if (miss) misses++;
-      console.log(JSON.stringify({ summary: { adapter, n, trigger, op, base, head, miss, lockMiss, oldLimit: trigger && head.p95 > 250 } }));
+      console.log(JSON.stringify({ summary: { adapter, n, trigger, op, base, head, added, miss, lockMiss, oldLimit: trigger && head.p95 > 250 } }));
     }
   }
 }

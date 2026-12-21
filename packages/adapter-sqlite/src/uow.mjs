@@ -12,6 +12,7 @@ import { isNativeSqliteError, toSqliteError } from "./errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "./migrate/guard.mjs";
 import { sqlitePortScope } from "./port-scope.mjs";
 import { attachReadMemo } from "./read-memo.mjs";
+import { sha256 } from "./storage-values.mjs";
 import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 
 /** @import { OwnerId, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
@@ -174,6 +175,8 @@ function openUnitOfWork(filename, migration, beforeCommit) {
     openingWriter = new DatabaseSync(uri.href);
     if (beforeCommit) openingWriter.function("cairn_reserved", { deterministic: true, directOnly: true },
       reservedSessionKey);
+    if (beforeCommit) openingWriter.function("cairn_alias_stamp", { deterministic: true, directOnly: true },
+      (fences, denials) => sha256(JSON.stringify([fences, denials])));
     if (migration) openingWriter.exec("PRAGMA main.secure_delete = ON");
     if (!migration) assertMigrationComplete(openingWriter);
     if (openingWriter.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode !== "wal") {
@@ -253,7 +256,7 @@ function openUnitOfWork(filename, migration, beforeCommit) {
       if (unusable) throw new CoreError("internal_error");
       const tx = Object.freeze({ owner, readOnly, __adapter: undefined });
       const run = /** @type {LiveRun} */ ({ db, pauseLock, memo: readOnly ? new Map() : undefined });
-      if (beforeCommit && !readOnly) run.aliases = {state:aliasState, owner, clients:new Set(), sessions:new Set(), addresses:new Set()};
+      if (beforeCommit && !readOnly) run.aliases = {state:aliasState, owner, clients:new Set(), sessions:new Set(), addresses:new Map()};
       let callbackFailed = false;
       const protectArrival = migratedRaw && pauseLock && !readOnly;
       /** @type {bigint | null} */

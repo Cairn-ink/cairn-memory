@@ -1,3 +1,4 @@
+import { hash as digestHex } from "node:crypto";
 import { explicitSaveAlias } from "@cairn-ink/core/routing";
 import { scopeKey, sha256 } from "./storage-values.mjs";
 import { forgottenSharerReceiptDenial, receiptAddressDenial } from "./receipt-identity.mjs";
@@ -106,8 +107,8 @@ export function aliasPolicy(scope, keys, hash) {
 // The identity read also selects the scopes worth watching. An old fence is
 // opaque, so a later session or client name can supply its missing preimage.
 // A checkpoint suppresses repeat scans, never the read-side denial itself.
-const scanned = "alias-scanned-v1";
-const settled = "alias-settled-v1";
+const scanned = "alias-scanned-v2:";
+const settled = "alias-settled-v2:";
 // Seek directly past each scope's range of fence hashes. The outer recursion
 // sees one pair of keys per scope, even for thousands of fenced sessions.
 const fenceScopes = `WITH RECURSIVE scopes(pair) AS (
@@ -136,20 +137,43 @@ export function reservedSessionKey(value) {
   return Number(typeof value === "string" && !!explicitSaveAlias({ client: "mcp", sessionId: JSON.parse(value) }));
 }
 
-export const mixedProjection = locations.map(sql => `EXISTS(SELECT 1 FROM (${sql}) t
+// A claim owns its session before the first Raw insert. A direct lease
+// without an outbox stores positions on the claim.
+const claims = "SELECT owner_id, namespace_key, session_key FROM cairn_capture_claims";
+const addresses = [...locations,
+  `SELECT owner_id, namespace_key, session_key, position.value -> 'id' AS message_key
+   FROM cairn_capture_claims LEFT JOIN cairn_capture_outbox USING (owner_id,client_key,event_key),
+     json_each(coalesce(messages,source_positions)) position`,
+];
+
+export const mixedProjection = [...locations, claims].map(sql => `EXISTS(SELECT 1 FROM (${sql}) t
     WHERE t.owner_id=s.owner_id AND t.namespace_key=s.namespace_key AND cairn_reserved(session_key))`).join(" OR ");
-export const recoveryProjection = `, (WITH candidates AS (${pending}) SELECT json_group_array(
+// Bind checkpoints to the exact inputs, including additions by old writers.
+// A checkpoint or a recovered proof is never itself an input.
+const stamp = `cairn_alias_stamp(
+  (SELECT json_group_array(session_hash ORDER BY session_hash) FROM cairn_raw_fences f
+    WHERE f.owner_id=s.owner_id AND f.namespace_key=s.namespace_key),
+  (SELECT json_group_array(fingerprint ORDER BY fingerprint) FROM cairn_legacy_denials d
+    WHERE d.owner_id=s.owner_id AND d.namespace_key=s.namespace_key AND
+      (fingerprint GLOB 'forgotten-memory:read-receipt-address-v1:*' OR
+       fingerprint GLOB 'forget-read-receipt-address-v1:*' OR fingerprint GLOB 'read-receipt-address-v1:*')))`;
+export const recoveryProjection = `, (WITH candidates AS (${pending}),
+    stamps AS MATERIALIZED (SELECT owner_id, namespace_key, CASE WHEN EXISTS (
+      SELECT 1 FROM cairn_legacy_denials d WHERE d.owner_id=s.owner_id AND d.namespace_key=s.namespace_key
+        AND (d.fingerprint GLOB '${scanned}*' OR d.fingerprint GLOB '${settled}*'))
+      THEN ${stamp} END AS tag FROM candidates s)
+    SELECT json_group_array(
     json_array(owner_id,namespace_key,CASE
       WHEN EXISTS(SELECT 1 FROM cairn_legacy_denials d WHERE d.owner_id=s.owner_id AND d.namespace_key=s.namespace_key
-        AND d.fingerprint='${settled}') THEN 'settled'
+        AND d.fingerprint='${settled}' || s.tag) THEN 'settled'
       WHEN EXISTS(SELECT 1 FROM cairn_legacy_denials d WHERE d.owner_id=s.owner_id AND d.namespace_key=s.namespace_key
-        AND d.fingerprint='${scanned}') THEN 'pending'
+        AND d.fingerprint='${scanned}' || s.tag) THEN 'pending'
       WHEN ${mixedProjection} THEN 'scan'
-      ELSE 'ordinary' END)) FROM candidates s) AS alias_scopes`;
+      ELSE 'ordinary' END)) FROM stamps s) AS alias_scopes`;
 
 /** @typedef {{pending: Set<string>, mixed: Set<string>, names: Set<string>}} OwnerState */
 /** @typedef {Map<string, OwnerState>} RecoveryState */
-/** @typedef {{state:RecoveryState, owner:string, sessions:Set<string>, addresses:Set<string>, clients:Set<string>}} Changes */
+/** @typedef {{state:RecoveryState, owner:string, version?:number, sessions:Set<string>, addresses:Map<string,Set<string>>, clients:Set<string>}} Changes */
 /** @type {WeakMap<Connection, Changes>} */
 const active = new WeakMap();
 
@@ -163,6 +187,14 @@ export function isServingWriter(db) {
   return active.has(db);
 }
 
+/** The writer's facts query can sample the foreign commit counter without
+ * adding a separate statement to ordinary archive and replacement.
+ * @param {Connection} db @param {unknown} version */
+export function observeVersion(db, version) {
+  const changes = active.get(db);
+  if (changes && typeof version === "number") changes.version = version;
+}
+
 /** @param {Connection} db @param {Scope} scope */
 export function mixed(db, scope) {
   const changes = active.get(db);
@@ -171,15 +203,20 @@ export function mixed(db, scope) {
 }
 
 /** Collect only insertions with a potential preimage, never unrelated writes.
- * @param {Connection} db @param {Scope} scope @param {{client?:string|null,sessionId?:string|null}} source */
-export function aliasClue(db, scope, source) {
+ * @param {Connection} db @param {Scope} scope
+ * @param {{client?:string|null,sessionId?:string|null,messageId?:string}} source
+ * @param {string} [messageId] */
+export function aliasClue(db, scope, source, messageId = source.messageId) {
   const changes = active.get(db);
   if (!changes || !source.client) return;
   changes.clients.add(source.client);
-  if (source.sessionId) changes.addresses.add(JSON.stringify(scope.namespace));
-  if (source.sessionId && explicitSaveAlias({client:source.client, sessionId:source.sessionId})) {
-    changes.sessions.add(JSON.stringify(scope.namespace));
-  }
+  if (!source.sessionId) return;
+  const ns = JSON.stringify(scope.namespace);
+  if (explicitSaveAlias({client:source.client, sessionId:source.sessionId})) changes.sessions.add(ns);
+  else if (!changes.state.get(scope.owner)?.pending.has(ns)) return;
+  let rows = changes.addresses.get(ns);
+  if (!rows) changes.addresses.set(ns, rows = new Set());
+  rows.add(JSON.stringify([source.sessionId, messageId]));
 }
 
 /** @returns {OwnerState} */
@@ -198,7 +235,7 @@ export function loadAliasScopes(state, encoded, visit) {
   }
 }
 
-/** @param {Changes} changes @param {(owner:string,ns:string)=>boolean} visit */
+/** @param {Changes} changes @param {(owner:string,ns:string,rows?:Set<string>)=>boolean} visit */
 export function resolveClues({state, owner, sessions, addresses, clients}, visit) {
   if (!clients.size) return;
   const entry = state.get(owner) ?? emptyOwner();
@@ -207,8 +244,12 @@ export function resolveClues({state, owner, sessions, addresses, clients}, visit
   /** @type {string[]} */
   const complete = [];
   for (const ns of entry.pending) {
-    if (sessions.has(ns) || (entry.mixed.has(ns) && (newClient || addresses.has(ns)))) {
-      if (!visit(owner, ns)) complete.push(ns);
+    const wasMixed = entry.mixed.has(ns);
+    if (!wasMixed && !sessions.has(ns)) continue;
+    if (!wasMixed || newClient || addresses.has(ns)) {
+      // A new client can resolve any prior address. For a known client
+      // only this transaction's session/message pairs need testing.
+      if (!visit(owner, ns, wasMixed && !newClient ? addresses.get(ns) : undefined)) complete.push(ns);
     }
   }
   // Publish only after COMMIT. A failed transaction must not consume a clue.
@@ -216,18 +257,16 @@ export function resolveClues({state, owner, sessions, addresses, clients}, visit
     state.set(owner, entry);
     for (const ns of complete) entry.pending.delete(ns);
     for (const ns of sessions) entry.mixed.add(ns);
-    // A previously observed client may have disappeared before a new
-    // address arrived. Its return is a fresh clue for that address.
-    if ([...addresses].some(ns => entry.pending.has(ns))) entry.names.clear();
-    if (entry.pending.size) for (const client of clients) entry.names.add(client);
+    if (entry.names.size) for (const client of clients) entry.names.add(client);
   };
 }
 
 /** Resolve only under the writer lock. An ordinary address can still satisfy
  * an unresolved exact digest. Only the fence-only walk may skip it.
  * @param {Connection} db @param {Scope} scope @param {SessionHasher} hash
- * @param {(db:Connection,owner:string)=>string[]} clients */
-export function recoverAliases(db, scope, hash, clients) {
+ * @param {(db:Connection,owner:string)=>string[]} clients
+ * @param {Set<string>} [added] */
+export function recoverAliases(db, scope, hash, clients, added) {
   const args = scopeKey(scope);
   const digests = new Set(db.prepare("SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id=? AND namespace_key=?")
     .all(...args).map(row => String(row.fingerprint)));
@@ -236,21 +275,29 @@ export function recoverAliases(db, scope, hash, clients) {
   const wanted = new Set([...digests].filter(marker =>
     (forget.test(marker) || marker.startsWith("read-receipt-address-v1:")) && !digests.has(resolved + marker)));
   if (!wanted.size && !fences.size) return false;
+  const sources = wanted.size ? addresses : [...locations, claims];
   const columns = wanted.size ? "session_key, message_key" : "session_key";
-  const rows = db.prepare(locations.map(sql => `SELECT ${columns} FROM (${sql}) WHERE owner_id=? AND namespace_key=?`)
-    .join(" UNION ")).all(...args, ...args, ...args, ...args);
+  const rows = added ? Array.from(added, pair => {
+    const [session, message] = JSON.parse(pair);
+    return {session_key: JSON.stringify(session), message_key: JSON.stringify(message)};
+  }) : db.prepare(sources.map(sql => `SELECT ${columns} FROM (${sql}) WHERE owner_id=? AND namespace_key=?`)
+    .join(" UNION ")).all(...sources.flatMap(() => args));
   const walked = new Set();
-  let names;
+  const suffixes = new Set([...wanted].map(marker => marker.slice(-64)));
+  // Factor the canonical JSON tuple at the comma. Reuse the encoded client
+  // across addresses and the encoded pair across clients during upgrade.
+  const names = ["mcp", ...clients(db, scope.owner)].map(client => ({client, prefix:"[" + JSON.stringify(client) + ","}));
   for (const {session_key, message_key} of rows) {
     const sessionId = JSON.parse(String(session_key));
     const visit = fences.size && !walked.has(sessionId) && explicitSaveAlias({client:"mcp", sessionId});
     if (!wanted.size && !visit) continue;
     if (visit) walked.add(sessionId);
-    names ??= ["mcp", ...clients(db, scope.owner)];
-    const messageId = wanted.size ? JSON.parse(String(message_key)) : undefined;
-    for (const client of names) {
+    const messageId = wanted.size && message_key != null ? JSON.parse(String(message_key)) : null;
+    const pair = messageId === null ? null : JSON.stringify([sessionId, messageId]).slice(1);
+    for (const {client, prefix} of names) {
       if (visit && fences.delete(hash(scope, client, sessionId))) recordRemoval(db, scope, {client, sessionId});
-      if (!wanted.size) continue;
+      if (!wanted.size || pair === null || !suffixes.has(digestHex("sha256", prefix + pair))) continue;
+      // Confirm matches with the same identity function used for writes.
       const address = {client, sessionId, messageId};
       const token = receiptAddressDenial(address);
       for (const digest of ["forgotten-memory:" + token, "forget-" + token, token]) {
@@ -267,5 +314,7 @@ export function recoverAliases(db, scope, hash, clients) {
 
 /** @param {Connection} db @param {Scope} scope @param {boolean} unresolved */
 export function checkpointAliases(db, scope, unresolved) {
-  persist(db, scope, [unresolved ? scanned : settled]);
+  db.prepare(`WITH s(owner_id,namespace_key) AS (VALUES (?,?))
+    INSERT OR IGNORE INTO cairn_legacy_denials SELECT owner_id,namespace_key,? || ${stamp} FROM s`)
+    .run(...scopeKey(scope), unresolved ? scanned : settled);
 }
