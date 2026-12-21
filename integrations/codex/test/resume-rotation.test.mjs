@@ -8,6 +8,7 @@ import { policyPath } from '../../client/automatic-policy.mjs';
 import { readControlState } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
 import { privateWrite } from '../../client/private-state.mjs';
+import { withLockClock } from '../../client/testing/lock-contention.mjs';
 import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { cursorPath, readCursor } from '../cursor.mjs';
 import { observeHostedPause } from '../hosted-lifecycle.mjs';
@@ -58,8 +59,21 @@ test('a Codex prompt boundary written during website pause cannot send the pause
   });
   const hook = (event, extra) => run(event, { hook_event_name: event, session_id: session, cwd: path,
     transcript_path: rollout, prompt: 'Synthetic prompt' }, extra);
-  const launch = async (_installation, _config, input) => run('worker', JSON.parse(input));
   const appendTurn = async (marker, id) => appendFile(rollout, item(marker, id) + item(marker, id + 1, 'assistant'));
+  // The Stop hook's 750 ms wall-clock budget is product behavior, pinned by the
+  // A5/A9 deadline tests, and it includes launch(). Production launch() only
+  // spawns the detached worker. Here launch() records the handoff, the hook runs
+  // on the virtual lock clock, and the worker runs after the hook returns, so a
+  // slow runner cannot expire the hook before it launches the capture.
+  const handoffs = [], stops = [];
+  const launch = async (_installation, _config, input) => { handoffs.push(input); };
+  const stop = async () => {
+    const began = performance.now();
+    await withLockClock(t, () => hook('Stop', { launch }));
+    const launched = handoffs.splice(0);
+    for (const input of launched) await run('worker', JSON.parse(input));
+    stops.push({ launches: launched.length, captures: captureBodies.length, ms: Math.round(performance.now() - began) });
+  };
 
   remote = { ...remote, paused: true, generation: 1 };
   await hook('SessionStart');
@@ -72,17 +86,20 @@ test('a Codex prompt boundary written during website pause cannot send the pause
   assert.equal(boundary.generation, pausedGeneration);
   const marker = 'SYNTHETIC_PAUSED_CODEX_MARKER';
   await appendTurn(marker, 1);
-  await hook('Stop', { launch });
+  await stop();
   assert.equal(captureBodies.length, 0, 'paused Stop sends no capture');
 
   remote = { ...remote, paused: false };
   await hook('UserPromptSubmit');
   await appendTurn('SYNTHETIC_FIRST_AFTER_RESUME', 3);
-  await hook('Stop', { launch });
+  await stop();
   await hook('UserPromptSubmit');
   await appendTurn('SYNTHETIC_SECOND_AFTER_RESUME', 5);
-  await hook('Stop', { launch });
+  await stop();
 
+  t.diagnostic(JSON.stringify({ stops }));
+  // Every Stop launches its worker; the worker of the paused one sends nothing.
+  assert.deepEqual(stops.map(s => s.launches), [1, 1, 1], 'each Stop launches its worker');
   assert.equal(captureBodies.some(body => body.includes(marker)), false, 'paused marker must never appear in a capture body');
   assert.ok(captureBodies.some(body => body.includes('SYNTHETIC_SECOND_AFTER_RESUME')), 'capture recovers after the EOF boundary');
 });
