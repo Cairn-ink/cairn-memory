@@ -14,7 +14,7 @@ import { contextReadTestService } from "../../packages/conformance/src/context-r
 import { explicitSaveAlias } from "../../packages/core/src/routing/index.mjs";
 import { recordRemoval } from "../../packages/adapter-sqlite/src/alias-removal.mjs";
 
-const BASE = "5ced6cce3515c4685c221ac066e812ba1f648903";
+const BASE = "c098d09880a0b42d63cfd3b28602a0963cc2d042";
 // Run each additional block separately with --conversations, --inserts,
 // --ordinary-fences or --distinct. The default block uses live deadlines.
 // --fixed-deadlines holds index work constant, --base-pair compares main to itself.
@@ -23,7 +23,10 @@ const distinct = process.argv.includes("--distinct");
 const conversations = process.argv.includes("--conversations");
 const inserts = process.argv.includes("--inserts");
 const adapter = "sqlite", pairs = 7;
-const sizes = distinct || ordinaryFences ? [4096] : conversations ? [500, 1000, 4000] : [1000, 4000];
+const supportedSizes = distinct || ordinaryFences ? [4096] : conversations ? [500, 1000, 4000] : [1000, 4000];
+const option = process.argv.indexOf("--size");
+const sizes = option < 0 ? supportedSizes : [Number(process.argv[option + 1])];
+assert.ok(sizes.every(n => supportedSizes.includes(n)), "Unsupported --size for this block");
 const conditions = ordinaryFences ? [false] : distinct ? [true] : [false, true];
 const repo = fileURLToPath(new URL("../../", import.meta.url));
 const packages = pathToFileURL(join(repo, "packages/")).href;
@@ -262,7 +265,6 @@ const quantile = (values, q) => {
 const rows = [];
 try {
   for (const n of sizes) {
-    while (loadavg()[0] >= 10) await new Promise(resolve => setTimeout(resolve, 15_000));
     console.error("starting", n, loadavg());
     for (const trigger of conditions) {
       const fixture = await seed(n, trigger);

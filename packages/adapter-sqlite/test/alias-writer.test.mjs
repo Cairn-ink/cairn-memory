@@ -249,3 +249,14 @@ test("a known client adding an ordinary message resolves only its exact outstand
   });
   assert.match(JSON.stringify(await f.list()), /Saffron/);
 });
+
+import { checkpoint } from "./alias-checkpoint.mjs";
+
+for (const writer of ["current", "sql"]) {
+  for (const order of ["receipt last", "forget last", ...(writer === "sql" ? ["new client"] : [])]) {
+    for (const forget of [false, true]) {
+      test(`checkpoint after ${writer} commit, ${order}, ${forget ? "removed" : "control"}`,
+        t => checkpoint(t, writer, order, forget));
+    }
+  }
+}
