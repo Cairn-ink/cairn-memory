@@ -215,13 +215,16 @@ export function factVectorParams(facts, vectorType, stats) {
     for (let i = 0; i < VECTOR_DIMENSION; i++) if (words[from + i] !== words[to + i]) return false;
     return true;
   };
+  // Decide every entry against the vectors where they were written, then close the gaps: moving a vector
+  // before every decision is made would let a later entry be compared with another entry's vector.
+  const dropped = kept.map(({ exempt, key }, k) => exempt !== null && Boolean(open.get(key)?.some(other => sameVector(other, k))));
   /** @type {(string | null)[]} */
   const namespaces = [];
   /** @type {(string | null)[]} */
   const exempts = [];
   let covered = 0;
-  for (const [k, { namespace, exempt, key }] of kept.entries()) {
-    if (exempt !== null && open.get(key)?.some(other => sameVector(other, k))) {
+  for (const [k, { namespace, exempt }] of kept.entries()) {
+    if (dropped[k]) {
       covered++;
       continue;
     }

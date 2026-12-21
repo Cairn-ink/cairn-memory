@@ -98,6 +98,56 @@ test("binary entries with an exemption time are left out only when an untimed en
   }
 });
 
+test("a dropped entry does not move another vector under a later comparison", () => {
+  // w opens like v (its first float4s are v's) and differs later; dropping entry 0 must not let the personal
+  // timed v be compared with team:b's v.
+  const v = vector(2);
+  const w = vector(2);
+  [w[100], w[101]] = [w[101], w[100]];
+  const facts = [
+    fact({ explicitSaveExemptAfterUs: "5" }),
+    fact(withEmbedding(w)),
+    fact({ namespace: "team:b", ...withEmbedding(v) }),
+    fact({}),
+    fact({ explicitSaveExemptAfterUs: "5", ...withEmbedding(v) }),
+  ];
+  const stats = {};
+  const params = /** @type {NonNullable<ReturnType<typeof factVectorParams>>} */ (factVectorParams(facts, OID, stats));
+  assert.equal(stats.covered, 1);
+  assert.deepEqual(params.exempts, [null, null, null, "5"]);
+  assert.deepEqual(params.namespaces, [null, JSON.stringify("team:b"), null, null]);
+  assert.deepEqual(decode(/** @type {Uint8Array} */ (params.vectors)), [w, v, vector(1), v].map(float4s));
+});
+
+test("in any order, both forms send exactly what the covered rule allows", () => {
+  const u = vector(1), v = vector(2), w = vector(2);
+  [w[100], w[101]] = [w[101], w[100]];
+  /** @type {[number[], string | undefined, string | undefined][]} */
+  const pool = [[u, undefined, undefined], [u, undefined, "5"], [w, undefined, undefined], [v, undefined, "9"],
+    [v, "team:a", undefined], [v, "team:a", "infinity"], [w, "team:a", "5"], [u, "team:a", "9"], [w, undefined, "7"],
+    [u, undefined, "infinity"], [v, "team:b", "5"], [w, "team:b", undefined]];
+  /** @param {number[]} values */
+  const bits = values => float4s(values).join(",");
+  let seed = 11;
+  const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+  for (let round = 0; round < 300; round++) {
+    const order = pool.map(entry => /** @type {const} */ ([next(), entry])).sort((a, b) => a[0] - b[0]).map(([, entry]) => entry);
+    const facts = order.map(([embedding, namespace, exempt]) => fact({ namespace: namespace ?? null, explicitSaveExemptAfterUs: exempt, ...withEmbedding(embedding) }));
+    // The rule, pair by pair: a timed entry goes only when an untimed one has its namespace and float4 bits.
+    const expected = order.filter(([embedding, namespace, exempt]) => exempt === undefined || !order.some(other =>
+      other[2] === undefined && other[1] === namespace && bits(other[0]) === bits(embedding)))
+      .map(([embedding, namespace, exempt]) => JSON.stringify([namespace === undefined ? null : JSON.stringify(namespace), exempt ?? null, bits(embedding)])).sort();
+    const binary = /** @type {NonNullable<ReturnType<typeof factVectorParams>>} */ (factVectorParams(facts, OID));
+    assert.equal(binary.json, "[]");
+    const sentBinary = decode(/** @type {Uint8Array} */ (binary.vectors)).map((values, k) =>
+      JSON.stringify([binary.namespaces?.[k], binary.exempts?.[k], values.join(",")])).sort();
+    assert.deepEqual(sentBinary, expected, `binary, round ${round}`);
+    const sentText = JSON.parse(/** @type {string} */ (factVectorsJson(facts))).map((/** @type {any} */ row) =>
+      JSON.stringify([row.namespace, row.exempt_after_us, JSON.parse(row.embedding).map(Math.fround).join(",")])).sort();
+    assert.deepEqual(sentText, expected, `text, round ${round}`);
+  }
+});
+
 test("every candidate page sends the same binary parameters, and the vector type is read once per run", async () => {
   const owner = "owner";
   const axis = new Float32Array(1536);
