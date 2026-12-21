@@ -777,13 +777,15 @@ export function captureMethods(deps) {
       const run = captureLockRetry(uow, owner, clock, signal);
       /** @param {Tx} tx */
       const readAdmission = tx => load.call(capture, tx, { scope, client, sessionId, eventId });
-      const marked = new WeakSet();
+      const paused = new WeakSet();
+      let ownerMarked = false;
       /** @type {readonly RetainedDigester[] | undefined} */
       let preparedSignatures;
       /** @param {Tx} tx */
       const readPause = async tx => {
         const state = await pause.get(tx, owner, true);
-        if (state.ownerMarked === true) marked.add(tx);
+        paused.add(tx);
+        if (state.ownerMarked === true) ownerMarked = true;
         return { ...pauseResult(state), explicitOnly: state.explicitOnly === true &&
           explicitSaveAlias({ client, sessionId }) === undefined };
       };
@@ -825,11 +827,11 @@ export function captureMethods(deps) {
         }
         return positions;
       };
-      const preflight = await run(lock, async tx => ({ ...await readPause(tx), marked: marked.has(tx) }));
+      const preflight = await run(lock, readPause);
       if (preflight.paused) return { status: "paused" };
       // A replay projects inside the claim transaction. Prepare the constant
       // mask grams outside it, then require the live ring on each read.
-      if (preflight.marked && keys.captureDigesters) {
+      if (ownerMarked && keys.captureDigesters) {
         try {
           preparedSignatures = await keys.captureDigesters(owner);
           if (preparedSignatures.length) await retainedMaskEvidence(preparedSignatures).prepare([]);
@@ -875,7 +877,7 @@ export function captureMethods(deps) {
             case "rawReplay":
               if (document) return /** @type {const} */ ({ status: "duplicate" });
               return /** @type {const} */ ({ status: "done",
-                result: marked.has(tx) ? await project(tx, claim.result) : claim.result });
+                result: ownerMarked ? await project(tx, claim.result) : claim.result });
             case "duplicate": case "processing": return { status: claim.status };
             case "claimed": {
               if (state.explicitOnly) {
@@ -884,7 +886,7 @@ export function captureMethods(deps) {
               }
               const positions = await readEligible(tx, key, messages);
               return { ...claim, key, positions: positions.filter(position => messages[position].content !== ""),
-                admittedMessages: messages, marked: marked.has(tx) };
+                admittedMessages: messages, marked: ownerMarked };
             }
             default: throw new CoreError("internal_error");
           }
@@ -914,7 +916,7 @@ export function captureMethods(deps) {
           }
           result = { ...result, cards };
         }
-        if (!markedFinish || (!result.memories.length && !result.cards?.length)) return result;
+        if (!(markedFinish || ownerMarked) || (!result.memories.length && !result.cards?.length)) return result;
         // Recheck after optional post-commit work. Never retry a committed
         // capture because its public projection could not be loaded.
         try {
@@ -993,7 +995,7 @@ export function captureMethods(deps) {
       const hookWrites = hooks ? new WeakMap() : undefined;
       /** @param {Tx} tx @param {readonly FinishItem[]} items */
       async function finish(tx, items) {
-        markedFinish = marked.has(tx);
+        markedFinish = ownerMarked;
         // Snapshot the message IDs that identify admitted source positions before handing items to the adapter.
         const itemSourceIds = items.map(({ receipts }) => receipts.map(({ messageId }) => messageId));
         if (hooks) await hooks.port.beginCapture(tx, key);
@@ -1141,12 +1143,18 @@ export function captureMethods(deps) {
             passages, writeKey, masks.lookups);
           // Finish rechecks passage eligibility on the previously screened subset.
           // It does not dispatch another copy or require a capture signing ring.
-          if (!dispatchTx || !forModel.length) return { allowed, forModel, forDocuments: forModel };
+          if (!dispatchTx) return { allowed, forModel, forDocuments: forModel };
+          return modelGate(dispatchTx, allowed, forModel);
+        }
+        /** @param {Tx} dispatchTx @param {number[]} allowed @param {number[]} forModel */
+        async function modelGate(dispatchTx, allowed, forModel) {
+          if (!paused.has(dispatchTx)) throw new CoreError("internal_error");
+          if (!forModel.length) return { allowed, forModel, forDocuments: forModel };
           // Delivery can veto a send without changing the card's original
           // admission. Preserve its position for the private router.
           /** @param {number[]} forDocuments */
           async function delivery(forDocuments) {
-            if (dispatchTx && marked.has(dispatchTx) && forDocuments.length) {
+            if (ownerMarked && forDocuments.length) {
               const addresses = forDocuments.map(i => ({ client, sessionId, messageId: admittedMessages[i].id }));
               const visible = await storage.fence.visibleSources?.(dispatchTx, scope, addresses, preparedSignatures);
               return { allowed, forDocuments, forModel: forDocuments.filter((_, i) => visible?.[i] === true) };
@@ -1181,7 +1189,7 @@ export function captureMethods(deps) {
         }
         const supplemental = documents?.forCapture({ key, inWindow, dispatchPreparation, messages: admittedMessages, excludedSources, sourceKey,
           readSourcePassages, selectWriteKey, unchangedPositions,
-          filterSources: screenSourceText,
+          filterSources: screenSourceText, readPause,
           abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook: hooks ? finishHook : undefined, assertSendGeneration,
           generation: preflight.generation, signal, writtenCards, run });
         /** @type {{requests: ExtractionRequest[], messages: ExtractionMessage[], positions: number[]} | undefined} */
