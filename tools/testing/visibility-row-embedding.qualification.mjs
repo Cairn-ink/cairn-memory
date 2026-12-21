@@ -1,7 +1,11 @@
 // Cost of decoding forget facts for row visibility checks, on the read paths that now decode facts with an
-// unfrozen embedding: hydrate (read), fence.assertVisible, recent (first page) and lexical candidates.
+// unfrozen embedding: hydrate (read), fence.assertVisible, recent (first page) and lexical candidates, and of
+// vector candidates (find), which send the facts' vectors back to PostgreSQL.
 // Run with node --expose-gc <this file> base-root head-root [pairs] [sizes] and CORE_PG_TEST_URL.
-// FACTS lists forget-fact counts per owner (default 0,221,859); 0 is the run without the trigger.
+// FACTS lists forget-fact counts per owner (default 0,221,859); 0 is the run without the trigger. LEGACY=1 also
+// stores each fact as a legacy suppression row with the same vector, owner state ready but not reconciled, so
+// visibility reads both halves. peakMB is the heapUsed peak over a full-GC floor while CONCURRENCY (default 10)
+// vector candidate calls run at once.
 // Each owner holds `size` memories (mixed Chinese and English text, 1536-d embeddings) and FACTS full text
 // forget facts with 1536-d embeddings. ANALYZE runs after every seed, outside the timed window, and
 // autovacuum is off. Each root loads its own production modules; the database and owners are shared, and
@@ -11,6 +15,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import v8 from "node:v8";
 
 const [base, head, pairText = "10", sizeList = "1000,4000"] = process.argv.slice(2);
 assert.ok(base && head, "usage: node --expose-gc <tool> base-root head-root [pairs] [sizes]");
@@ -18,6 +23,8 @@ assert.equal(typeof globalThis.gc, "function", "run with --expose-gc");
 const pairs = Number(pairText);
 const sizes = sizeList.split(",").map(Number);
 const factCounts = (process.env.FACTS ?? "0,221,859").split(",").map(Number);
+const legacy = process.env.LEGACY === "1";
+const concurrency = Number(process.env.CONCURRENCY ?? 10);
 const load = (root, path) => import(pathToFileURL(resolve(root, "packages", path)).href);
 const median = xs => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const emit = row => console.log(JSON.stringify(row));
@@ -45,7 +52,7 @@ const cleanup = [];
 const db = await migrationDatabase({ after: fn => cleanup.push(fn) });
 try {
   const { rows: [server] } = await db.pool.query("SELECT current_setting('server_version_num') AS version");
-  emit({ kind: "server", version: server.version, node: process.version, sizes, factCounts, pairs });
+  emit({ kind: "server", version: server.version, node: process.version, sizes, factCounts, pairs, legacy, concurrency });
   const { rows: tables } = await db.pool.query(`SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'public' AND c.relkind = 'r'`);
   for (const { relname } of tables) await db.pool.query(`ALTER TABLE public."${relname}" SET (autovacuum_enabled = false)`);
@@ -58,6 +65,10 @@ try {
       const owner = `owner-${size}-${facts}`;
       const selection = { owner, namespaces: [null] };
       await db.pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+      if (legacy) {
+        await db.pool.query(`INSERT INTO core_owner_state (user_id, legacy_facts_ready, legacy_writes_reconciled)
+          VALUES ($1, true, false)`, [owner]);
+      }
       for (let start = 0; start < size; start += 200) {
         const ids = [], texts = [], hashes = [], vectors = [];
         for (let i = start; i < Math.min(size, start + 200); i++) {
@@ -71,6 +82,8 @@ try {
           FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS t(id, text, hash, vec)`, [owner, ids, texts, hashes, vectors]);
       }
       const store = mods.head.pg.createPostgresSuppressionStore();
+      /** @type {string[][]} */
+      const legacyRows = [];
       for (let start = 0; start < facts; start += 100) {
         await ports.head.run(owner, {}, async tx => {
           for (let i = start; i < Math.min(facts, start + 100); i++) {
@@ -80,8 +93,15 @@ try {
             };
             const incarnation = createHash("sha256").update(mods.head.core.factIncarnationBody(fact)).digest("hex");
             await store.writeFact(tx, fact, incarnation);
+            if (legacy) legacyRows.push([`${owner}-legacy-${i}`, fact.text.digests[0].value, JSON.stringify(fact.text.embedding)]);
           }
         });
+      }
+      for (let start = 0; start < legacyRows.length; start += 100) {
+        const batch = legacyRows.slice(start, start + 100);
+        await db.pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding, created_at)
+          SELECT id, $1, 'text', 'forget', hash, vec::vector, now() FROM unnest($2::text[], $3::text[], $4::text[]) AS t(id, hash, vec)`,
+        [owner, batch.map(row => row[0]), batch.map(row => row[1]), batch.map(row => row[2])]);
       }
       await db.pool.query("ANALYZE");
       const refs = Array.from({ length: 20 }, (_, k) => ({ type: "memory", id: `${owner}-m-${(k * 97) % size}`, namespace: null }));
@@ -90,8 +110,9 @@ try {
         assertVisible: ({ reads }, tx) => reads.fence.assertVisible(tx, selection, refs),
         recent: ({ reads }, tx) => reads.recent.recent(tx, selection, { cursor: null, limit: 20 }),
         lexical: ({ candidates }, tx) => candidates.lexical.lexical(tx, selection, "note", 10),
+        vector: ({ candidates }, tx) => candidates.vector.vector(tx, selection, Float32Array.from(unit(7)), "test", 50),
       };
-      const times = {}, retained = { base: [], head: [] }, visible = {};
+      const times = {}, retained = { base: [], head: [] }, visible = {}, peaks = { base: [], head: [] };
       for (let pair = 0; pair < pairs + 1; pair++) {
         const order = pair % 2 ? ["head", "base"] : ["base", "head"];
         for (const revision of order) {
@@ -111,6 +132,15 @@ try {
             globalThis.gc();
             if (pair > 0) retained[revision].push((process.memoryUsage().heapUsed - before) / 1048576);
           });
+          globalThis.gc();
+          const floor = v8.getHeapStatistics().used_heap_size;
+          let peak = floor;
+          const sampler = setInterval(() => { peak = Math.max(peak, v8.getHeapStatistics().used_heap_size); }, 1);
+          await Promise.all(Array.from({ length: concurrency }, () =>
+            ports[revision].run(owner, { readOnly: true }, tx => paths.vector(ports[revision], tx))));
+          clearInterval(sampler);
+          peak = Math.max(peak, v8.getHeapStatistics().used_heap_size);
+          if (pair > 0) peaks[revision].push((peak - floor) / 1048576);
         }
       }
       for (const path of Object.keys(paths)) {
@@ -121,6 +151,7 @@ try {
         emit(row); results.push(row);
       }
       emit({ kind: "retained", size, facts, path: "hydrate", baseMB: +median(retained.base).toFixed(1), headMB: +median(retained.head).toFixed(1) });
+      emit({ kind: "peak", size, facts, path: "vector", concurrency, baseMB: +median(peaks.base).toFixed(1), headMB: +median(peaks.head).toFixed(1) });
     }
   }
   const worst = results.reduce((a, b) => (b.deltaMs > a.deltaMs ? b : a));

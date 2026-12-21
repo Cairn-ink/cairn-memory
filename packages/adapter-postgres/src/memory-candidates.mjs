@@ -20,6 +20,30 @@ const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
 const NEWEST = 'updated_at DESC, id COLLATE "C" DESC';
 
+/**
+ * The vector_facts parameter: a JSON array with one { namespace, exempt_after_us, embedding } object per full text
+ * fact that has an embedding, the embedding being the JSON text of its normalized vector (or null when it cannot be
+ * normalized). The text is exactly JSON.stringify of that array; it is built from one fact at a time, so no string
+ * per fact outlives this call. Returns null when no fact has an embedding.
+ * @param {readonly { fact: import("../../core/src/index.mjs").SuppressionFact }[]} facts
+ * @returns {string | null}
+ */
+export function factVectorsJson(facts) {
+  /** @type {string[]} */
+  const parts = [];
+  for (const { fact } of facts) {
+    if (fact.kind !== "text" || fact.mode !== "full" || fact.text.embedding == null) continue;
+    const vector = fact.text.embedding;
+    // Normalize before the float32 cast so narrow but nonzero facts retain their direction.
+    const norm = Math.hypot(...vector);
+    parts.push(JSON.stringify({ namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
+      exempt_after_us: fact.explicitSaveExemptAfterUs ?? null,
+      embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
+        ? JSON.stringify(vector.map(x => x / norm)) : null }));
+  }
+  return parts.length ? `[${parts.join(",")}]` : null;
+}
+
 /** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & import("./delivery-sources.mjs").DeliveryOptions & {textMarks?: boolean, allowNonNullNamespace?: boolean}} [options]
  * @returns {{ lexical: LexicalCandidates, vector: VectorCandidates }} */
 export function createPostgresMemoryCandidates(options = {}) {
@@ -161,16 +185,8 @@ export function createPostgresMemoryCandidates(options = {}) {
           }
           if (!embedded) return { rows: [], coverage: { eligible, embedded, complete: eligible === 0 } };
 
-          const vectors = facts.flatMap(({ fact }) => {
-            if (fact.kind !== "text" || fact.mode !== "full" || fact.text.embedding == null) return [];
-            const vector = fact.text.embedding;
-            // Normalize before the float32 cast so narrow but nonzero facts retain their direction.
-            const norm = Math.hypot(...vector);
-            return [{ namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
-              exempt_after_us: fact.explicitSaveExemptAfterUs ?? null,
-              embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
-                ? JSON.stringify(vector.map(x => x / norm)) : null }];
-          });
+          // Every page and mode sends the same fact vectors: build their JSON text once per request.
+          const vectorFactsJson = factVectorsJson(facts);
           const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
           const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
@@ -200,10 +216,10 @@ export function createPostgresMemoryCandidates(options = {}) {
             // The pool's distance is computed from the stored vector. Force a fresh sort of
             // that value because the index can emit candidates out of distance order.
             const rankDistance = ann ? "c.distance + 0" : "c.distance";
-            const vectorFacts = vectors.length ? `, vector_facts AS MATERIALIZED (
+            const vectorFacts = vectorFactsJson !== null ? `, vector_facts AS MATERIALIZED (
               SELECT * FROM jsonb_to_recordset($11::jsonb) AS f(namespace text, embedding vector(1536), exempt_after_us numeric)
             )` : "";
-            const suppression = vectors.length ? `EXISTS (
+            const suppression = vectorFactsJson !== null ? `EXISTS (
               SELECT 1 FROM vector_facts f
               WHERE f.namespace IS NOT DISTINCT FROM m.core_namespace
                 AND NOT (f.exempt_after_us IS NOT NULL AND m.source_kind IN ('mcp', 'web')
@@ -218,7 +234,7 @@ export function createPostgresMemoryCandidates(options = {}) {
               // Exclude every previously checked ID in the same snapshot, including hidden rows.
               const cursor = ann ? [...seen] : exact ? afterDistance : page * pageSize;
               const arguments_ = [...params, model, JSON.stringify(values), size, cursor];
-              if (vectors.length) arguments_.push(JSON.stringify(vectors));
+              if (vectorFactsJson !== null) arguments_.push(vectorFactsJson);
               if (ann && previousSortOn && !sortDisabled) {
                 await query(DISABLE_SORT);
                 sortDisabled = true;
