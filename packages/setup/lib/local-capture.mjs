@@ -1,10 +1,11 @@
 // Installer orchestration only. Authority, hook merging and capture belong to
 // the installed engine; keep its identity and pinned runtime across uninstall.
+import { createHmac } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, open, rename, lstat, readdir, rm } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { boundedJSON, canonicalPath, executableFor, ownedDirectory, localFilesystemError, validPath, engineIdPattern, pidIsDead } from './local-descriptor.mjs';
+import { boundedText, boundedJSON, canonicalPath, executableFor, ownedDirectory, localFilesystemError, validPath, engineIdPattern, pidIsDead } from './local-descriptor.mjs';
 import { SetupError } from './errors.mjs';
 
 export const RAW_CAP = 200000000;
@@ -267,7 +268,7 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (!uninstall && receipt.enabled) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
-    const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
+    const summary = showCapture(client, outcome, context, ...await captureDiagnostics(root, client));
     outcomes.push({ client, requested: !uninstall && receipt.enabled, ...summary });
     // A disable refusal must stop uninstall before engine/MCP detachment.
     if ((uninstall || !receipt.enabled) && outcome.status !== 'disabled') fail();
@@ -293,34 +294,78 @@ export function finishCaptureSetup(outcomes, { write, t, progress }, { upgrade =
   })).join(' '));
   return inactive.some(value => !value.temporary) ? 2 : 0;
 }
-export async function captureSkippedOverLimitRecords(root, client) {
+// Mirror local-worker-state.mjs validateCursor for the position fields.
+// The installer ships separately from the worker.
+function currentPosition(cursor, session) {
+  return cursor?.version === 'local-raw-cursor-v1' && cursor.sessionKey === session &&
+    Number.isSafeInteger(cursor.offset) && cursor.offset >= 0 &&
+    cursor.source?.anchor?.end === cursor.offset && cursor.source.anchor.start === Math.max(0, cursor.offset - 4096) &&
+    (!Object.hasOwn(cursor, 'rearmRevision') || (Number.isSafeInteger(cursor.rearmRevision) && cursor.rearmRevision > 0));
+}
+
+// Both engines bind the clear-once marker to the same private cursor position.
+async function currentRecordBlock(directory, session, key) {
+  const cursor = await boundedJSON(join(directory, session + '.json'), 65536, { privateFile: true });
+  const revision = cursor?.rearmRevision ?? 0;
+  const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/u.test(value);
+  if (!currentPosition(cursor, session) || cursor.blockedReason !== 'record_limit' ||
+      !digest(cursor.source?.identity) || !digest(cursor.source.anchor.commitment)) return false;
+  const marker = await boundedText(join(directory, session + '.record-limit-block'), 64, { privateFile: true });
+  const position = [cursor.source.identity, cursor.source.anchor.commitment, cursor.offset, revision];
+  return marker === createHmac('sha256', key).update(JSON.stringify(['local-raw-worker-v1', 'record-limit-block', position])).digest('hex');
+}
+
+export async function captureDiagnostics(root, client) {
   const directory = join(root, 'capture', client, 'state', 'sessions');
   let names;
   try {
-    if (!await ownedDirectory(directory, { missing: true }) || await canonicalPath(directory) !== directory) return 0;
+    if (!await ownedDirectory(directory, { missing: true }) || await canonicalPath(directory) !== directory) return [0, 0, 0];
     names = await readdir(directory);
-  } catch { return 0; }
-  let total = 0;
+  } catch { return [0, 0, 0]; }
+  let total = 0, longest = 0, blocked = 0, key;
   for (const name of names) {
-    const session = /^([a-f0-9]{64})\.record-limit\.json$/u.exec(name)?.[1];
+    const block = /^([a-f0-9]{64})\.record-limit-block$/u.exec(name);
+    if (block) {
+      try {
+        if (key === undefined) {
+          key = null;
+          const text = await boundedText(join(root, 'capture', client, 'identity.key'), 65, { privateFile: true });
+          if (/^[a-f0-9]{64}\n?$/u.test(text)) key = Buffer.from(text.trim(), 'hex');
+        }
+        if (key && await currentRecordBlock(directory, block[1], key)) blocked++;
+      } catch { /* Unverified markers cannot establish a durable block. */ }
+      continue;
+    }
+    const [, session, kind] = /^([a-f0-9]{64})\.(record|work)-limit\.json$/u.exec(name) ?? [];
     if (!session) continue;
     try {
       const sidecar = await boundedJSON(join(directory, name), 1024, { privateFile: true });
-      const { skippedOverLimitRecords, throughOffset, sourceIdentity, rearmRevision } = sidecar ?? {};
-      if (!Number.isSafeInteger(skippedOverLimitRecords) || skippedOverLimitRecords < 1 ||
-          !Number.isSafeInteger(throughOffset) || throughOffset < 1 || typeof sourceIdentity !== 'string' ||
+      const { skippedOverLimitRecords, throughOffset, consecutiveWorkLimits, offset, sourceIdentity, rearmRevision } = sidecar ?? {};
+      if (typeof sourceIdentity !== 'string' ||
           !/^[a-f0-9]{64}$/u.test(sourceIdentity) || !Number.isSafeInteger(rearmRevision) || rearmRevision < 0) continue;
       const cursor = await boundedJSON(join(directory, session + '.json'), 65536, { privateFile: true });
-      if (cursor?.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== session || cursor.source?.identity !== sourceIdentity ||
-          (cursor.rearmRevision ?? 0) !== rearmRevision || !Number.isSafeInteger(cursor.offset) || cursor.offset < 0) continue;
+      if (!currentPosition(cursor, session) || cursor.source.identity !== sourceIdentity ||
+          (cursor.rearmRevision ?? 0) !== rearmRevision) continue;
+      if (kind === 'work') {
+        if (Number.isSafeInteger(consecutiveWorkLimits) && consecutiveWorkLimits >= 3 &&
+            offset === cursor.offset && !cursor.blockedReason) longest = Math.max(longest, consecutiveWorkLimits);
+        continue;
+      }
+      if (!Number.isSafeInteger(skippedOverLimitRecords) || skippedOverLimitRecords < 1 ||
+          !Number.isSafeInteger(throughOffset) || throughOffset < 1) continue;
       // The sidecar can be one increment ahead of the durable cursor.
       total += skippedOverLimitRecords - Number(throughOffset > cursor.offset);
     } catch { /* An unreadable session diagnostic contributes no count. */ }
   }
-  return Math.min(total, Number.MAX_SAFE_INTEGER);
+  key?.fill(0);
+  return [Math.min(total, Number.MAX_SAFE_INTEGER), longest, blocked];
 }
 
-export function showCapture(client, outcome, { write, t, platform = process.platform }, skippedOverLimitRecords = 0) {
+export async function captureSkippedOverLimitRecords(root, client) {
+  return (await captureDiagnostics(root, client))[0];
+}
+
+export function showCapture(client, outcome, { write, t, platform = process.platform }, skippedOverLimitRecords = 0, consecutiveWorkLimits = 0, blockedSessions = 0) {
   const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
   if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
   // A retained older runtime may omit the DTO. Keep capture status waiting
@@ -332,7 +377,9 @@ export function showCapture(client, outcome, { write, t, platform = process.plat
   const allowedReasons = new Set(['not_installed','prepared','rearm_required','recovery_required','configuration_conflict','configuration_changed',
     'invalid_input','declined','source_refused','event_refused','unsafe_path','store_invalid','authority_bound','authority_changed','qualification_required','runtime_unavailable','busy','cancelled','child_unavailable','unexpected_failure']);
   const reason = waiting ? 'qualification_required' : state === 'blocked' ? (allowedReasons.has(outcome.reason) ? outcome.reason : outcome.status === 'prepared' ? 'prepared' : outcome.status === 'busy' ? 'busy' : outcome.status === 'declined' ? 'declined' : 'not_installed') : state;
-  const suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
+  let suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
+  if (consecutiveWorkLimits >= 3) suffix += ' ' + t('local_capture_consecutive_work_limits', { count: consecutiveWorkLimits });
+  if (blockedSessions) suffix += ' ' + t('local_capture_blocked_record_limit_sessions', { count: blockedSessions });
   write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
   if (client === 'codex' && state !== 'off') {
     if (macCodex) write(t('local_capture_codex_macos'));
@@ -383,13 +430,13 @@ async function captureDisabled(root, client, context) {
 export async function captureStatus(root, client, context) {
   const receipt = (await captureSettings(root)).clients[client];
   if (!receipt) return; // 0.6.5 descriptors retain their established status shape.
-  const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+  const diagnostics = await captureDiagnostics(root, client);
   if (!receipt.enabled) {
-    if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context, skippedOverLimitRecords);
+    if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context, ...diagnostics);
     else context.write(context.t('local_capture_disable_interrupted', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
     return;
   }
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
-  showCapture(client, outcome, context, skippedOverLimitRecords);
+  showCapture(client, outcome, context, ...diagnostics);
 }
 export async function retainedCapture(root) { return Object.keys((await captureSettings(root)).clients).length > 0; }

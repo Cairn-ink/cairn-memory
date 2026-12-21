@@ -99,6 +99,11 @@ export function parseStrictJSON(text) {
 }
 
 export async function boundedJSON(path, limit, { privateFile = false, strict = true } = {}) {
+  const text = await boundedText(path, limit, { privateFile });
+  return strict ? parseStrictJSON(text) : JSON.parse(text);
+}
+
+export async function boundedText(path, limit, { privateFile = false } = {}) {
   const before = await lstat(path);
   if (!before.isFile() || before.isSymbolicLink() || before.size > limit ||
       (privateFile && ((before.mode & 0o777) !== 0o600 || before.nlink !== 1 ||
@@ -114,8 +119,7 @@ export async function boundedJSON(path, limit, { privateFile = false, strict = t
       if (!bytesRead) break; length += bytesRead;
     }
     if (length > limit) throw new Error('limit');
-    const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length));
-    return strict ? parseStrictJSON(text) : JSON.parse(text);
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length));
   } finally { await file.close(); }
 }
 

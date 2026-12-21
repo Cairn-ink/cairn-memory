@@ -1368,7 +1368,7 @@
     "integrations/client/hosted-schemas.mjs": "18613252e07d4ccd2c5341bdb585ae9582d42cb285d43181ba736cafc91a543c",
     "integrations/client/pairing.mjs": "46a3cc1bb1e88ad1ab06c0096fb9c1dbee0d34b19b4c1435c9c07b496065af3c",
     "integrations/client/private-state.mjs": "14a576ec9f24c568e15cefff540f3771ecb2b974248ef73b4cee5124c83c365e",
-    "integrations/client/raw/bounds.mjs": "0a59bb7b9655ab3fe8a90704c4cb2f6cb802beb7d5e70c19561eaaffc8ff61f2",
+    "integrations/client/raw/bounds.mjs": "80dd272c507b538030e0cdeeaf3d3e481a5d46544aa065224347ab52b94c9b6d",
     "integrations/client/raw/local-host-preparation.mjs": "c5e2cd4bcf85b82fdd522a3796f8981dc320ecc7688abbb20759c82c3dc7b4c9",
     "integrations/client/raw/local-host-profile.mjs": "4dd9e8cd5a022c1802e5a62470b8584ab93ebb399b59f4993b6eca99e64413c6",
     "integrations/client/raw/local-settings-lock.mjs": "0e3a1973363798d9cf037b972743b1c53f154a1ffda6729b5e0f4660826ecbbc",

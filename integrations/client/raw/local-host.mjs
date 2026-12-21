@@ -149,7 +149,7 @@ export function createLocalRawHost(value) {
       const worker = createLocalRawWorker({ stateRoot:profile.stateRoot,identityKeyPath:profile.identityKeyPath,
         nodeExecutable:process.execPath,runtimeRoot,configPath:profile.configPath,expectedAuthority:config.authority,home:profile.home });
       const workerOptions = { signal:op.signal };
-      const tracked = startCheck && trackWorkerHostOperation(workerOptions,op,true);
+      const tracked = trackWorkerHostOperation(workerOptions,op,!!startCheck);
       const result = await worker[action]({ ...selected,pluginRoot:profile.installation.client === 'claude-code' ? profile.installation.pluginRoot : null,
         formatAuthority },workerOptions);
       // The outer deadline includes preflight. Preserve the worker's exact

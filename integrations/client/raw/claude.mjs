@@ -39,7 +39,7 @@ export async function selectClaude(view,input,state) {
   async function policyText(singleLine=false) {
     let stop = end;
     if (singleLine) for (let at=start;at<end;at++) if (['\r','\n'].includes(await read(at))) { stop = at; break; }
-    if ((stop-start)*2>state.limits.metadataByteLimit) refuse('raw_source_resource_limit');
+    if ((stop-start)*2>state.limits.metadataByteLimit) refuse('raw_source_resource_limit', 'record');
     const value = (await view.file.bytes(start*2,stop*2)).toString('utf16le'); state.metadata(Buffer.byteLength(value)); return value;
   }
   const typed = TYPED_PROMPT_SOURCES.includes(get('promptSource'));

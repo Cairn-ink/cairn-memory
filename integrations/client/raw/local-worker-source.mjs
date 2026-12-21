@@ -105,7 +105,11 @@ export function sourceReason(error, bytes) {
   if (bytes.exhausted) return 'work_limit';
   if (error.code === 'raw_source_changed') return 'source_changed';
   if (error.code === 'raw_source_cancelled') return 'cancelled';
-  if (error.code === 'raw_source_resource_limit') return 'work_limit';
+  if (error.code === 'raw_source_resource_limit') {
+    if (error.limitKind === 'header') return 'record_limit';
+    if (error.limitKind === 'record') return 'producer_record_limit';
+    return 'work_limit';
+  }
   if (error.code === 'raw_source_incomplete') return 'partial_record';
   return 'source_unavailable';
 }

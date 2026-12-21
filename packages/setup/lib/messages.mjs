@@ -1786,6 +1786,8 @@ Object.assign(messages, {
   "local_capture_setup_waiting": {"en": "{client}: conversation saving is OFF ({reason}); saving starts automatically once background format qualification passes.", "zh": "{client}：對話儲存已關閉（{reason}）；背景格式驗證通過後會自動開始儲存。"},
   "local_capture_disable_interrupted": {"en": "{client} local capture: turning off was interrupted; run `npx @cairn-ink/memory config --local-capture off` again.", "zh": "{client} 本機擷取：關閉作業中斷；請再次執行 `npx @cairn-ink/memory config --local-capture off`。"},
   "local_capture_status": {"en": "{client} local capture: {state} ({reason}). Raw cap: 200,000,000 bytes.", "zh": "{client} 本機擷取：{state}（{reason}）。Raw 上限：200,000,000 bytes。"},
+  "local_capture_consecutive_work_limits": {"en": "Capture is stuck at the same point in one conversation ({count} tries in a row); it will keep retrying.", "zh": "有一段對話的擷取連續 {count} 次卡在同一個地方，會繼續重試。"},
+  "local_capture_blocked_record_limit_sessions": {"en": "Capture stopped for {count} conversation(s) that hit data over the size limit; other conversations are not affected.", "zh": "有 {count} 段對話碰到超過大小上限的資料，已停止記錄這幾段對話；其他對話不受影響。"},
   "local_capture_skipped_over_limit_records": {"en": "Over-limit records skipped: {count}.", "zh": "超過大小上限而略過的紀錄：{count} 筆。"},
   "local_capture_codex_macos": {"en": "Codex: automatic saving isn't supported on macOS yet; the memory tools work. To set up only Claude Code, run `npx @cairn-ink/memory setup --local --client claude`.", "zh": "Codex：macOS 目前還不支援自動保存，但記憶工具可以正常使用。若只要設定 Claude Code，請執行 `npx @cairn-ink/memory setup --local --client claude`。"},
   "local_capture_codex_approval": {"en": "Codex: approve the new entries in /hooks.", "zh": "Codex：請到 /hooks 核准新增的項目。"},

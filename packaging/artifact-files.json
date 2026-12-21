@@ -213,6 +213,7 @@
   "integrations/client/raw/local-process.mjs",
   "integrations/client/raw/local-reply.mjs",
   "integrations/client/raw/local-transport.mjs",
+  "integrations/client/raw/local-work-limit.mjs",
   "integrations/client/raw/local-worker.mjs",
   "integrations/client/raw/local-worker-input.mjs",
   "integrations/client/raw/local-worker-progress.mjs",

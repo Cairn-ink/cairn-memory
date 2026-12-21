@@ -58,13 +58,13 @@ function memoryScratch(state) {
   return {
     async create() {
       state.check();
-      if (files.size >= 2) refuse('raw_source_resource_limit');
+      if (files.size >= 2) refuse('raw_source_resource_limit', 'record');
       const chunks = [];
       let size = 0;
       const file = {
         get units() { return size / 2; },
         async append(bytes) {
-          if (total + bytes.length > state.limits.scratchByteLimit) refuse('raw_source_resource_limit');
+          if (total + bytes.length > state.limits.scratchByteLimit) refuse('raw_source_resource_limit', 'record');
           for (let at = 0; at < bytes.length;) {
             state.check();
             const index = Math.floor(size / SCRATCH_BUFFER_BYTES), offset = size % SCRATCH_BUFFER_BYTES;
@@ -145,7 +145,7 @@ export async function prepareCaptureRecord(input, options) {
     const policy = claude ? claudePolicy() : codexPolicy();
     const selector = selection(owner, binding, state, policy);
     await selector.init();
-    let result, view;
+    let result, view, producerLimit = false;
     try {
       await parseRecord(async (start, size) => {
         state.check();
@@ -155,17 +155,18 @@ export async function prepareCaptureRecord(input, options) {
       view = await selector.finish();
       result = claude ? await selectClaude(view, binding, state) : policy.select(view, binding);
     } catch (error) {
-      if (!overBytes || !['raw_source_invalid', 'raw_source_resource_limit', 'unsupported_format'].includes(error.code)) throw error;
+      producerLimit = sourceReason(error) === 'producer_record_limit';
+      if (!producerLimit && (!overBytes || !['raw_source_invalid', 'unsupported_format'].includes(error.code))) throw error;
       // An opaque, delimited record supplies no selection transition.
       result = { nextSelectionState: claude ? { ownSkillTurn: input.selectionState.ownSkillTurn } : {} };
     }
 
     const selectedUnits = view?.file.units;
-    const overUnits = !overBytes && !result.reason && exceedsCaptureMessageLimit(selectedUnits);
-    if (overBytes || overUnits || result.reason) {
+    const overLimit = overBytes || producerLimit || (!result.reason && exceedsCaptureMessageLimit(selectedUnits));
+    if (overLimit || result.reason) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
-      return { disposition: overBytes || overUnits ? 'over_limit' : 'excluded', sourceIdentity,
+      return { disposition: overLimit ? 'over_limit' : 'excluded', sourceIdentity,
         nextSelectionState: result.nextSelectionState };
     }
 
@@ -195,6 +196,10 @@ async function sourceStat(opened) {
   const stat = await opened.file.stat({ bigint:true });
   if (!stat.isFile() || stat.size < 0n || stat.size > BigInt(Number.MAX_SAFE_INTEGER)) fault('source_unavailable');
   return stat;
+}
+export async function sourceSnapshot(opened) {
+  const { size, mtimeNs, ctimeNs } = await sourceStat(opened);
+  return { size: Number(size), revision: [size, mtimeNs, ctimeNs].join('/') };
 }
 export async function sourceSize(opened) { return Number((await sourceStat(opened)).size); }
 export async function fingerprint(identity, opened) {
@@ -227,10 +232,14 @@ export async function completeBoundary(opened, offset) {
 }
 export function sourceReason(error, bytes) {
   if (error.reason) return error.reason;
-  if (bytes.exhausted) return 'work_limit';
+  if (bytes?.exhausted) return 'work_limit';
   if (error.code === 'raw_source_changed') return 'source_changed';
   if (error.code === 'raw_source_cancelled') return 'cancelled';
-  if (error.code === 'raw_source_resource_limit') return 'work_limit';
+  if (error.code === 'raw_source_resource_limit') {
+    if (error.limitKind === 'header') return 'record_limit';
+    if (error.limitKind === 'record') return 'producer_record_limit';
+    return 'work_limit';
+  }
   if (error.code === 'raw_source_incomplete') return 'partial_record';
   return 'source_unavailable';
 }

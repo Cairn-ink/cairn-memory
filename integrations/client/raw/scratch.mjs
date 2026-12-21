@@ -38,14 +38,14 @@ export async function scratch(state) {
   const owner = {
     async create() {
       state.check(); await checkDirectory();
-      if (files.size>=2) refuse('raw_source_resource_limit');
+      if (files.size>=2) refuse('raw_source_resource_limit', 'record');
       const path = join(directory,'stage-'+serial++), handle = await open(path,constants.O_RDWR|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
       let stat, size = 0, removed = false, handleClosed = false;
       const file = { get units() { return size/2; },
         async append(bytes) {
           for (let offset=0;offset<bytes.length;) {
             state.check(); const length = Math.min(SCRATCH_BUFFER_BYTES,bytes.length-offset);
-            if (total+length>state.limits.scratchByteLimit) refuse('raw_source_resource_limit');
+            if (total+length>state.limits.scratchByteLimit) refuse('raw_source_resource_limit', 'record');
             const result = await handle.write(bytes,offset,length,size); state.check();
             if (!integer(result.bytesWritten,1,length)) refuse('raw_source_unavailable');
             size += result.bytesWritten; total += result.bytesWritten; offset += result.bytesWritten;

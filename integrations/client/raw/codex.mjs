@@ -58,11 +58,11 @@ export async function checkCodexHeader(read,input,state) {
   while (true) {
     const bytes = await read(position,Math.min(state.limits.bufferBytes,state.limits.metadataByteLimit-count+1));
     const newline = bytes.indexOf(10), selected = newline<0 ? bytes:bytes.subarray(0,newline);
-    if (count+selected.length>state.limits.metadataByteLimit) refuse('raw_source_resource_limit');
+    if (count+selected.length>state.limits.metadataByteLimit) refuse('raw_source_resource_limit', 'header');
     selected.copy(buffer,count); count += selected.length; position += bytes.length;
     if (newline>=0) break;
   }
-  state.metadata(count);
+  state.metadata(count, 'header');
   const header = buffer.subarray(0,count); let format, row;
   try {
     format = verifyHeader(header,input.sessionId,{ qualifiedCreatorVersion:descriptor.qualifiedCreatorVersion ?? undefined });

@@ -13,6 +13,7 @@
   "integrations/client/raw/json-stream.mjs",
   "integrations/client/raw/local-rearm-state.mjs",
   "integrations/client/raw/local-source-open.mjs",
+  "integrations/client/raw/local-work-limit.mjs",
   "integrations/client/raw/message.mjs",
   "integrations/client/raw/planner.mjs",
   "integrations/client/raw/protocol.mjs",

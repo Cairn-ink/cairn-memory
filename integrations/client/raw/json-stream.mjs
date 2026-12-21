@@ -68,7 +68,7 @@ export async function parseRecord(read,range,state,visitor,onBytes = () => {}) {
     return keep ? value : undefined;
   }
   async function value(path,depth) {
-    if (depth>state.limits.maxDepth) refuse('raw_source_resource_limit');
+    if (depth>state.limits.maxDepth) refuse('raw_source_resource_limit', 'record');
     while (skipWhitespace()) await refill();
     const first = peek();
     if (first==='{' || first==='[') {
@@ -100,7 +100,7 @@ export async function parseRecord(read,range,state,visitor,onBytes = () => {}) {
       const unit = peek();
       if (!unit || /^[\x20\t\r\n,\]}]$/.test(unit)) break;
       token += unit; offset++;
-      if (token.length>state.limits.metadataByteLimit) refuse('raw_source_resource_limit');
+      if (token.length>state.limits.metadataByteLimit) refuse('raw_source_resource_limit', 'record');
     }
     let result;
     state.metadata(Buffer.byteLength(token));
