@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **The new local engine can now include mid-size linked document cards in full instead of showing an excerpt.** This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
+- **The new local engine now includes mid-size linked document cards in full by default.** When a mid-size document card is linked, the AI reads more text (up to 6,000 extra tokens per read). To get excerpts, add `"--context-read-document-cards", "excerpt"` at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
 
 ## 0.7.7 — 2026-12-20
 

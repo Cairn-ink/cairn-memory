@@ -58,7 +58,7 @@ export function daemonVector(args, { allowLinkedCards = false, allowContextReadO
     raw: !values.has('--no-raw'), rawSearch: !values.has('--no-raw-search'), contextRead: values.has('--no-context-read') ? false : 'context-read-v1',
     // Bind effective reader defaults so their explicit spellings share a daemon.
     ...(allowLinkedCards && { contextReadLinkedCards: values.get('--context-read-linked-cards') ?? 'session' }),
-    ...(allowContextReadDocumentCards && values.get('--context-read-document-cards') === 'whole' && { contextReadDocumentCards: 'whole' }),
+    ...(allowContextReadDocumentCards && values.get('--context-read-document-cards') === 'excerpt' && { contextReadDocumentCards: 'excerpt' }),
     // Bind only the non-default order, so the default reader keeps its earlier identity.
     ...(allowContextReadOrder && values.get('--context-read-order') === 'date' && { contextReadOrder: 'date' }),
   } };

@@ -127,7 +127,8 @@ The installed local host uses session mode by default. A current read that
 requests both `memory` and `card` and omits `representation` returns compact
 Memory items and up to two cards. The Memory pack defaults to 3,000 tokens
 and 96 items. Cards use a separate 3,000-token allowance.
-Cards carry a signed `ref` and long cards also carry `"excerpt":"Card excerpt."`.
+Cards carry a signed `ref`. Cards that are not included in full also carry
+`"excerpt":"Card excerpt."`.
 When the read leaves out known items, the text includes
 `"omissions":"Some items were omitted."`.
 
@@ -151,10 +152,14 @@ only on the new local engine. Cards can still appear in ordinary search results.
 With `"on"` instead of `"off"`, only cards linked directly to a memory in the
 reply are added.
 
-To include mid-size linked document cards in full instead of showing an
-excerpt, add `"--context-read-document-cards", "whole"` yourself at the end
-of the `args` list of `cairn-local`, then restart the tool. This is off by
-default. A document body of up to 6,000 tokens can replace its excerpt.
+The local engine includes mid-size linked document cards in full by
+default. To get excerpts, add `"--context-read-document-cards", "excerpt"`
+at the end of the `args` list of `cairn-local`, then restart the tool.
+
+Programs that call the engine library directly still get excerpts unless
+they request `"whole"`.
+
+A document body of up to 6,000 tokens can replace its excerpt.
 The cards share a limit of 6,000 extra tokens. If a full card would exceed
 the token or response size limit, you still get its excerpt and fetch ref.
 

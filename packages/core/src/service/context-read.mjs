@@ -212,6 +212,7 @@ function expandLinkedCards(packed, { now, deadline, fitsBytes }, { limitedTokens
  * counter?: KeylessMemoryServiceDeps["contextReadCounter"], format?: KeylessMemoryServiceDeps["contextReadFormat"] }} deps
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
+  // The local engine passes "whole" by default. Direct library callers get excerpts.
   includeCompactItemRank = false, compactOrder = "date", documentCardBody = "excerpt", sessionLinkedCards = false }) {
   if (documentCardBody !== "excerpt" && documentCardBody !== "whole") throw new CoreError("invalid_input");
   const repeatable = counter?.repeatable === true;

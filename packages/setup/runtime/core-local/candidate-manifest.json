@@ -4,15 +4,15 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-eeb6f07fa02fa70a9f47f08840d4a1a02f96aef69b79829192e4607c930f5410",
+  "engineId": "core-local-v1-f8b9666f0ed4dddfb11423ea5fadd3721f05ba4c733597d4906caad11f5cb1b2",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3115196,
-    "sha256": "5b3782530c43576eaf6e96b41e4d8c32ee5a5a8d7049615829e52d1cd374113f"
+    "bytes": 3115217,
+    "sha256": "81133c2fc2e9035b32ad41adc8157403839836aa37b764cf158f75e99d81ccde"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "adapters/mcp/local-daemon-identity.mjs": "40e6fabf9d6cc775c5283d6544604f624124e03ce1e2285eabc3ec7c94a26cb7",
+    "adapters/mcp/local-daemon-identity.mjs": "a307160ea4a31ae97d00c1709a7f957e4c09edc0a12bda2b08d47564694b2dc6",
     "adapters/mcp/local-daemon-liveness.mjs": "fe8b6f7886cf329b0e8587e06c72a01acf07fd85ac7e947a2b10099e4994441d",
     "adapters/mcp/local-daemon-state.mjs": "68d5eee43973abe3754e7409fc3646fb1f220f0ad39afcb35d5bea6a0ad8925e",
     "adapters/mcp/local-daemon-wire.mjs": "c11f78b561651d2eaf9546d172f5ff53ba08bdda6a620723e4847260e537e7ec",
@@ -171,7 +171,7 @@
     "packages/core/src/service/context-read-projection.mjs": "6d0386c5daee91d51bde296027a50b410209fd38b1aaf8f806f6c23bbd06f781",
     "packages/core/src/service/context-read-raw.mjs": "4d8415ef1cb3b949c95780109373217ea6e690b4b0a0f2cf94ca071d95d70f0d",
     "packages/core/src/service/context-read-tokens.mjs": "18a7c7278b0ba190432c82defe111ca94fde593ca4c4f951fa510d512af26915",
-    "packages/core/src/service/context-read.mjs": "645164335ffb4d5c15365daa1459f7625d6f6746560b734382304c18934d2ae9",
+    "packages/core/src/service/context-read.mjs": "ac712c9b6a345007519894a354dbeabd60089e8f9671b07cbd8e8ff9d66e5171",
     "packages/core/src/service/entry.mjs": "0c642bf0d43279b2ce7cdc73b8fed06071e7d203c52633f21bc04cfe1ac58e4e",
     "packages/core/src/service/find.mjs": "e2ebbdfd9ba97e57fc0856d0043c74e4ecda0d8038d88839afc00a51879aefa0",
     "packages/core/src/service/forget.mjs": "4e6a27622c2bf6087ef5fb5907e7193e7e7debdbe8b5ced61cd3d5dd5e6d64a1",
@@ -206,7 +206,7 @@
     "packages/core/src/topics/regroup.mjs": "c1b4b30b7fb6247b46a7988c2262f6c9f899ee269fda6565b39b5647bb52540f",
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
-    "packaging/core-local/adapter-slot.mjs": "1e91e67903a989478b326f4e0c9de25caa7b369559d3cc57b16eef49429bb56a",
+    "packaging/core-local/adapter-slot.mjs": "3b873bd3f481eb4e5c5b7b2032986cd0c1b16b73a5d8a161f9e939dac45c08b5",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
     "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
