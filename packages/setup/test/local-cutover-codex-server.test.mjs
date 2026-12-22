@@ -1,7 +1,8 @@
 // Codex runs its conversations in a background server, which has its own copy
 // of the program. The hooks see that copy, not the command on PATH.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -254,6 +255,27 @@ test('a tool that is turned off does not stop the upgrade', slow, async t => {
   assert.equal(run(f, setup).status, 2);
   ok(f, ['config', '--local-capture', 'off', '--client', 'claude']);
   assert.match(ok(f, setup), /Local cutover verified/u);
+});
+
+test('turning saving off and uninstalling wait for a conversation that is being saved', slow, async t => {
+  const f = fixture(t);
+  startServer(f, 'first', '0.162.0');
+  await currentEngine(f);
+  const whileSaving = async args => {
+    const hook = spawn(process.execPath, ['--input-type=module', '-e', `
+      const { stateLock } = await import(${JSON.stringify(pathToFileURL(join(repo, 'integrations/client/state-lock.mjs')).href)});
+      await stateLock(${JSON.stringify(join(f.root, 'capture/codex/.setup.lock'))}, async () => {
+        process.stdout.write('saving');
+        await new Promise(resolve => setTimeout(resolve, 12000));
+      });`], { env: f.env, stdio: ['ignore', 'pipe', 'inherit'] });
+    const finished = once(hook, 'exit');
+    await once(hook.stdout, 'data');
+    const output = ok(f, args);
+    assert.deepEqual(await finished, [0, null]);
+    assert.match(output, /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
+  };
+  await whileSaving([...setup, '--client', 'codex', '--no-capture']);
+  await whileSaving(['uninstall', '--local', '--yes']);
 });
 
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {

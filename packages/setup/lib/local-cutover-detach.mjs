@@ -96,15 +96,22 @@ function mergePublishedHooks(current, published, events, binding, directory, nod
   return changed ? JSON.stringify(config, null, 2) + '\n' : current;
 }
 
-export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous }) {
+export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous, context }) {
   const record = await activeCaptureRecord(root, maintenance, descriptor, client);
   if (!record) return { status: 'disabled' };
   const { journal, request, directory, target, legacy } = record;
   if (nativePath && await nativePath() !== journal.settings) throw recovery();
   const [{ stateLock }, { nativeSettingsLock }, { nativeSnapshot, nativeWrite, events }, { trustedBinding, captureStoreIdentity },
     { privateRead, privateWrite }] = await Promise.all(['lock', 'settings', 'files', 'binding', 'state'].map(cutoverImport));
+  // A hook keeps this lock while it saves, and other hooks can wait for it first.
+  const turn = async work => {
+    const notice = setTimeout(() => context.write(context.t('local_saving_wait', { client: caption(client) })), 2000);
+    try {
+      return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); }, { timeoutMs: 45000 });
+    } finally { clearTimeout(notice); }
+  };
   return nativeSettingsLock(journal.settings + '.cairn-local.lock', request, () =>
-    stateLock(join(legacy, '.setup.lock'), async () => {
+    turn(async () => {
       const path = join(directory, 'binding.json');
       const binding = trustedBinding(parseStrictJSON(await privateRead(path)), directory);
       const { cutover } = descriptor.migration;
@@ -136,6 +143,6 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
 }
 
 export async function disableActiveCapture(root, maintenance, descriptor, client, { t, write }) {
-  await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false });
+  await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, context: { t, write } });
   write(t('local_capture_status', { client: caption(client), state: 'off', reason: 'off' }));
 }

@@ -18,7 +18,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
     let outcome;
     try {
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
-        enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client],
+        enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
     } catch (error) {
       if (!report || disabled) throw error;
