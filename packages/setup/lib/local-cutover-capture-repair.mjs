@@ -200,8 +200,8 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
       offerCapture = outcome.staged ? 'setup' : 'unavailable';
     }
     if (outcome.status === 'active' && client === 'codex' && report) {
-      const pinned = receipt ?? { engineId: descriptor.migration.sourceEngineId, node: process.execPath };
-      outcome.qualification = await activeCodexQualification(root, pinned, outcome.request.installation.qualificationConfigPath, context);
+      outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
+        outcome.request.installation.qualificationConfigPath, context);
     }
     if (report || offerCapture) {
       const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
