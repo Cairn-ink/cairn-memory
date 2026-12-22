@@ -53,6 +53,7 @@ async function captureRace({ keyed = false, timing, kind = "text", mutate = adap
   const lineageWrites = [];
   const finalChecks = [];
   let embeddingInputs;
+  const later = [];
   let commitDuringEmbedding;
   const { recordLineage } = storage.raw;
   storage.raw.recordLineage = (tx, key, batch) => {
@@ -84,7 +85,8 @@ async function captureRace({ keyed = false, timing, kind = "text", mutate = adap
     embedder: {
       model: "test", dimensions: 1,
       async embed(inputs) {
-        if (commitDuringEmbedding) {
+        if (embeddingInputs) later.push([...inputs]);
+        else if (commitDuringEmbedding) {
           embeddingInputs = [...inputs];
           await commitDuringEmbedding();
         }
@@ -133,27 +135,30 @@ async function captureRace({ keyed = false, timing, kind = "text", mutate = adap
   if (timing === "during embedding") commitDuringEmbedding = commitForget;
 
   const completed = await service.runCapture(scope, selection);
+  const retry = timing === "during embedding";
+  if (retry) {
+    assert.deepEqual(finalChecks[0], { positions: keyed && kind === "text" ? [1] : [0, 1],
+      outcome: kind === "window" ? "suppressed" : "eligible" },
+      "The final eligibility check must see the committed source policy");
+    assert.ok(!JSON.stringify(modelRequests.slice(1)).includes(messages[0].content));
+    assert.deepEqual(later, [[outputs[1].toLowerCase()]]);
+  }
   const modelMessages = timing === "before dispatch" ? messages.slice(1) : messages;
   assert.deepEqual(modelRequests.map(({ input }) => input.messages.map(({ content }) => content)),
-    [modelMessages.map(({ content }) => content)], "Unexpected source text reached the model");
+    [modelMessages.map(({ content }) => content), ...(retry ? [[messages[1].content]] : [])], "Unexpected source text reached the model");
   if (timing === "before dispatch") assert.ok(!JSON.stringify(modelRequests).includes(messages[0].content));
   if (timing === "during embedding") {
     assert.deepEqual(embeddingInputs, outputs.map(text => text.toLowerCase()), "Both outputs must reach the embedder before the forget");
     // A keyed forget purges the exact source from the stored outbox, so core withdraws that blanked slot
     // before the final eligibility check.
-    assert.deepEqual(finalChecks, [{ positions: keyed && kind === "text" ? [1] : [0, 1],
-      outcome: kind === "window" ? "suppressed" : "eligible" }],
-      "The final eligibility check must see the committed source policy");
+    assert.deepEqual(finalChecks.at(-1), { positions: [1], outcome: "eligible" });
   }
 
   const stored = await dump();
   assert.equal(stored.facts.length, timing ? 1 : 0);
-  const allowed = kind === "window" ? [] : timing ? [1] : [0, 1];
-  if (kind === "window") {
-    assert.deepEqual(completed, { status: "failed", code: "suppressed" });
-  } else {
-    assert.equal(completed.status, "done");
-  }
+  // The window ends before the second turn. Only its fresh reply may commit.
+  const allowed = timing ? [1] : [0, 1];
+  assert.equal(completed.status, "done");
   assert.deepEqual(stored.rows.map(({ row, receipts }) => [row.text, receipts.map(({ messageId }) => messageId)]).sort(),
     allowed.map(index => [outputs[index], [ids[index]]]).sort(), "Only surviving receipts and their memories may be stored");
   assert.deepEqual(stored.rawRows.map(({ messageId, content }) => [messageId, content]).sort(),
@@ -179,7 +184,7 @@ for (const keyed of [false, true]) {
   }
 }
 
-test("the final locked check refuses a window committed during embedding", () =>
+test("a window committed during embedding discards the withdrawn message's reply and stores only the allowed rows", () =>
   captureRace({ timing: "during embedding", kind: "window" }));
 
 function ignoreFactsCommittedAfterAdmission(adapter) {
