@@ -6,7 +6,9 @@
 // stores each fact as a legacy suppression row with the same vector, owner state ready but not reconciled, so
 // visibility reads both halves. readFence is one request's read and fence checks in one read-only run (hydrate,
 // then fence.assertVisible on the same refs). peakMB is the heapUsed peak over a full-GC floor while CONCURRENCY
-// (default 10) calls of a path run at once; retainedMB is also given after readFence, inside its run.
+// (default 10) calls of a path run at once; totalMB is the same for heapUsed plus V8's external memory (ArrayBuffers,
+// such as binary parameters and the driver's outgoing message buffers), sampled together. retainedMB is also given
+// after readFence, inside its run.
 // Each owner holds `size` memories (mixed Chinese and English text, 1536-d embeddings) and FACTS full text
 // forget facts with 1536-d embeddings. ANALYZE runs after every seed, outside the timed window, and
 // autovacuum is off. Each root loads its own production modules; the database and owners are shared, and
@@ -118,7 +120,7 @@ try {
         },
       };
       const peakPaths = ["vector", "readFence"];
-      const times = {}, visible = {}, retained = {}, peaks = {};
+      const times = {}, visible = {}, retained = {}, peaks = {}, totals = {};
       for (let pair = 0; pair < pairs + 1; pair++) {
         const order = pair % 2 ? ["head", "base"] : ["base", "head"];
         for (const revision of order) {
@@ -142,14 +144,21 @@ try {
           }
           for (const path of peakPaths) {
             globalThis.gc();
-            const floor = v8.getHeapStatistics().used_heap_size;
-            let peak = floor;
-            const sampler = setInterval(() => { peak = Math.max(peak, v8.getHeapStatistics().used_heap_size); }, 1);
+            const floorStats = v8.getHeapStatistics();
+            const floor = floorStats.used_heap_size, floorTotal = floor + floorStats.external_memory;
+            let peak = floor, peakTotal = floorTotal;
+            const sample = () => {
+              const stats = v8.getHeapStatistics();
+              peak = Math.max(peak, stats.used_heap_size);
+              peakTotal = Math.max(peakTotal, stats.used_heap_size + stats.external_memory);
+            };
+            const sampler = setInterval(sample, 1);
             await Promise.all(Array.from({ length: concurrency }, () =>
               ports[revision].run(owner, { readOnly: true }, tx => paths[path](ports[revision], tx))));
             clearInterval(sampler);
-            peak = Math.max(peak, v8.getHeapStatistics().used_heap_size);
+            sample();
             if (pair > 0) (peaks[`${path}:${revision}`] ??= []).push((peak - floor) / 1048576);
+            if (pair > 0) (totals[`${path}:${revision}`] ??= []).push((peakTotal - floorTotal) / 1048576);
           }
         }
       }
@@ -164,7 +173,8 @@ try {
         emit({ kind: "retained", size, facts, path, baseMB: +median(retained[`${path}:base`]).toFixed(1), headMB: +median(retained[`${path}:head`]).toFixed(1) });
       }
       for (const path of peakPaths) {
-        emit({ kind: "peak", size, facts, path, concurrency, baseMB: +median(peaks[`${path}:base`]).toFixed(1), headMB: +median(peaks[`${path}:head`]).toFixed(1) });
+        emit({ kind: "peak", size, facts, path, concurrency, baseMB: +median(peaks[`${path}:base`]).toFixed(1), headMB: +median(peaks[`${path}:head`]).toFixed(1),
+          baseTotalMB: +median(totals[`${path}:base`]).toFixed(1), headTotalMB: +median(totals[`${path}:head`]).toFixed(1) });
       }
     }
   }
