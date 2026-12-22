@@ -6,7 +6,7 @@ import { homedir } from 'node:os';
 import { SetupError } from './errors.mjs';
 import { legacyEngineIdPattern as engineIdPattern, coreLocalEngineIdPattern, legacyEngine,
   coreLocalEngine, engineExecutable } from './local-engine-generation.mjs';
-import { activeVector, validCutover } from './local-cutover-journal.mjs';
+import { activeVector, captureTargetFor, cutoverId, validCutover } from './local-cutover-journal.mjs';
 
 export { engineIdPattern };
 const version1 = 'cairn-local-installation-v1';
@@ -272,18 +272,28 @@ export function publishedReferences(descriptor) {
   }
   return result;
 }
-export async function deletionPath(root, name, { purge = false, databasePath, references = new Set(), renameOnly = false } = {}) {
+export async function deletionPath(root, name, { purge = false, databasePath, cutover, references = new Set(), renameOnly = false } = {}) {
   try {
   await ownedDirectory(root);
   const allowed = ['.setup.lock', 'engine', ...(purge ? ['installation.json', '.npmrc', legacyProvenanceFile] : [])];
+  // The retired name can be external. Only the exact source paired with this
+  // verified serving target is eligible, never an arbitrary absolute path.
+  const active = purge && cutoverId(cutover?.id) && cutoverId(cutover.attemptId) &&
+    validPath(cutover.sourcePath) && databasePath === captureTargetFor(cutover.sourcePath, cutover.attemptId);
+  if (active) {
+    requireLocalLock(root);
+    allowed.push('.cutover-' + cutover.id, cutover.sourcePath);
+  }
   if (!allowed.includes(name) && !(renameOnly && name.startsWith('engine/') &&
       engineIdPattern.test(name.slice(7)) && !references.has(name.slice(7)))) throw recovery(root);
-  const path = join(root, name);
+  const path = active && name === cutover.sourcePath ? name : join(root, name);
   if (databasePath && inside(path, await canonicalPath(databasePath))) throw recovery(root);
   if (name.startsWith('engine/')) await ownedDirectory(join(root, 'engine'), { key: 'local_recovery_required' });
   try { const stat = await lstat(path);
-    // Purge may unlink a symlinked provenance sidecar: removal never follows the link.
-    if (stat.isSymbolicLink() && !(purge && name === legacyProvenanceFile)) throw recovery(root);
+    // Preserve the legacy recovery path for a symlinked provenance sidecar.
+    const legacyLink = !active && purge && name === legacyProvenanceFile && stat.isSymbolicLink();
+    if (!legacyLink && (stat.isSymbolicLink() || purge && name !== '.cutover-' + cutover?.id &&
+        (!stat.isFile() || stat.nlink !== 1 || stat.uid !== process.getuid()))) throw recovery(root);
     if (stat.isDirectory()) await ownedDirectory(path, { key: 'local_recovery_required' });
     if (name.startsWith('engine/')) await ownedDirectory(join(path, 'app'), { missing: true, key: 'local_recovery_required' });
     if (name === 'engine') await ownedLocalTree(root);
@@ -300,22 +310,41 @@ export async function removeCutoverDirectory(path, allowsFiles) {
   await rm(path, { recursive: true });
 }
 
+export async function interruptedPurgeLock(root) {
+  try {
+    const owner = await boundedJSON(join(root, '.setup.lock'), 1024, { privateFile: true });
+    return owner.purge === true && pidIsDead(owner.pid) && (owner.child === null || pidIsDead(owner.child));
+  } catch { return false; }
+}
+
 const locks = new Map();
-export async function withLocalLock(root, work, { cutover = false } = {}) {
+export async function withLocalLock(root, work, { cutover = false, purge = false } = {}) {
   await ownedLocalTree(root);
   const path = join(root, '.setup.lock'); let file;
   try { file = await open(path, 'wx', 0o600); }
   catch (error) {
     if (error.code !== 'EEXIST') throw localFilesystemError(error, 'local_root_invalid');
-    let stale = false;
+    let stale = false, interruptedPurge = false;
     try { const value = await boundedJSON(path, 1024, { privateFile: true });
+      interruptedPurge = value.purge === true;
       stale = pidIsDead(value.pid) && (!Object.hasOwn(value, 'child') || value.child === null || pidIsDead(value.child));
     } catch { /* An unreadable lock cannot be proven stale. */ }
+    if (stale && interruptedPurge) {
+      const abandoned = path + '.abandoned-' + randomBytes(12).toString('hex');
+      await rename(path, abandoned);
+      const owner = await boundedJSON(abandoned, 1024, { privateFile: true });
+      if (!owner.purge || !pidIsDead(owner.pid) || owner.child !== null && !pidIsDead(owner.child)) {
+        await rename(abandoned, path);
+        throw new SetupError('lock_retry', 2, { path });
+      }
+      await rm(abandoned);
+      return withLocalLock(root, work, { cutover, purge });
+    }
     throw new SetupError(stale ? 'local_lock_stale' : 'lock_retry', 2, { path });
   }
   try {
     const value = { pid: process.pid, startedAt: new Date().toISOString(), child: null,
-      ...(cutover ? { cutover: true } : {}) };
+      ...(cutover ? { cutover: true } : {}), ...(purge ? { purge: true } : {}) };
     const updateChild = async child => {
       value.child = child;
       const bytes = Buffer.from(JSON.stringify(value) + '\n');

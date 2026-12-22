@@ -5,12 +5,13 @@ import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { availableClient, codexHome, withCodexInspectionEnvironment, codexEnvironmentCause, snapshot } from './codex.mjs';
 import { installEngine, engineIdFor, engineBaseId } from './local-engine.mjs';
-import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock,
+import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock, interruptedPurgeLock,
   engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError, legacyProvenanceFile } from './local-descriptor.mjs';
 import { readClaudeServers, registerClaude, detachClaude } from './local-claude.mjs';
 import { registerCodex, detachCodex, checkCodexLock, codexCapabilities, inspectLocalCodexServers } from './local-codex.mjs';
 import { isLegacyCutoverInstaller } from './local-cutover-eligibility.mjs';
 import { cutoverId } from './local-cutover-journal.mjs';
+import { confirmedInstallation, finishPurge, keptPaths, overlapsKept, prepareActivePurge, readPurge, recordLegacyPurge, showKept } from './local-purge.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { shellArgument } from './output.mjs';
 import { configureCapture, captureStatus, captureSettings, retainedCapture, clientConfigDirectory, captureRequested,
@@ -29,7 +30,7 @@ const retryAsCutover = Symbol('retryAsCutover');
 async function canWithdraw(root, descriptor, { underLock = false } = {}) {
   if (!descriptor?.migration?.cutover) return false;
   try {
-    if (!underLock && await exists(join(root, '.setup.lock'))) return false;
+    if (!underLock && await exists(join(root, '.setup.lock')) && !await interruptedPurgeLock(root)) return false;
     await ownedLocalTree(root);
   }
   catch { return false; }
@@ -37,11 +38,12 @@ async function canWithdraw(root, descriptor, { underLock = false } = {}) {
   return canWithdrawProviderConsent(root, descriptor);
 }
 
-async function retainedCutover(root, includeAttemptsWithEngine = false) {
+async function retainedCutover(root, includeAttemptsWithEngine = false, kept = []) {
   if (!(await lstat(root).catch(() => undefined))?.isDirectory()) return false;
   const entries = await readEntries(root);
   const directories = entries.filter(entry => entry.isDirectory()).map(entry => entry.name);
   const attempts = entries.filter(({ name }) => name.startsWith('.cutover-') && cutoverId(name.slice(9)));
+  if (includeAttemptsWithEngine && directories.some(name => name.startsWith('.retained-capture-'))) return true;
   if (includeAttemptsWithEngine && attempts.length && entries.some(entry => entry.name === 'engine')) return true;
   // A damaged attempt or unreadable activation receipt may still belong to an active store.
   for (const attempt of attempts) {
@@ -49,7 +51,7 @@ async function retainedCutover(root, includeAttemptsWithEngine = false) {
   }
   if (directories.includes('data')) {
     const stores = await readEntries(join(root, 'data'));
-    if (stores.some(({ name }) => cutoverId(/^cairn-capture-[a-f0-9]{64}-([a-f0-9-]{36})\.sqlite(?:-(?:wal|shm|journal))?$/u.exec(name)?.[1]))) return true;
+    if (stores.some(({ name }) => !kept.includes(join(root, 'data', name)) && cutoverId(/^cairn-capture-[a-f0-9]{64}-([a-f0-9-]{36})\.sqlite(?:-(?:wal|shm|journal))?$/u.exec(name)?.[1]))) return true;
   }
   if (directories.includes('engine') && directories.includes('capture')) {
     for (const entry of await readEntries(join(root, 'capture'))) {
@@ -313,6 +315,37 @@ async function routeLocalCommand(options, selection, context) {
     validateLocalOptions(options, selection, descriptor);
   context.beforeRouting?.();
   const previewError = action === 'setup' && detection.descriptorError && flags.includes('--dry-run');
+  if (!detection.descriptorError && (action === 'setup' || action === 'status' || action === 'uninstall' && options.local)) {
+    const { root } = detection;
+    const detach = !!descriptor && action === 'uninstall' && !options.purgeConfig;
+    const record = await readPurge(root, { clean: !descriptor, detach }).catch(() => false);
+    if (record === false || record && !descriptor && Object.values(states).some(state => state.entry)) {
+      return refusal('local_purge_changed', detection, context, { diagnostic: `local_recovery_required ${setupPackage.version}` });
+    }
+    if (record?.pending) {
+      if (action === 'uninstall' && options.purgeConfig) {
+        if (!options.yes && (!interactive || !yes(await prompt(t('local_uninstall_confirm'))))) return { handled: true, code: 2 };
+        return { handled: true, code: await withLocalLock(root, () => finishPurge(root, record, context), { purge: true }) };
+      }
+      write(t('local_purge_interrupted'));
+      write.literal('npx @cairn-ink/memory uninstall --local --yes --purge-config');
+      return { handled: true, code: 2 };
+    }
+    if (descriptor?.state === 'uninstalling' && await interruptedPurgeLock(root) && !options.purgeConfig) {
+      write(t('local_purge_detaching'));
+      write.literal('npx @cairn-ink/memory uninstall --local --yes --purge-config');
+      return { handled: true, code: 2 };
+    }
+    if (record && !descriptor) {
+      detection.retainedStore = detection.orphanEngine = false;
+      if (action !== 'setup') {
+        write(t('local_purged'));
+        showKept(record, context);
+        return { handled: true, code: 0 };
+      }
+      detection.purged = record;
+    }
+  }
   if (detection.retainedStore && !previewError && (['setup', 'status'].includes(action) || action === 'uninstall' && options.local)) {
     return refusal(detection.descriptorError?.key ?? 'local_orphan', detection, context);
   }
@@ -364,12 +397,16 @@ async function routeLocalCommand(options, selection, context) {
     }
     if (action === 'uninstall' && options.local) {
       const pending = !target && await pendingCutover(detection.root, descriptor);
-      if (options.purgeConfig && await canWithdraw(detection.root, descriptor)) {
+      if (!target && options.purgeConfig && await canWithdraw(detection.root, descriptor)) {
         if (pending) refusal(pending, detection, context);
         return refusal('local_purge_withdraw_consent', detection, context);
       }
       if (!target) return refusal(pending || 'local_recovery_required', detection, context);
-      if (options.purgeConfig) return refusal('local_recovery_required', detection, context);
+      if (options.purgeConfig) {
+        if (!await canWithdraw(detection.root, descriptor)) return refusal('local_recovery_required', detection, context);
+        try { await confirmedInstallation(detection.root, descriptor); }
+        catch { return refusal('local_purge_withdraw_consent', detection, context); }
+      }
       validateLocalOptions(options, selection, descriptor);
       return { handled: true, code: await uninstallLocal(options, selection, detection, context) };
     }
@@ -380,12 +417,12 @@ async function routeLocalCommand(options, selection, context) {
         { retryPrepare: action === 'setup' && !flags.includes('--dry-run') && !selection.client && !options.noCapture,
           requestModel }) };
     }
-    if (target) {
+    if (!target) return refusal(await pendingCutover(detection.root, descriptor) ?? 'local_recovery_required', detection, context);
+    if (action !== 'config' || options.localCapture === undefined) {
       const result = refusal('local_option_invalid', detection, context);
       if (action === 'uninstall') command(write, 'npx @cairn-ink/memory uninstall --local');
       return result;
     }
-    return refusal(await pendingCutover(detection.root, descriptor) ?? 'local_recovery_required', detection, context);
   }
   if (action === 'raw') return { handled: true, code: await rawLocal(options, selection, detection, context) };
   if (action === 'uninstall' && options.local) {
@@ -402,8 +439,19 @@ async function routeLocalCommand(options, selection, context) {
     if (!selected.length) throw new SetupError('local_option_invalid', 2);
     const code = await withLocalLock(detection.root, async onChild => {
       const current = await readDescriptor(detection.root, { allowV2: true });
-      // Capture config serves v1 only. A v2 descriptor (for example a cutover
-      // prepared while this command waited for the lock) is refused as before.
+      if (descriptor.migration?.cutover) {
+        if (JSON.stringify(current) !== JSON.stringify(descriptor)) throw new SetupError('local_recovery_required', 2);
+        const { maintenance } = await confirmedInstallation(detection.root, current);
+        if (options.localCapture) return refusal('local_capture_upgrade_on_unavailable', detection, context).code;
+        const { repairActiveCapture } = await import('./local-cutover-capture-repair.mjs');
+        // Do not print partial success if the other selected tool refuses.
+        const messages = [];
+        await repairActiveCapture(detection.root, maintenance, current, current.migration.targetEngineId,
+          selected, selected, { noCapture: true }, { ...context, onChild, write: line => messages.push(line) });
+        for (const message of messages) write(message);
+        return 0;
+      }
+      // A cutover may have been prepared while the v1 command waited for the lock.
       if (current?.version === 'cairn-local-installation-v2') {
         if (!current.migration?.cutover && !await retainedCutover(detection.root)) {
           write(t('local_record_unreadable'));
@@ -457,10 +505,11 @@ async function routeLocalCommand(options, selection, context) {
     return { handled: false };
   }
   validateLocalOptions(options, selection, descriptor);
-  if (options.db) {
-    const db = await canonicalPath(options.db);
-    if (inside(detection.root, db) && db !== join(detection.root, 'data/memory.sqlite')) throw new SetupError('local_option_invalid', 2);
-    options = { ...options, db };
+  if (options.db || detection.purged) {
+    const db = await canonicalPath(options.db ?? join(detection.root, 'data/memory.sqlite'));
+    if (detection.purged && await overlapsKept(detection.purged, db) ||
+        inside(detection.root, db) && db !== join(detection.root, 'data/memory.sqlite')) throw new SetupError('local_option_invalid', 2);
+    if (options.db) options = { ...options, db };
   }
   if ((context.platform ?? process.platform) === 'win32') return refusal('local_windows_unsupported', detection, context);
   if (flags.includes('--dry-run')) return { handled: true, code: await localDryRun(options, selection, detection, context) };
@@ -603,6 +652,13 @@ async function setupLocal(options, selection, detection, context, { requireAbsen
     let descriptor = await readDescriptor(root);
     if ((descriptor || requireAbsentStore) && JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2, { path: join(root, 'installation.json') });
     if (requireAbsentStore && !await absentCutoverStore(descriptor.database.path)) return retryAsCutover;
+    if (!descriptor) {
+      const record = await readPurge(root, { clean: true });
+      if (JSON.stringify(record) !== JSON.stringify(detection.purged)) throw new SetupError('local_recovery_required', 2);
+      if (record && await overlapsKept(record, await canonicalPath(options.db ?? join(root, 'data/memory.sqlite')))) {
+        throw new SetupError('local_option_invalid', 2);
+      }
+    }
     descriptor ??= newDescriptor(root, installerVersion, options);
     if (options.project !== undefined) descriptor.projectId = options.project;
     if (options.db && inside(root, await canonicalPath(options.db)) && options.db !== join(root, 'data/memory.sqlite')) throw new SetupError('local_option_invalid', 2);
@@ -806,10 +862,10 @@ async function uninstallLocal(options, selection, detection, context) {
   if (cutover) progress.localCutover = true;
   write(t('local_uninstall_plan'));
   if (!cutover) write(t('local_data_kept'));
-  if (detection.descriptor?.operation?.kind !== 'uninstall' && !options.yes && (!interactive || !yes(await prompt(t('local_uninstall_confirm'))))) return 2;
+  if ((options.purgeConfig || detection.descriptor?.operation?.kind !== 'uninstall') && !options.yes && (!interactive || !yes(await prompt(t('local_uninstall_confirm'))))) return 2;
   progress.localAction = 'uninstall';
   progress.localUninstallCommand = 'npx @cairn-ink/memory uninstall --local' + (options.yes ? ' --yes' : '') +
-    (selection.client ? ' --client ' + selection.client : '') + (options.purgeConfig && !cutover ? ' --purge-config' : '');
+    (selection.client ? ' --client ' + selection.client : '') + (options.purgeConfig ? ' --purge-config' : '');
   if (selected.includes('codex') && detection.descriptor?.operation?.checkpoints.codex?.state !== 'detached' &&
       !await codexPrecheck(detection, context)) return 2;
   progress.localOperation = true;
@@ -832,13 +888,15 @@ async function uninstallLocal(options, selection, detection, context) {
     if (!descriptor && await retainedCutover(root, true)) {
       return refusal(detection.descriptorError?.key ?? 'local_orphan', { ...detection, retainedStore: true }, context).code;
     }
-    if (options.purgeConfig && (descriptor?.migration?.cutover || await retainedCutover(root))) {
-      if (await canWithdraw(root, descriptor, { underLock: true })) {
-        return refusal('local_purge_withdraw_consent', detection, context).code;
+    const previous = await readPurge(root, { detach: !!descriptor && !options.purgeConfig });
+    if (previous?.pending) throw new SetupError('local_recovery_required', 2);
+    if (options.purgeConfig && !active) {
+      if (await retainedCutover(root, false, previous ? keptPaths(previous) : [])) throw new SetupError('local_recovery_required', 2);
+      for (const name of [legacyProvenanceFile, '.npmrc', 'installation.json']) {
+        await deletionPath(root, name, { purge: true, databasePath: descriptor?.database.path });
       }
-      throw new SetupError('local_recovery_required', 2);
     }
-    let activeTarget, activeDaemon, disableCapture;
+    let activeTarget, activeDaemon, disableCapture, purgeActive;
     if (active) {
       if (JSON.stringify(descriptor) !== JSON.stringify(detection.descriptor)) throw new SetupError('local_recovery_required', 2);
       const { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } = await import('./local-cutover-command.mjs');
@@ -847,6 +905,14 @@ async function uninstallLocal(options, selection, detection, context) {
       const { maintenanceFor } = await import('./local-cutover-reclaim.mjs');
       const { disableActiveCapture } = await import('./local-cutover-detach.mjs');
       const maintenance = maintenanceFor(root, active.id);
+      if (options.purgeConfig) {
+        try { await confirmedInstallation(root, descriptor); }
+        catch {
+          if (await canWithdraw(root, descriptor, { underLock: true })) return refusal('local_purge_withdraw_consent', detection, context).code;
+          throw new SetupError('local_recovery_required', 2);
+        }
+        purgeActive = await prepareActivePurge(root, descriptor, activeTarget);
+      }
       disableCapture = client => disableActiveCapture(root, maintenance, descriptor, client, context);
       activeDaemon = async () => activeDaemonStopped(await runActiveDaemon('stop', root, descriptor));
     }
@@ -908,12 +974,18 @@ async function uninstallLocal(options, selection, detection, context) {
       write(t('local_uninstall_retained')); write.literal(shellArgument(join(root, 'engine')));
       write.literal('rm -rf -- ' + shellArgument(join(root, 'engine')));
     }
-    if (options.purgeConfig) for (const name of [legacyProvenanceFile, 'installation.json', '.npmrc']) {
-      const path = await deletionPath(root, name, { purge: true, databasePath: activeTarget ?? descriptor?.database.path });
-      if (await exists(path)) { await rm(path); write(t('local_uninstall_receipt')); write.literal(shellArgument(path)); }
+    if (options.purgeConfig) {
+      const removed = path => { write(t('local_uninstall_receipt')); write.literal(shellArgument(path)); };
+      if (purgeActive) return purgeActive(context);
+      for (const name of [legacyProvenanceFile, '.npmrc', 'installation.json']) {
+        const path = await deletionPath(root, name, { purge: true, databasePath: activeTarget ?? descriptor?.database.path });
+        if (name === 'installation.json' && previous && descriptor) await recordLegacyPurge(root, previous, descriptor.database.path);
+        if (await exists(path)) { await rm(path); removed(path); }
+      }
     }
     write(t('local_uninstall_done'));
+    if (options.purgeConfig && previous) { showKept(previous, context); return 0; }
     if (!cutover) write(t('local_data_kept'));
     write.literal(shellArgument(activeTarget ?? descriptor?.database.path ?? join(root, 'data/memory.sqlite'))); return 0;
-  });
+  }, { purge: options.purgeConfig });
 }

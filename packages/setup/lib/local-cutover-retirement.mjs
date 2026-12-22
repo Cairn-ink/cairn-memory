@@ -157,6 +157,15 @@ export async function retireLegacy({ maintenance, cutover, receipt, targetIdenti
   const source = cutover.sourcePath, retired = retiredFor(cutover), parent = dirname(source);
   if (basename(source).startsWith('.cairn-retired-')) throw refuse('cutover_unsafe_path');
   const advance = async (phase, state) => {
+    // The daemon requires exactly five activation fields. Keep the marker
+    // identity separately from the original SQLite inode in receipt.source.
+    if (phase === 'active') {
+      await assertTombstone(source);
+      const path = join(maintenance, 'retired-marker.json');
+      const bytes = JSON.stringify({ attempt: cutover.attemptId, marker: inode(privateFile(source)) }) + '\n';
+      if (!entry(path)) await privateWrite(path, bytes, { exclusive: true });
+      if (await privateRead(path) !== bytes) throw refuse('cutover_activation_changed');
+    }
     receipt.phase = phase;
     await save(maintenance, receipt);
     await onCheckpoint(state, structuredClone(cutover));

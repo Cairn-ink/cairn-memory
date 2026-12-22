@@ -150,7 +150,7 @@ for (const kind of ['a plain file', 'an unreadable directory']) {
 test('M2: a healthy active store gives actionable refusals for unsupported controls', linux, async t => {
   const { f, target } = await activeFixture(t, { both: true, capture: true });
   const before = [snapshot(f.root), snapshot(target)];
-  for (const args of [['pause'], ['resume'], ['config', '--local-capture', 'off'], ['uninstall'], ['uninstall', '--client', 'codex']]) {
+  for (const args of [['pause'], ['resume'], ['uninstall'], ['uninstall', '--client', 'codex']]) {
     await t.test(args.join(' '), () => {
       const output = operator(f, args, { code: 2 });
       if (args[0] === 'uninstall') assert.ok(output.split('\n').includes(localUninstall), output);
@@ -242,26 +242,26 @@ test('L4: malformed legacy capture settings keep the base recovery and retry tex
   });
 });
 
-test('the zh active cutover purge refusal gives the card-embedding withdrawal advice', linux, async t => {
+test('the zh active cutover purge confirms that memory data is kept', linux, async t => {
   const { f } = await activeFixture(t);
   const result = launch(f, installer, [...detach, '--purge-config', '--lang', 'zh']);
-  assert.equal(result.status, 2, result.stdout + result.stderr);
-  const expected = 'Cairn 會保留已升級的本機儲存庫設定。若只要刪除卡片 embedding 的同意紀錄，請執行';
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const expected = '記憶資料會保留，確定不需要時可自行刪除。';
   // The display writer may wrap between Chinese characters or at a space.
   assert.ok(result.stdout.replace(/\s+/gu, '').includes(expected.replace(/\s+/gu, '')), result.stdout);
-  assert.match(result.stdout, /\nnpx @cairn-ink\/memory setup --local --withdraw-card-embeddings\n/u);
+  assert.doesNotMatch(result.stdout, /--withdraw-card-embeddings/u);
   assert.ok(!result.stdout.includes(issue), result.stdout);
 });
 
-test('a confirmed cutover refuses configuration removal before detaching or changing files', linux, async t => {
+test('an unconfirmed purge on an active installation leaves registrations and files alone', linux, async t => {
   const { f, target } = await activeFixture(t, { capture: true });
   writeFileSync(join(f.root, '.npmrc'), 'audit=false\n', { mode: 0o600 });
   writeFileSync(join(f.root, '.legacy-cutover.json'), '{}\n', { mode: 0o600 });
   const before = [snapshot(f.root), snapshot(target), snapshot(join(f.home, '.claude.json'))];
-  for (const args of [['uninstall', '--local', '--purge-config'], [...detach, '--purge-config']]) {
+  for (const args of [['uninstall', '--local', '--purge-config']]) {
     const output = operator(f, args, { code: 2 });
     const withdrawal = /\nnpx @cairn-ink\/memory setup --local --withdraw-card-embeddings\n/u;
-    assert.match(output, withdrawal);
+    assert.doesNotMatch(output, withdrawal);
     assert.doesNotMatch(output.replace(withdrawal, '\n'), /purge|npx @cairn-ink\/memory|rm (?:--|-rf)/iu, output);
     assert.ok(!output.includes(f.root), output);
     assert.ok(!output.includes(issue), output);
