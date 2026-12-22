@@ -127,6 +127,22 @@ for (const current of [true, false]) for (const kill of [false, true]) {
   });
 }
 
+for (const name of ['installation.json', 'capture-settings.json']) for (const args of [off, disable]) {
+  test(`a damaged ${name} is refused with the way out: ${args[0]}`, linux, t => {
+    const f = fixture(t);
+    if (!f) return;
+    operator(f, previous);
+    writeFileSync(join(f.root, name), '{broken');
+    const files = [join(f.root, 'installation.json'), settings(f), legacy(f, 'claude'), native(f, 'claude')];
+    const before = files.map(path => readFileSync(path));
+    const result = run(f, args);
+    assert.equal(result.status, 2, result.stdout);
+    assert.match(result.stdout, /uninstall --local --purge-config/u);
+    assert.doesNotMatch(result.stdout, /Run this again/u);
+    assert.deepEqual(files.map(path => readFileSync(path)), before);
+  });
+}
+
 test('a failed decision write changes neither tool', linux, t => {
   const f = fixture(t, { both: true });
   if (!f) return;

@@ -143,6 +143,8 @@ export async function turnOffCapture(root, context, { scope, request = false, se
     return locked ? await stop(context?.onChild) : await withLocalLock(root, stop);
   } catch (error) {
     if (['local_lock_stale', 'lock_retry'].includes(error.key)) throw error;
+    // Running the same command again does not repair a damaged record.
+    if (!recorded && error.key === 'local_recovery_required') throw error;
     return retry(context, covered[0], scope, recorded);
   }
 }

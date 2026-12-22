@@ -338,7 +338,15 @@ async function routeLocalCommand(options, selection, context) {
   const setup = action === 'setup' && !flags.includes('--dry-run') && !options.cloud;
   const request = setup && options.noCapture || action === 'config' && options.localCapture === false;
   if (request || setup || options.localCapture === true) {
-    const root = await localRoot(context.env, { create: !!request });
+    let root;
+    try {
+      root = await localRoot(context.env, { create: !!request });
+      if (!request) await readDescriptor(root, { allowV2: true });
+    } catch (error) {
+      if (request) throw error;
+      // The ordinary refusal names the damaged file and the way out.
+      return continueLocal(options, selection, { ...context, unreadable: error });
+    }
     const scope = selection.client;
     const { turnOffCapture, checkTurnOff } = await import('./local-cutover-capture-repair.mjs');
     if (options.capture || options.localCapture) Object.assign(context, { choices: await rememberChoices(root), unscoped: !scope });
@@ -368,6 +376,7 @@ async function continueLocal(options, selection, context) {
   const [action, ...flags] = selection.argv;
   const { write, t, interactive, prompt } = context;
   const detection = await detectLocalMode(context);
+  if (context.unreadable && !detection.descriptorError) throw context.unreadable;
   const { states, descriptor, union } = detection;
   context.registered = { ...descriptor?.clients };
   if (context.progress && (descriptor?.version === 'cairn-local-installation-v2' || detection.retainedStore)) {

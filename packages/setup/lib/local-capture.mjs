@@ -364,7 +364,7 @@ export async function configureCapture(root, descriptor, selected, context, { en
     const record = await legacyCaptureRecord(root, client);
     const live = !!context.registered?.[client] && ['active', 'rearm_required'].includes(record?.phase);
     const explicit = enabled === true;
-    const enable = !uninstall && mayEnable(settings, client, { explicit, live, first: currentOnly });
+    const enable = !uninstall && enabled !== false && mayEnable(settings, client, { explicit, live, first: currentOnly });
     if (enable) await clientConfigDirectory(client, context.env);
     const receipt = preference(settings, descriptor, client);
     if (!uninstall && (receipt.placeholder || !record)) {
@@ -378,11 +378,12 @@ export async function configureCapture(root, descriptor, selected, context, { en
       receipt.node = descriptor.node;
       delete receipt.fresh;
     }
-    const kept = !uninstall && !enable && receipt.enabled;
+    const kept = !uninstall && enabled !== false && !enable && receipt.enabled;
     if (enable && record && (record.phase === 'disabling' || !receipt.enabled && record.phase !== 'disabled')) {
       if (await disableLegacy(root, client, receipt, context) !== 'disabled') fail();
     }
-    if (enable && explicit) await recordCaptureChoice(root, descriptor, settings, [client], true, { context });
+    if (!uninstall && enabled === false) await recordCaptureChoice(root, descriptor, settings, [client], false);
+    else if (enable && explicit) await recordCaptureChoice(root, descriptor, settings, [client], true, { context });
     else if (kept) await keepCaptureOff(root, descriptor, settings, client);
     else if (descriptor && !uninstall) await save(root, settings, descriptor.database.path);
     const installation = join(root, 'capture', client);
