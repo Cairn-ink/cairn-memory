@@ -143,6 +143,20 @@ for (const name of ['installation.json', 'capture-settings.json']) for (const ar
   });
 }
 
+for (const args of [off, disable, setup]) test(`a record that lost its upgrade is refused and nothing changes: ${args.join(' ')}`, linux, t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, previous);
+  const record = join(f.root, 'installation.json');
+  writeFileSync(record, JSON.stringify({ ...readJSON(record), version: 'cairn-local-installation-v2' }) + '\n');
+  const files = [record, settings(f), legacy(f, 'claude'), native(f, 'claude')], before = files.map(path => readFileSync(path));
+  const result = run(f, args);
+  assert.equal(result.status, 2, result.stdout);
+  assert.match(result.stdout, /cannot be read safely/u);
+  assert.doesNotMatch(result.stdout, /Run this again|capture: off/u);
+  assert.deepEqual(files.map(path => readFileSync(path)), before);
+});
+
 test('a failed decision write changes neither tool', linux, t => {
   const f = fixture(t, { both: true });
   if (!f) return;
@@ -645,4 +659,29 @@ test('a started upgrade remembers off and finishes without arming', linux, t => 
   stopped(f, 'claude');
   operator(f, off);
   stopped(f, 'claude');
+});
+
+test('status never says off while the hook of an earlier installer can still save', linux, t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const choice = readJSON(settings(f)), path = bindings(f, 'claude')[0], binding = readJSON(path);
+  const status = () => operator(f, ['status']).replace(/\s+/gu, ' ');
+  choice.clients.claude.enabled = false;
+  writeFileSync(settings(f), JSON.stringify(choice) + '\n');
+  // This engine reads the choice, so nothing is saved.
+  assert.match(status(), /Claude Code local capture: off/u);
+  // The engine of an earlier installer does not.
+  const executable = binding.executable.replace(/core-local-v1-[^/]+/u, 'core-local-v1-' + '0'.repeat(64));
+  assert.notEqual(executable, binding.executable);
+  writeFileSync(path, JSON.stringify({ ...binding, executable }) + '\n');
+  assert.match(status(), /Claude Code local capture: turning off was interrupted; run `npx @cairn-ink\/memory config --local-capture off` again/u);
+  assert.doesNotMatch(status(), /Claude Code local capture: off/u);
+  writeFileSync(settings(f), '{broken');
+  assert.doesNotMatch(status(), /saving is off|capture: off/u);
+  writeFileSync(path, JSON.stringify(binding) + '\n');
+  assert.match(status(), /Conversation saving is off for Claude Code because Cairn cannot read/u);
+  writeFileSync(settings(f), JSON.stringify(choice) + '\n');
+  writeFileSync(path, JSON.stringify({ ...binding, executable: binding.executable.replace(/(core-local-v1-[^/]+)/u, '$1-r2') }) + '\n');
+  assert.match(status(), /Claude Code local capture: off/u);
 });

@@ -1,4 +1,5 @@
 import { dirname, join } from 'node:path';
+import { SetupError } from './errors.mjs';
 import { executableFor, newDescriptor, readDescriptor, withLocalLock } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { generations, reconcileActiveCapture } from './local-cutover-detach.mjs';
@@ -83,7 +84,7 @@ async function choiceDescriptor(root, descriptor, context, options) {
 
 // The installation lock protects a single group choice. No tool lock,
 // registration, store or installed executable is needed to publish it.
-export async function turnOffCapture(root, context, { scope, request = false, setup = false, options = {}, skip = [], locked = false } = {}) {
+export async function turnOffCapture(root, context, { scope, request = false, setup = false, options = {}, skip = [], upgrading = true, locked = false } = {}) {
   const selected = request && scope && !setup ? [scope] : tools.filter(name => !skip.includes(name));
   const covered = scope ? [scope] : tools;
   if (!request) {
@@ -113,12 +114,19 @@ export async function turnOffCapture(root, context, { scope, request = false, se
         recorded = true;
       }
       const failed = [];
+      let pending;
       for (const client of selected) {
         const receipt = settings.clients[client];
         if (receipt?.enabled !== false) continue;
         try {
           const state = await captureState(root, descriptor, client);
           if (state.waiting && state.unfinished) {
+            if (!upgrading) {
+              // The upgrade was prepared while this command waited for the lock.
+              const { pendingCutover } = await import('./local-cutover-command.mjs');
+              pending = await pendingCutover(root, descriptor);
+              if (pending) break;
+            }
             context.write(context.t(state.cancel ? 'local_disable_abort' : 'local_disable_finish'));
             context.write.literal('npx @cairn-ink/memory local-cutover ' + (state.cancel ? '--abort' : '--confirm'));
             context.write.literal('npx @cairn-ink/memory ' + (state.cancel ? 'setup --local --no-capture' : 'config --local-capture off') +
@@ -134,6 +142,7 @@ export async function turnOffCapture(root, context, { scope, request = false, se
           }
         } catch { failed.push(client); }
       }
+      if (pending) throw new SetupError(pending, 2);
       if (failed.length) return retry(context, failed[0], scope, true);
       if (request && !setup) for (const client of selected) {
         if (descriptor?.clients[client]) showCapture(client, { status: 'disabled' }, context);
@@ -142,7 +151,7 @@ export async function turnOffCapture(root, context, { scope, request = false, se
     };
     return locked ? await stop(context?.onChild) : await withLocalLock(root, stop);
   } catch (error) {
-    if (['local_lock_stale', 'lock_retry'].includes(error.key)) throw error;
+    if (['local_lock_stale', 'lock_retry', 'local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) throw error;
     // Running the same command again does not repair a damaged record.
     if (!recorded && error.key === 'local_recovery_required') throw error;
     return retry(context, covered[0], scope, recorded);

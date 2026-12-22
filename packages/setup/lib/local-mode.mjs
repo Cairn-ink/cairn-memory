@@ -338,22 +338,24 @@ async function routeLocalCommand(options, selection, context) {
   const setup = action === 'setup' && !flags.includes('--dry-run') && !options.cloud;
   const request = setup && options.noCapture || action === 'config' && options.localCapture === false;
   if (request || setup || options.localCapture === true) {
-    let root;
+    let root, before;
     try {
       root = await localRoot(context.env, { create: !!request });
-      if (!request) await readDescriptor(root, { allowV2: true });
+      before = await readDescriptor(root, { allowV2: true });
     } catch (error) {
       if (request) throw error;
       // The ordinary refusal names the damaged file and the way out.
       return continueLocal(options, selection, { ...context, unreadable: error });
     }
+    // The same for a record that lost its upgrade: no command can use it.
+    if (before?.version === 'cairn-local-installation-v2' && !before.migration?.cutover) return continueLocal(options, selection, context);
     const scope = selection.client;
     const { turnOffCapture, checkTurnOff } = await import('./local-cutover-capture-repair.mjs');
     if (options.capture || options.localCapture) Object.assign(context, { choices: await rememberChoices(root), unscoped: !scope });
     if (request || setup) {
       const skip = options.capture && !(await readDescriptor(root, { allowV2: true }))?.migration
         ? (scope ? [scope] : clientNames) : [];
-      const code = await turnOffCapture(root, context, { request, setup, scope, options, skip });
+      const code = await turnOffCapture(root, context, { request, setup, scope, options, skip, upgrading: !!before?.migration });
       if (code) return { handled: true, code };
       if (request) {
         let result;
@@ -446,8 +448,12 @@ async function continueLocal(options, selection, context) {
     if (target && action === 'setup' && interactive && !selection.client && !options.noCapture &&
         !options.capture && !flags.includes('--dry-run')) {
       const settings = await captureSettings(detection.root);
-      if (clientNames.some(client => states[client].available && settings.clients[client]?.enabled !== false &&
-          !mayEnable(settings, client, { current: true }) && (!descriptor.clients[client] || settings.clients[client]?.retry))) {
+      const kept = clientNames.filter(client => states[client].available && settings.clients[client]?.enabled !== false &&
+        !mayEnable(settings, client, { current: true }) && (!descriptor.clients[client] || settings.clients[client]?.retry));
+      // Saving cannot be turned on for a tool without the record of its hooks. Do not ask then.
+      const maintenance = join(detection.root, '.cutover-' + descriptor.migration.cutover.id);
+      const records = await Promise.all(kept.map(client => exists(join(maintenance, `capture-${client}.json`))));
+      if (records.some(Boolean)) {
         const choices = await rememberChoices(detection.root);
         if ((await prompt(t('local_capture_resume'))).trim() === 'y') context = { ...context, choices, unscoped: true, requireActiveCapture: true };
       }
@@ -513,7 +519,7 @@ async function continueLocal(options, selection, context) {
     return { handled: true, code: await uninstallLocal(options, selection, detection, context) };
   }
   if (action === 'status') return { handled: false, detection, statusCode: detection.descriptorError || (!descriptor && (detection.orphanEngine || Object.values(states).some(state => state.entry))) ? 2 : 0 };
-  if (action === 'config' && options.localCapture) {
+  if (action === 'config' && options.localCapture !== undefined) {
     if (union === 'mixed') return refusal('mode_mixed', detection, context);
     if (union === 'unknown') return refusal('mode_unknown', detection, context);
     if (union !== 'local' || !descriptor || descriptor.state !== 'installed') throw new SetupError('local_option_invalid', 2);
@@ -539,7 +545,7 @@ async function continueLocal(options, selection, context) {
         write(t('local_capture_use_setup'));
         return 2;
       }
-      await configureCapture(detection.root, current, selected, { ...context, onChild }, { enabled: true });
+      await configureCapture(detection.root, current, selected, { ...context, onChild }, { enabled: options.localCapture });
       return 0;
     });
     return { handled: true, code };

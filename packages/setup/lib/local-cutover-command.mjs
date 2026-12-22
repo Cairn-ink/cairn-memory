@@ -326,14 +326,22 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   if ((context.platform ?? process.platform) === 'linux' && daemonInjection(context.env ?? process.env)) {
     write(context.t('local_mcp_in_process'));
   }
+  const bundled = (await readBundledCoreLocal().catch(() => undefined))?.engineId;
   for (const [client, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
     if (journal?.attempt !== current.cutover.attemptId ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) continue;
-    const enabled = await currentSavingStatus(root, client, context);
-    if (enabled === undefined) continue;
     const binding = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'binding.json'));
-    if (!enabled || binding?.phase !== 'armed') {
+    const armed = binding?.phase === 'armed';
+    // A hook from an earlier installer cannot read the choice. It saves until its binding is staged.
+    const earlier = armed && !(bundled && binding.executable?.startsWith(join(root, 'engine', bundled)));
+    const enabled = await currentSavingStatus(root, client, earlier ? { ...context, write: { literal() {} } } : context);
+    if (earlier && enabled === false) {
+      write(context.t('local_capture_disable_interrupted', { client: label }));
+      continue;
+    }
+    if (enabled === undefined && !earlier) continue;
+    if (enabled === false || !armed) {
       showCapture(client, { status: 'disabled' }, context);
       continue;
     }
