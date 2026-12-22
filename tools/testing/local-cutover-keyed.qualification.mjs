@@ -58,7 +58,8 @@ globalThis.fetch = async (url, options) => {
     const read = await tool('read_memory_context', { query: 'Selenite', types: ['memory', 'card'], intent: 'current' });
     assert.equal(read.ok, true);
     assert.ok(JSON.stringify(read.value.items).includes(content));
-    const card = await tool('read_memory_context', { query: 'Amaranth', types: ['memory', 'card'], intent: 'current' });
+    const card = await tool('read_memory_context', { query: 'Amaranth', types: ['memory', 'card'], intent: 'current',
+      representation: 'representation-v2-dated' });
     assert.equal(card.ok, true);
     assert.ok(card.value.items.some(item => item.ref?.type === 'card' && item.body.includes('Amaranth')));
   }, { key, preload });

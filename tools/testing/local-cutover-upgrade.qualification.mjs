@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { performance } from 'node:perf_hooks';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -22,14 +22,9 @@ import { wrapLine } from '../../packages/setup/lib/output.mjs';
 import { qualifyExplicitCorrection } from './local-cutover-correct.qualification.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
-const scratch = mkdtempSync(join(tmpdir(), 'cairn-installed-upgrade-'));
 const node = process.execPath;
 const npm = realpathSync(join(dirname(node), 'npm'));
-const cache = directory(join(scratch, 'npm-cache'));
-const userconfig = join(scratch, 'empty-user.npmrc'), globalconfig = join(scratch, 'empty-global.npmrc');
-for (const path of [userconfig, globalconfig]) writeFileSync(path, '', { mode: 0o600 });
-const env = { HOME: scratch, TMPDIR: scratch, PATH: dirname(node) + ':/usr/bin:/bin', LANG: 'C.UTF-8',
-  npm_config_userconfig: userconfig, npm_config_globalconfig: globalconfig, npm_config_cache: cache };
+let scratch, cache, userconfig, globalconfig, env;
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const cacheMarker = 'Synthetic private cache marker for installer upgrade qualification.';
 const program = 'bin/memory.mjs';
@@ -332,8 +327,24 @@ function assertRepairAndUninstallMessages(legacy, candidate) {
       return header + output.slice(prefix.length);
     });
   };
-  assert.deepEqual(compare(candidate, message('en', 'local_privacy'), 'candidate'),
-    compare(legacy, published0611Disclosure, 'published 0.6.11'));
+  const expected = compare(legacy, published0611Disclosure, 'published 0.6.11');
+  const advice = 'Memory data is kept. You may delete it when you no longer need it.';
+  // Pin each 0.6.11 disclosure. Only completed purge may advise deleting upgraded data.
+  assert.equal(expected.length, 9);
+  for (const index of [4, 5, 6, 8]) {
+    const lines = expected[index].split('\n');
+    if (index === 5 || index === 6) assert.deepEqual(lines.splice(7, 1), [advice]);
+    assert.deepEqual(lines.splice(2, 1), [advice]);
+    if (index === 8) {
+      const removed = '  Removed:';
+      const record = '"<installation>/installation.json"', npmrc = '"<installation>/.npmrc"';
+      assert.deepEqual(lines.splice(8, 4, removed, '"<installation>/.cutover-<id>"',
+        '  Removed: retired marker', '"<installation>/data/memory.sqlite"', removed, npmrc, removed, record),
+      [removed, record, removed, npmrc]);
+    }
+    expected[index] = lines.join('\n');
+  }
+  assert.deepEqual(compare(candidate, message('en', 'local_privacy'), 'candidate'), expected);
 }
 
 async function qualifyRepairAndUninstall(cells) {
@@ -391,14 +402,15 @@ async function qualifyRepairAndUninstall(cells) {
     } finally { await query('stop'); }
     const preserved = readFileSync(path);
     assert.ok(preserved.includes('Synthetic memory retained by uninstall.'));
-    output.push(simplify(f.run(pkg, [...uninstall, '--yes', '--purge-config'])));
+    const purge = simplify(f.run(pkg, [...uninstall, '--yes', '--purge-config']));
+    output.push(active ? purge.replace('.cutover-' + descriptor.migration.cutover.id, '.cutover-<id>') : purge);
     assert.throws(() => readFileSync(join(f.root, 'installation.json')), { code: 'ENOENT' });
     assert.deepEqual(readFileSync(path), preserved);
-    if (active) assert.equal(readFileSync(descriptor.database.path, 'utf8'), tombstone);
+    if (active) assert.throws(() => lstatSync(descriptor.database.path), { code: 'ENOENT' });
     result.push(output);
   }
   assertRepairAndUninstallMessages(...result);
-  console.log('Published and active setup disclosures match their respective installer text. The remaining repair and detach messages agree after normalizing the package version and store paths. Healthy reuse, missing registration, damaged generation, confirmation, client detach and final data retention passed. Final active detach stopped the daemon with its engine retained.');
+  console.log('Published and active setup disclosures match their respective installer text. Repair, detach and purge matched the expected disclosures and removal receipts. Healthy reuse, missing registration, damaged generation, confirmation, client detach and final data retention passed. Final active detach stopped the daemon with its engine retained.');
 }
 
 async function qualifySharedDaemon(baseline, candidate) {
@@ -465,6 +477,31 @@ async function qualifyDaemonControls(f, candidate, target) {
   console.log('Active-store daemon status and stop matched the shared lifecycle JSON and shut down the registered synthetic owner through TERM.');
 }
 
+// Keep the original off-mode golden and spell out the only default-mode changes.
+async function replayDefault(bin, args, directory, count) {
+  const off = await withStdio(bin, [...args, '--context-read-linked-cards', 'off'], directory,
+    request => request('tools/list'));
+  assert.deepEqual(off, { result: { tools: golden.toolsList } });
+  const expected = structuredClone(golden.toolsList);
+  const fetch = expected.find(tool => tool.name === 'fetch_memory_candidate_evidence');
+  const read = expected.find(tool => tool.name === 'read_memory_context');
+  fetch.description += ' Fetch a whole card by ref, passing nextCursor as cursor for each subsequent page.';
+  read.description += ' With the representation omitted, current reads for both Memory and Card return compact Memory items and up to two linked cards with refs. Long cards are labeled as excerpts.';
+  const { $schema, properties: { refs, intent, snapshot, responseByteLimit } } = fetch.inputSchema;
+  const branch = (properties, ...required) => ({ type: 'object', properties, required, additionalProperties: false });
+  fetch.inputSchema = { type: 'object', $schema, anyOf: [
+    branch({ refs, intent, responseByteLimit }, 'refs', 'intent'),
+    branch({ snapshot, responseByteLimit }, 'snapshot'),
+    branch({ ref: { type: 'string', minLength: 1, maxLength: 1024 },
+      cursor: { type: 'string', minLength: 1, maxLength: 128 } }, 'ref'),
+  ] };
+  const original = golden.toolsList;
+  try {
+    golden.toolsList = expected;
+    return await withStdio(bin, args, directory, (request, notify) => compareWire(request, notify, count));
+  } finally { golden.toolsList = original; }
+}
+
 async function qualify(baseline, candidate, filed) {
   const f = testClients(filed ? 'filed' : 'ordinary');
   f.run(baseline, setupArgs);
@@ -518,8 +555,7 @@ async function qualify(baseline, candidate, filed) {
   const encoding = tokenizer.get_encoding('o200k_base');
   try {
     const result = filed ? await compareFiledWire(candidateExecutable, target, f.parent, filedIds)
-      : await withStdio(candidateExecutable, targetArgs, f.parent,
-        (request, notify) => compareWire(request, notify, text => encoding.encode(text, [], []).length));
+      : await replayDefault(candidateExecutable, targetArgs, f.parent, text => encoding.encode(text, [], []).length);
     assert.deepEqual(result.differences, []);
     console.log(`Installed upgrade ${filed ? 'filed' : 'ordinary'} MCP golden matched ${result.matched} of ${result.total}.`);
   } finally {
@@ -534,7 +570,14 @@ async function qualify(baseline, candidate, filed) {
 }
 
 export async function withUpgradeInstallers(work) {
+  scratch = mkdtempSync(join(realpathSync(tmpdir()), 'cairn-installed-upgrade-'));
   try {
+    cache = directory(join(scratch, 'npm-cache'));
+    userconfig = join(scratch, 'empty-user.npmrc');
+    globalconfig = join(scratch, 'empty-global.npmrc');
+    for (const path of [userconfig, globalconfig]) writeFileSync(path, '', { mode: 0o600 });
+    env = { HOME: scratch, TMPDIR: scratch, PATH: dirname(node) + ':/usr/bin:/bin', LANG: 'C.UTF-8',
+      npm_config_userconfig: userconfig, npm_config_globalconfig: globalconfig, npm_config_cache: cache };
     assert.equal(readdirSync(cache).length, 0);
     const baseline = install('@cairn-ink/memory@0.6.11', 'baseline');
     const candidate = install(join(repo, 'packages/setup'), 'candidate');

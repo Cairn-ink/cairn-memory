@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { captureReady, captureSettings, codexCaptureNeedsQualification } from './local-capture.mjs';
+import { checkChoices, captureReady, captureSettings, codexCaptureNeedsQualification } from './local-capture.mjs';
 import { withCutoverCapture } from './local-cutover-capture.mjs';
 import { atLeast, captureTargetFor, checkpointOf, evidenceKeys, targetFor } from './local-cutover-journal.mjs';
 import { cutoverRefusal as refuse, localCutoverExclusion, withColdStoreLease } from './local-cutover-lease.mjs';
@@ -227,9 +227,17 @@ async function confirm(root, descriptor, maintenance, env, manifest, context, re
     await assertLease();
   };
   try {
-    return await withCutoverCapture(root, maintenance, cutover.sourcePath, false, () =>
+    const result = await withCutoverCapture(root, maintenance, cutover.sourcePath, false, () =>
       confirmActivation({ root, maintenance, descriptor, manifest, env, context, receipt, reattest, proveRetired,
         drain: () => drainDaemon(root, descriptor, env), onCheckpoint }));
+    const { reconcileActiveCapture } = await import('./local-cutover-detach.mjs');
+    const { clients } = await captureSettings(root);
+    for (const [client, entry] of Object.entries(clients)) {
+      if (!entry.enabled && descriptor.clients[client]) {
+        await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, stopping: true });
+      }
+    }
+    return result;
   } catch (error) {
     if (['legacy_backup_stale', 'cutover_target_changed'].includes(error.code) || rejectedLegacyContents(error)) {
       const current = await readActivation(maintenance, cutover);
@@ -251,6 +259,11 @@ async function finishRollback(root, descriptor, maintenance, onCheckpoint) {
   migration.state = 'paused-recovery';
   migration.resumeFrom = 'quiesced';
   await writeDescriptor(root, descriptor);
+}
+
+async function finishRestoredCapture(root, context) {
+  const { turnOffCapture } = await import('./local-cutover-capture-repair.mjs');
+  if (await turnOffCapture(root, context, { locked: true })) throw refuse('cutover_capture_pending');
 }
 
 async function abort(root, descriptor, maintenance, onCheckpoint, env, context) {
@@ -295,6 +308,7 @@ async function abort(root, descriptor, maintenance, onCheckpoint, env, context) 
     descriptor.updatedAt = cutover.previousUpdatedAt;
     await writeDescriptor(root, descriptor, { preserveUpdatedAt: true });
   });
+  await finishRestoredCapture(root, context);
   await checkpoint('abort-restored');
   await reclaimMaintenance(root, maintenance);
   reclaimed.add('reclaim-maintenance');
@@ -330,6 +344,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
   return stateLock(join(root, '.cutover.lock'), async () => {
     await recoverCutoverLock(root);
     return withLocalLock(root, async updateChild => {
+      if (action !== 'abort') await checkChoices(root, context);
       const descriptor = await readDescriptor(root, { allowV2: true });
       if (descriptor?.state !== 'installed') throw refuse('cutover_installation_required');
       if (offeredDescriptor && JSON.stringify(descriptor) !== JSON.stringify(offeredDescriptor)) throw refuse('cutover_busy');
@@ -366,7 +381,10 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         // Rollback can restore the bindings without opening the legacy store.
         // Reclaim and retirement separately validate every artifact they touch.
         if (migration) await abort(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint, env, context);
-        else if (!fresh) await reclaimPastAttempts(root, descriptor.database.path, null, onCheckpoint);
+        else if (!fresh) {
+          await finishRestoredCapture(root, context);
+          await reclaimPastAttempts(root, descriptor.database.path, null, onCheckpoint);
+        }
         if (fresh) {
           const { checkActivationClients } = await import('./local-cutover-release.mjs');
           await checkActivationClients({ root, descriptor, env, context });

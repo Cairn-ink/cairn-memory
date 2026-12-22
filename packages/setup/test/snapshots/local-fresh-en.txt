@@ -27,8 +27,10 @@ Claude Code local capture: on by default. Conversation text from this tool's
   its save time; this can include unrelated conversations and miss other
   conversations about the same subject. To remove one, use raw list, then raw
   delete <conversation-id> (preview); add --yes to delete. Turn off with setup
-  --local --no-capture or config --local-capture off; turn on with config
-  --local-capture on.
+  --local --no-capture or config --local-capture off. If you chose off on first
+  install, turn it on with setup --local --capture. Otherwise, before
+  upgrading, you can turn capture back on with config --local-capture on. After
+  upgrading, you cannot turn it back on.
 Claude Code local capture: on (on). Raw cap: 200,000,000 bytes.
 Codex local capture: on by default. Conversation text from this tool's sessions
   on this computer is saved as plaintext Raw in the local store, without a key
@@ -37,8 +39,10 @@ Codex local capture: on by default. Conversation text from this tool's sessions
   this can include unrelated conversations and miss other conversations about
   the same subject. To remove one, use raw list, then raw delete
   <conversation-id> (preview); add --yes to delete. Turn off with setup --local
-  --no-capture or config --local-capture off; turn on with config
-  --local-capture on.
+  --no-capture or config --local-capture off. If you chose off on first
+  install, turn it on with setup --local --capture. Otherwise, before
+  upgrading, you can turn capture back on with config --local-capture on. After
+  upgrading, you cannot turn it back on.
 Codex: approve the new entries in /hooks.
 Codex local capture: on (on). Raw cap: 200,000,000 bytes.
 Codex: approve the new entries in /hooks.

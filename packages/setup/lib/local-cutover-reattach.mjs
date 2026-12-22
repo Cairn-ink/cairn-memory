@@ -4,7 +4,7 @@ import { observedVector, registerClaude } from './local-claude.mjs';
 import { checkCodexLock, registerCodex } from './local-codex.mjs';
 import { dirname, join } from 'node:path';
 import { beginOperation, executableFor, ownedLocalTree, readDescriptor, recordClient, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
-import { finishCaptureSetup } from './local-capture.mjs';
+import { checkChoices, finishCaptureSetup } from './local-capture.mjs';
 import { activeSetupClients } from './local-mode.mjs';
 import { checkCoreLocalConfig, engineBaseId, installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
@@ -75,6 +75,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     }
   }
   async function readCurrent(expected = descriptor) {
+    await checkChoices(root, context);
     const current = await readDescriptor(root, { allowV2: true });
     if (JSON.stringify(current) !== JSON.stringify(expected)) throw recovery();
     const observed = await readLocalRepair(root, current);

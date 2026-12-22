@@ -160,6 +160,9 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
   const { migration } = descriptor, { cutover } = migration;
   const record = await legacyRecord(root, client, cutover, maintenance);
   const { saved, request, paused } = record;
+  const { captureSettings, mayEnable } = await import('./local-capture.mjs');
+  const enabled = mayEnable(await captureSettings(root), client, { current: true, live: true });
+  stageOnly ||= !enabled;
   // The standalone migration command retains its original admission check.
   // Release confirmation has already checked consent at the installation level.
   if (env && Object.hasOwn(env, request.providerApiKeyEnv)) throw refuse('cutover_capture_changed');
@@ -200,11 +203,12 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     const path = join(directory, 'binding.json');
     if (current.stage === 'capture-armed') {
       const binding = trustedBinding(parseStrictJSON(await privateRead(path)), directory);
-      if (binding.phase !== 'armed' || before.text !== current.published || binding.executable !== executable ||
+      if (enabled && binding.phase !== 'armed' || before.text !== current.published || binding.executable !== executable ||
           binding.database !== captureTargetFor(cutover.sourcePath, cutover.attemptId)) throw refuse('cutover_capture_changed');
       const actual = await captureStoreIdentity(binding.database);
       if (actual.device !== binding.device || actual.inode !== binding.inode) throw refuse('cutover_target_changed');
       captureAdapter(binding).check();
+      if (!enabled) await writeBinding(directory, { ...binding, phase: 'staged' });
       return { state: 'capture-armed', client, generation: current.generation, targetPath: binding.database };
     }
 
@@ -220,16 +224,19 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     await syncDirectory(record.directory);
     const alreadyArmed = await privateRead(path, { missing: true }) === text({ ...binding, phase: 'armed' });
     if (alreadyArmed && current.stage !== 'capture-native-published') throw refuse('cutover_capture_changed');
-    if (!alreadyArmed) await writeBinding(directory, binding);
+    if (!alreadyArmed || !enabled) await writeBinding(directory, binding);
     await advance('capture-binding-staged');
     await reattest();
     if (before.text === current.original) await nativeWrite(current.settings, current.published, before, request);
-    if (!stageOnly) await reattest();
     const published = await nativeSnapshot(current.settings, request);
     if (published.text !== current.published || !matchesSettings(published, current)) throw refuse('cutover_capture_changed');
     current.publishedMode = published.mode;
     await advance('capture-native-published');
     if (stageOnly) return { state: 'capture-native-published', client };
+    // The checkpoint may outlive the source lease or the settings snapshot.
+    await reattest();
+    const latest = await nativeSnapshot(current.settings, request);
+    if (latest.text !== current.published || !matchesSettings(latest, current)) throw refuse('cutover_capture_changed');
     await writeBinding(directory, { ...binding, phase: 'armed' });
     await advance('capture-armed');
     return { state: 'capture-armed', client, generation: current.generation, targetPath: target };

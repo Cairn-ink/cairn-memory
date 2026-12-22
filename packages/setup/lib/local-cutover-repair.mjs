@@ -9,7 +9,7 @@ import { engineBaseId, installEngine, readBundledCoreLocal } from './local-engin
 import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
 import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './local-cutover-command.mjs';
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
-import { finishCaptureSetup } from './local-capture.mjs';
+import { checkChoices, finishCaptureSetup } from './local-capture.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
 import { activationVector, chooseProviderConsent, recordProviderConsent, showProviderAgreementAfterUpgrade, showProviderDisclosure } from './local-cutover-release.mjs';
 import { readLocalRepair, upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
@@ -29,6 +29,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
   let repair = await readLocalRepair(root, descriptor);
   async function withCurrent(expected, work) {
     return withLocalLock(root, async onChild => {
+      await checkChoices(root, context);
       const current = await readDescriptor(root, { allowV2: true });
       if (JSON.stringify(current) !== JSON.stringify(expected)) throw recovery();
       const observed = await readLocalRepair(root, current);

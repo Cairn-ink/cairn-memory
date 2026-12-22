@@ -1801,7 +1801,7 @@
   },
   {
     "path": "packages/setup/lib/local-capture.mjs",
-    "source": "import { mkdir, open, rename, lstat, readdir, rm } from 'node:fs/promises'",
+    "source": "import { link, mkdir, mkdtemp, open, rename, lstat, readdir, rm, rmdir, unlink } from 'node:fs/promises'",
     "reason": "Installer metadata filesystem import; only settings, Codex support stub and capture request temps use exclusive create behind store/sidecar and private-directory checks."
   },
   {
@@ -1818,6 +1818,26 @@
     "path": "packages/setup/lib/local-capture.mjs",
     "source": "temporary => open(temporary, 'wx', 0o600), JSON.stringify(request) + '\\n');",
     "reason": "Sensitive installer capture request metadata temp, exclusively created 0600 in an owner-checked 0700 directory with cleanup; canonical store/sidecar aliases refused."
+  },
+  {
+    "path": "packages/setup/lib/local-launcher.mjs",
+    "source": "import { linkSync, lstatSync, renameSync, unlinkSync } from 'node:fs'",
+    "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
+  },
+  {
+    "path": "packages/setup/lib/local-launcher.mjs",
+    "source": "import { constants } from 'node:fs'",
+    "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
+  },
+  {
+    "path": "packages/setup/lib/local-launcher.mjs",
+    "source": "import { lstat, open, realpath } from 'node:fs/promises'",
+    "reason": "Opens only the private installation record, never a store."
+  },
+  {
+    "path": "packages/setup/lib/local-launcher.mjs",
+    "source": "const file = await open(join(root, 'installation.json'), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);",
+    "reason": "Opens only the private installation record, never a store."
   },
   {
     "path": "adapters/mcp/local-daemon-identity.mjs",
@@ -2095,8 +2115,18 @@
     "reason": "macOS cutover retirement: path metadata, hard link and rename/unlink of store pathnames only; no file descriptor is opened on a SQLite file."
   },
   {
+    "path": "packages/setup/lib/local-cutover-detach.mjs",
+    "source": "import { readdir } from 'node:fs/promises'",
+    "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
+  },
+  {
     "path": "packages/setup/lib/local-cutover-release.mjs",
     "source": "import { lstat, readdir } from 'node:fs/promises'",
+    "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
+  },
+  {
+    "path": "packages/setup/lib/local-purge.mjs",
+    "source": "import { link, lstat, mkdir, readdir, rmdir, unlink } from 'node:fs/promises'",
     "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
   },
   {

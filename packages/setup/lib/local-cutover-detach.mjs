@@ -1,7 +1,9 @@
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { clearPositions } from './local-capture.mjs';
 import { SetupError } from './errors.mjs';
 import { captureTargetFor, cutoverId } from './local-cutover-journal.mjs';
-import { boundedJSON, parseStrictJSON } from './local-descriptor.mjs';
+import { boundedJSON, canonicalPath, ownedDirectory, parseStrictJSON } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const recovery = () => new SetupError('local_recovery_required', 2);
@@ -12,14 +14,46 @@ const command = (node, executable, directory, event) => [
   'hook', '--installation', directory, '--event', event,
 ].map(quote).join(' ');
 
-async function activeCaptureRecord(root, maintenance, descriptor, client) {
+export async function generations(home) {
+  const { privateRead } = await cutoverImport('state');
+  const armed = [];
+  if (!await ownedDirectory(home, { missing: true })) return armed;
+  if (await canonicalPath(home) !== home) throw new Error('unsafe_path');
+  for (const name of await readdir(home)) {
+    if (!name.startsWith('core-')) continue;
+    const directory = join(home, name);
+    await ownedDirectory(directory);
+    const path = join(directory, 'binding.json');
+    const text = await privateRead(path, { missing: true });
+    if (text === undefined) continue;
+    const binding = JSON.parse(text);
+    if (binding.phase === 'armed') armed.push({ binding, path });
+  }
+  return armed;
+}
+
+async function activeCaptureRecord(root, maintenance, descriptor, client, stopping) {
   const journal = await boundedJSON(join(maintenance, 'capture-' + client + '.json'), 8 * 1024 * 1024, { privateFile: true })
     .catch(error => { if (error.code !== 'ENOENT') throw error; });
-  if (!journal) return;
+  // Hooks consult binding.json directly. A lost journal is not proof that
+  // capture is disabled, nor may one journal authorize another generation.
+  const home = join(root, 'capture', client);
+  if (await ownedDirectory(join(root, 'capture'), { missing: true }) &&
+      await ownedDirectory(home, { missing: true })) {
+    const generations = (await readdir(home)).filter(name => name.startsWith('core-'));
+    // A stop already staged every generation. A surviving journal can
+    // remove its own hooks, but with none we cannot attest to that cleanup.
+    if ((!stopping || !journal) && generations.some(name => name !== 'core-' + journal?.generation)) throw recovery();
+    if (!journal) {
+      const legacy = await boundedJSON(join(home, 'installation.json'), 65536, { privateFile: true });
+      if (legacy?.phase !== 'disabled' || legacy.request?.installationDirectory !== home) throw recovery();
+    }
+  }
+  if (journal === undefined) return;
   const { cutover } = descriptor.migration;
   if (journal.version !== 'capture-activation-v1' || journal.client !== client ||
       journal.attempt !== cutover.attemptId || !cutoverId(journal.generation) ||
-      journal.stage !== 'capture-armed') throw recovery();
+      !['capture-armed', 'capture-native-published'].includes(journal.stage)) throw recovery();
   const legacy = join(root, 'capture', client), directory = join(legacy, 'core-' + journal.generation);
   const legacyPath = join(legacy, 'installation.json');
   const original = await boundedJSON(legacyPath, 65536, { privateFile: true });
@@ -96,8 +130,8 @@ function mergePublishedHooks(current, published, events, binding, directory, nod
   return changed ? JSON.stringify(config, null, 2) + '\n' : current;
 }
 
-export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous }) {
-  const record = await activeCaptureRecord(root, maintenance, descriptor, client);
+export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous, stopping = false, publish }) {
+  const record = await activeCaptureRecord(root, maintenance, descriptor, client, stopping);
   if (!record) return { status: 'disabled' };
   const { journal, request, directory, target, legacy } = record;
   if (nativePath && await nativePath() !== journal.settings) throw recovery();
@@ -114,8 +148,10 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
           binding.authority.storeId !== cutover.source.storeId || binding.sourceRoot !== request.sourceRoot ||
           binding.authority.namespace.ownerId !== descriptor.ownerId ||
           (binding.authority.namespace.projectId || null) !== descriptor.projectId) throw recovery();
-      const { device, inode } = await captureStoreIdentity(target);
-      if (device !== binding.device || inode !== binding.inode) throw recovery();
+      if (!stopping) {
+        const { device, inode } = await captureStoreIdentity(target);
+        if (device !== binding.device || inode !== binding.inode) throw recovery();
+      }
       const enable = enabled ?? binding.phase === 'armed';
       const before = await nativeSnapshot(journal.settings, request);
       let after;
@@ -128,10 +164,12 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
       }
       if (binding.phase === 'armed' && (!enable || desired.executable !== binding.executable))
         await privateWrite(path, JSON.stringify({ ...binding, phase: 'staged' }) + '\n');
+      if (enable && binding.phase !== 'armed') await clearPositions(join(legacy, 'state'));
+      if (enable) await publish?.();
       if (after !== before.text) await nativeWrite(journal.settings, after, before, request);
       if (enable && (binding.phase !== 'armed' || desired.executable !== binding.executable))
         await privateWrite(path, JSON.stringify({ ...binding, executable: desired.executable, phase: 'armed' }) + '\n');
-      return enable ? { status: 'active', request } : { status: 'disabled' };
+      return enable ? { status: 'active', request } : { status: 'disabled', staged: true };
     }));
 }
 

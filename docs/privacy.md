@@ -102,6 +102,24 @@ startup behavior using synthetic data only.
 
 ### Local mode on the current engine
 
+When setup turns saving on, it edits the tool's settings file (`settings.json` for Claude Code, `hooks.json` for Codex) and keeps a private copy in `~/.cairn-memory`, readable only by you. The copy includes any keys stored in that file. It stays after `uninstall --local`. `uninstall --local --purge-config` removes it.
+
+Outside a pending upgrade, `setup --local --no-capture` and
+`config --local-capture off` turn saving off before or after upgrading.
+Without `--client`, this covers both tools, including tools you add later.
+After you turn saving off for either tool, setup leaves the other tool as it is.
+A tool already saving keeps saving. A new or returning tool waits for you to
+turn saving on. If an upgrade is waiting for confirmation, Cairn tells you
+when saving is not off yet and remembers your choice. Saving will be off
+when the upgrade finishes. Text you type while saving is off is not saved
+later. Neither is a message that was not saved yet when you turned saving off.
+With the previous engine, a conversation you branch is read from its beginning,
+including text typed while saving was off. In Claude Code, reopen the conversation to resume saving. Codex resumes at the next prompt.
+If you chose off on first install, request saving with `setup --local --capture`
+without `--client` or answer `y` at the prompt. Otherwise, before upgrading,
+you can use `config --local-capture on`. Once you turn saving off on the
+current engine, you cannot turn it back on.
+
 On Linux and macOS, a fresh `setup --local` with the default store and working
 automatic capture normally upgrades in one run. There is no separate confirmation
 or chance to abort that automatic upgrade. The previous engine can run during setup.
@@ -112,7 +130,7 @@ A fresh install stays on the previous engine if you use `--no-capture` or
 find capture blocked, or encounter a failed upgrade. You can also stay on the
 previous engine if the first install was interrupted or failed, or if Codex
 is still awaiting format verification. If the first install fails and you uninstall,
-a plain reinstall (neither `--capture` nor `--no-capture`) keeps the previous
+a reinstall without either capture flag or a `y` answer keeps the previous
 engine. If you opted out, saving stays off even after a failed attempt to enable it.
 If the previous engine can see `OPENAI_API_KEY`, it may send memory and search
 text to OpenAI regardless of recorded consent. `recall_memory` may also send

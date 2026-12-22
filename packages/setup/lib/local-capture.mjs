@@ -1,5 +1,8 @@
 // Installer orchestration only. Authority, hook merging and capture belong to
 // the installed engine; keep its identity and pinned runtime across uninstall.
+import { randomUUID } from 'node:crypto';
+import { LOCAL_CAPTURE_FLAG } from './constants.mjs';
+import { cutoverImport } from './local-cutover-runtime.mjs';
 import { spawn } from 'node:child_process';
 import { link, mkdir, mkdtemp, open, rename, lstat, readdir, rm, rmdir, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -54,6 +57,7 @@ async function atomicMetadata(path, database, create, text) {
   }
 }
 async function save(root, settings, database) {
+  if (Buffer.byteLength(JSON.stringify(settings, null, 2) + '\n') > 65536) fail();
   await atomicMetadata(file(root), database,
     temporary => open(temporary, 'wx', 0o600), JSON.stringify(settings, null, 2) + '\n');
 }
@@ -125,7 +129,7 @@ async function invoke(root, receipt, args, context) {
 export async function codexCaptureNeedsQualification(root, context, { requireQualified = false } = {}) {
   if ((context.platform ?? process.platform) !== 'linux') return false;
   const receipt = (await captureSettings(root)).clients.codex;
-  if (!receipt?.enabled) return false;
+  if (!receipt?.enabled || receipt.retry) return false;
   const packageRoot = engineRoot(root, receipt);
   const qualification = pathToFileURL(join(packageRoot, 'integrations/codex/qualification.mjs')).href;
   const status = pathToFileURL(join(packageRoot, 'integrations/client/raw/local-codex-qualification.mjs')).href;
@@ -203,26 +207,109 @@ async function requestFor(root, descriptor, client, receipt, context) {
     rawMode: 'local-plain-v1', rawCapBytes: RAW_CAP, dailyCap: 1000, providerApiKeyEnv: 'OPENAI_API_KEY',
     interpretationConsent: false, plaintextRawConsent: true, foregroundConsent: true };
 }
-export const captureRequested = (enabled, receipt) => enabled ?? receipt?.enabled ?? true;
-// A failed first install may have recorded the choice before installing an
-// engine. Persist it before uninstall replaces the only setup checkpoint.
-export async function retainPendingOptOut(root, descriptor) {
+const tools = ['claude', 'codex'];
+export const label = client => client === 'claude' ? 'Claude Code' : 'Codex';
+
+function preference(settings, descriptor, client) {
+  if (settings.clients[client]) return settings.clients[client];
+  const desired = descriptor.operation?.checkpoints[client]?.desired;
+  return settings.clients[client] = {
+    enabled: true, noticed: false,
+    engineId: descriptor.migration?.sourceEngineId ?? descriptor.engine?.id ?? desired?.engineId,
+    node: descriptor.node ?? desired?.node ?? process.execPath,
+  };
+}
+
+// A retry describes publication, never consent. Only an explicit choice
+// replaces the token, including a repeated choice of the same value.
+export async function recordCaptureChoice(root, descriptor, settings, clients, enabled, { first = false, context } = {}) {
+  // A request without --client also answers for a tool that was never
+  // connected. It keeps waiting for its own request and no longer counts as off.
+  const waiting = enabled && context?.unscoped ? tools.filter(client => !clients.includes(client) &&
+    settings.clients[client]?.placeholder && !descriptor.clients[client]) : [];
+  for (const client of [...clients, ...waiting]) {
+    const missing = !settings.clients[client];
+    const entry = preference(settings, descriptor, client);
+    if (!engineIdPattern.test(entry.engineId) || !validPath(entry.node)) fail();
+    if (missing && !descriptor.clients[client]) entry.placeholder = true;
+    if (first) entry.currentOnly = true;
+    entry.enabled = enabled;
+    entry.decision = randomUUID();
+    if (waiting.includes(client)) entry.retry = true;
+    else delete entry.retry;
+  }
+  await save(root, settings, descriptor.database.path);
+  if (context?.choices) for (const client of [...clients, ...waiting]) context.choices[client] = settings.clients[client].decision;
+}
+
+export async function rememberChoices(root) {
+  const { clients } = await captureSettings(root);
+  return Object.fromEntries(tools.map(client => [client, clients[client]?.decision]));
+}
+
+export async function checkChoices(root, context) {
+  if (!context?.choices) return;
+  const { clients } = await captureSettings(root);
+  if (tools.some(client => clients[client]?.decision !== context.choices[client])) {
+    const first = Object.values(clients).some(receipt => receipt.currentOnly);
+    const advice = context.progress?.localCutover ? 'local_capture_after_upgrade' :
+      first ? 'local_capture_use_setup' : 'local_capture_legacy_off';
+    throw new SetupError(advice, 2);
+  }
+}
+
+export function mayEnable(settings, client, { explicit = false, current = false, live = false, first = false } = {}) {
+  const entry = settings.clients[client];
+  if (entry?.enabled === false) return explicit && !current;
+  if (explicit || live) return true;
+  return !entry?.retry && !first && !Object.values(settings.clients).some(item => item.currentOnly || !item.enabled);
+}
+
+export async function keepCaptureOff(root, descriptor, settings, client) {
+  const receipt = preference(settings, descriptor, client);
+  receipt.retry = true;
+  await save(root, settings, descriptor.database.path);
+}
+
+export async function clearPositions(state) {
+  if (!await ownedDirectory(state, { missing: true })) return;
+  for (const name of ['sessions', 'starts']) {
+    const directory = join(state, name);
+    if (!await ownedDirectory(directory, { missing: true })) continue;
+    for (const entry of await readdir(directory)) if (!entry.endsWith('.lock')) await unlink(join(directory, entry));
+  }
+}
+
+export async function legacyCaptureRecord(root, client) {
+  const directory = join(root, 'capture', client);
+  if (!await ownedDirectory(directory, { missing: true })) return;
+  if (await canonicalPath(directory) !== directory) fail();
+  const record = await boundedJSON(join(directory, 'installation.json'), 65536, { privateFile: true })
+    .catch(error => { if (error.code !== 'ENOENT') throw error; });
+  if (record && (record.version !== 'local-raw-installation-v1' || record.request?.installationDirectory !== directory ||
+      record.request.client !== (client === 'claude' ? 'claude-code' : client))) fail();
+  return record;
+}
+
+export async function disableLegacy(root, client, receipt, context) {
+  const installation = join(root, 'capture', client);
+  if (!await exists(cli(root, receipt))) return 'missing';
+  const outcome = await invoke(root, receipt, ['disable', '--installation', installation], context);
+  if (outcome.status !== 'disabled') throw new SetupError('local_saving_pending', 2, { client: label(client) });
+  return 'disabled';
+}
+
+// Persist the reset before retiring the old installation. Setup may be
+// interrupted after publishing its new descriptor, or select only one tool.
+export async function retireCapturePreferences(root, descriptor) {
   const settings = await captureSettings(root);
-  for (const client of descriptor.operation.clients) {
-    const { engineId, node } = descriptor.operation.checkpoints[client].desired;
-    const receipt = settings.clients[client] ??= { noticed: false, engineId, node };
-    receipt.enabled = false;
-    receipt.currentOnly = true;
+  if (!Object.keys(settings.clients).length) return;
+  for (const receipt of Object.values(settings.clients)) {
+    Object.assign(receipt, { fresh: true, noticed: false });
   }
   await save(root, settings, descriptor.database.path);
 }
 
-export async function disableCapturePreference(root, descriptor, client) {
-  const settings = await captureSettings(root);
-  if (!settings.clients[client]?.enabled) return;
-  settings.clients[client].enabled = false;
-  await save(root, settings, descriptor.database.path);
-}
 // The legacy init DTO does not return an inode. Initialize under a private
 // name, pin that inode, then publish without replacing a concurrent first open.
 async function createFreshStore(root, receipt, context, database, fresh) {
@@ -251,7 +338,7 @@ export async function captureReady(root, clients, context, { handoffOnly = false
   const settings = await captureSettings(root);
   for (const { client } of clients) {
     const receipt = settings.clients[client];
-    if (!receipt?.enabled) return false;
+    if (!receipt?.enabled || receipt.retry) return false;
     const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)],
       { ...context, timeout: 10000 });
     if (outcome.status !== (receipt.currentOnly ? 'prepared' : 'active')) return false;
@@ -273,27 +360,45 @@ export async function configureCapture(root, descriptor, selected, context, { en
   // the same prohibition on publishing legacy hooks.
   currentOnly ||= Object.values(settings.clients).some(receipt => receipt.currentOnly);
   for (const client of selected) {
-    let receipt = settings.clients[client];
-    if (!receipt && uninstall) continue;
-    if (!uninstall && captureRequested(enabled, receipt)) await clientConfigDirectory(client, context.env);
-    receipt ??= settings.clients[client] = { enabled: !currentOnly, noticed: false, engineId: descriptor.engine.id, node: descriptor.node };
+    if (uninstall && (!settings.clients[client] || settings.clients[client].placeholder)) continue;
+    const record = await legacyCaptureRecord(root, client);
+    const live = !!context.registered?.[client] && ['active', 'rearm_required'].includes(record?.phase);
+    const explicit = enabled === true;
+    const enable = !uninstall && mayEnable(settings, client, { explicit, live, first: currentOnly });
+    if (enable) await clientConfigDirectory(client, context.env);
+    const receipt = preference(settings, descriptor, client);
+    if (!uninstall && (receipt.placeholder || !record)) {
+      receipt.engineId = descriptor.engine.id;
+      receipt.node = descriptor.node;
+      delete receipt.placeholder;
+    }
     if (currentOnly) receipt.currentOnly = true;
-    if (enabled !== undefined) receipt.enabled = enabled;
-    // Uninstall disables without changing the user's retained setup preference.
-    // Orphan recovery has no trusted store path. Disable retained hooks using
-    // their receipts, but never write metadata without a descriptor.
-    if (descriptor) await save(root, settings, descriptor.database.path);
+    if (!uninstall && receipt.fresh === true) {
+      receipt.engineId = descriptor.engine.id;
+      receipt.node = descriptor.node;
+      delete receipt.fresh;
+    }
+    const kept = !uninstall && !enable && receipt.enabled;
+    if (enable && record && (record.phase === 'disabling' || !receipt.enabled && record.phase !== 'disabled')) {
+      if (await disableLegacy(root, client, receipt, context) !== 'disabled') fail();
+    }
+    if (enable && explicit) await recordCaptureChoice(root, descriptor, settings, [client], true, { context });
+    else if (kept) await keepCaptureOff(root, descriptor, settings, client);
+    else if (descriptor && !uninstall) await save(root, settings, descriptor.database.path);
     const installation = join(root, 'capture', client);
     let outcome;
-    if (!uninstall && receipt.enabled && !receipt.noticed) {
+    if (enable && !receipt.noticed) {
       context.write(context.t(privacyShown ? 'local_capture_setup_notice' : 'local_capture_notice', {
         client: client === 'claude' ? 'Claude Code' : 'Codex',
       }));
       if (client === 'codex' && !context.requireActiveCapture) context.write(context.t('local_capture_codex_approval'));
       receipt.noticed = true; await save(root, settings, descriptor.database.path);
     }
-    if (uninstall || !receipt.enabled) {
-      outcome = await exists(join(installation, 'installation.json')) ?
+    if (!enable) {
+      // A partial first opt-in has no legacy hooks. Keep the prepared
+      // authority for the next explicit request. Disabling it is permanent.
+      const dormant = kept && currentOnly && record?.phase === 'prepared';
+      outcome = !dormant && record && (uninstall || record.phase !== 'disabled') ?
         await invoke(root, receipt, ['disable', '--installation', installation], context) : { status: 'disabled' };
     } else {
       const request = await requestFor(root, descriptor, client, receipt, context);
@@ -342,7 +447,7 @@ export async function configureCapture(root, descriptor, selected, context, { en
     }
     // Read the same cache-only observation as status, including after a failed
     // action. Never report capture from an intermediate action result.
-    if (!uninstall && receipt.enabled) {
+    if (enable) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
     if (receipt.currentOnly && outcome.status === 'prepared' && (client !== 'codex' ||
@@ -351,9 +456,11 @@ export async function configureCapture(root, descriptor, selected, context, { en
       continue;
     }
     const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
-    outcomes.push({ client, requested: !uninstall && receipt.enabled, prepared: outcome.status === 'prepared', ...summary });
+    outcomes.push({ client, requested: enable,
+      cannotPrepare: currentOnly && record?.phase === 'disabled',
+      offerCapture: kept ? currentOnly ? 'setup' : 'config' : undefined, prepared: outcome.status === 'prepared', ...summary });
     // A disable refusal must stop uninstall before engine/MCP detachment.
-    if ((uninstall || !receipt.enabled) && outcome.status !== 'disabled') fail();
+    if (!enable && outcome.status !== 'disabled') fail();
   }
   return outcomes;
 }
@@ -361,9 +468,26 @@ export async function configureCapture(root, descriptor, selected, context, { en
 export function finishCaptureSetup(outcomes, { write, t, progress, requireActiveCapture }, { upgrade = false } = {}) {
   // Repair and reattachment can only restore existing capture authority.
   if (requireActiveCapture && (!outcomes.length || outcomes.some(value => value.state !== 'on'))) {
-    write(t(outcomes.some(value => value.state === 'off') ? 'local_capture_after_upgrade' : 'local_capture_retry'));
+    const off = outcomes.filter(value => value.state === 'off');
+    if (off.length === 1 && outcomes.length > 1) {
+      write(t('local_capture_client_disabled', { client: off[0].client === 'claude' ? 'Claude Code' : 'Codex' }));
+    } else write(t(off.length ? 'local_capture_after_upgrade' : 'local_capture_retry'));
     return 2;
   }
+  const offers = outcomes.filter(value => value.offerCapture);
+  if (offers.length && !outcomes.some(value => value.failed)) {
+    for (const { client, offerCapture, cannotPrepare } of offers) {
+      if (cannotPrepare) write(t('local_capture_disabled_handoff'));
+      else if (offerCapture === 'unavailable') write(t('local_capture_client_disabled', { client: label(client) }));
+      else {
+        write(t('local_saving_kept', { client: label(client) }));
+        write.literal('npx @cairn-ink/memory ' + (offerCapture === 'setup' ?
+          `setup --local ${LOCAL_CAPTURE_FLAG}` : 'config --local-capture on --client ' + client));
+      }
+    }
+    return 0;
+  }
+  for (const outcome of outcomes) for (const line of outcome.advice ?? []) write(line);
   const inactive = outcomes.filter(value => value.requested && value.state !== 'on');
   const operatedOn = client => progress?.['local_' + client] || outcomes.some(outcome => outcome.client === client);
   const claude = operatedOn('claude'), codex = operatedOn('codex');
@@ -408,7 +532,7 @@ export async function captureSkippedOverLimitRecords(root, client) {
   return Math.min(total, Number.MAX_SAFE_INTEGER);
 }
 
-export function showCapture(client, outcome, { write, t, requireActiveCapture, platform = process.platform }, skippedOverLimitRecords = 0) {
+export function showCapture(client, outcome, { write, t, requireActiveCapture, advice, platform = process.platform }, skippedOverLimitRecords = 0) {
   const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
   if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
   // A retained older runtime may omit the DTO. Keep capture status waiting
@@ -423,14 +547,15 @@ export function showCapture(client, outcome, { write, t, requireActiveCapture, p
   const suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
   write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
   if (client === 'codex' && state !== 'off') {
-    if (!requireActiveCapture && macCodex) write(t('local_capture_codex_macos'));
-    if (!requireActiveCapture || state === 'on') write(t('local_capture_codex_approval'));
+    const advise = advice ? line => advice.push(line) : write;
+    if (!requireActiveCapture && macCodex) advise(t('local_capture_codex_macos'));
+    if (!requireActiveCapture || state === 'on') advise(t('local_capture_codex_approval'));
     if (verdict) {
       const status = ['qualified', 'pending', 'failed'].includes(verdict.status) ? verdict.status : 'pending';
       const reason = /^[a-z_]{1,64}$/.test(verdict.reason ?? '') ? verdict.reason : 'qualification_required';
       write(t('local_capture_qualification_status', { state: status, reason }));
-      if (!requireActiveCapture) write(t(waiting ? 'local_capture_qualification' : 'local_capture_last_qualified'));
-    } else if (!requireActiveCapture && !macCodex && outcome.reason === 'qualification_required') write(t('local_capture_qualification'));
+      if (!requireActiveCapture) advise(t(waiting ? 'local_capture_qualification' : 'local_capture_last_qualified'));
+    } else if (!requireActiveCapture && !macCodex && outcome.reason === 'qualification_required') advise(t('local_capture_qualification'));
   }
   return { state, reason, temporary: outcome.status === 'active' && outcome.qualification?.status === 'pending' };
 }
@@ -468,11 +593,28 @@ async function captureDisabled(root, client, context) {
     return true;
   } catch { return false; }
 }
+// The hook accepts future fields, even if the installer cannot edit them.
+export async function currentSavingStatus(root, client, { t, write }) {
+  const path = file(root);
+  try {
+    const { privateRead } = await cutoverImport('state');
+    const text = await privateRead(path, { missing: true });
+    if (text === undefined) return true;
+    const { version, clients } = JSON.parse(text);
+    if (version !== 1 || !clients || typeof clients !== 'object' || Array.isArray(clients)) fail();
+    if (!Object.hasOwn(clients, client)) return true;
+    if (typeof clients[client]?.enabled !== 'boolean') fail();
+    return clients[client].enabled;
+  } catch {
+    write.literal(t('local_saving_unreadable', { client: label(client), path }));
+  }
+}
+
 export async function captureStatus(root, client, context) {
   const receipt = (await captureSettings(root)).clients[client];
-  if (!receipt) return; // 0.6.5 descriptors retain their established status shape.
+  if (!receipt || receipt.placeholder) return; // 0.6.5 descriptors retain their established status shape.
   const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-  if (!receipt.enabled) {
+  if (!receipt.enabled || receipt.retry) {
     if (await captureDisabled(root, client, context)) showCapture(client, { status: 'disabled' }, context, skippedOverLimitRecords);
     else context.write(context.t('local_capture_disable_interrupted', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
     return;
@@ -480,4 +622,4 @@ export async function captureStatus(root, client, context) {
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
   showCapture(client, outcome, context, skippedOverLimitRecords);
 }
-export async function retainedCapture(root) { return Object.keys((await captureSettings(root)).clients).length > 0; }
+export async function retainedCapture(root) { return Object.values((await captureSettings(root)).clients).some(entry => !entry.placeholder); }

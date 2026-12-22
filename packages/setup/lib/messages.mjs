@@ -23,8 +23,8 @@ const localProviderDisclosure = {
   zh: `新版的本機引擎${upgradedProviderDisclosure.zh}\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。`,
 };
 const localCaptureSetupNotice = {
-  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides conversations with messages within 30 minutes of its save time; this can include unrelated conversations and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn saving off with setup --local --no-capture. On the current engine, back up data/cairn-capture-*.sqlite. After the upgrade, data/memory.sqlite is a retirement marker and saving cannot be turned back on if disabled. Only the previous engine supports config --local-capture off and on for older preferences.",
-  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。請用 setup --local --no-capture 關閉儲存。新版引擎請備份 data/cairn-capture-*.sqlite。升級後，data/memory.sqlite 只用來標記舊資料庫已停用，關閉儲存後無法重新開啟。只有舊引擎的既有偏好可用 config --local-capture off 和 on 調整。",
+  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides conversations with messages within 30 minutes of its save time; this can include unrelated conversations and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off. If you chose off on first install, turn it on with setup --local --capture. Otherwise, before upgrading, you can turn capture back on with config --local-capture on. After upgrading, you cannot turn it back on.",
+  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
 };
 
 export const messages = {
@@ -1792,12 +1792,52 @@ Object.assign(messages, {
     zh: "預覽不會開啟對話儲存。請移除 --dry-run 後重新執行安裝。",
   },
   "local_capture_no_clients": {
-    en: "Saving is off because no tools were selected. Run setup again and select a tool.",
-    zh: "未選擇工具，因此對話儲存仍關閉。請重新執行安裝並選擇工具。",
+    en: "No tools were selected. Run setup again and select a tool.",
+    zh: "未選擇工具。請重新執行安裝並選擇工具。",
   },
   "local_capture_disabled_handoff": {
     en: "Setup cannot restart automatic saving after the prepared installation was disabled. Use remember_memory to save individual memories.",
     zh: "準備好的擷取安裝已停用，安裝程式無法重新開啟自動儲存。請用 remember_memory 逐筆儲存記憶。",
+  },
+  "local_saving_setup_failed": {
+    en: "Conversation saving is off. The rest of setup did not finish.",
+    zh: "對話儲存已關閉，但其餘的安裝步驟沒有完成。",
+  },
+  "local_saving_pending": {
+    en: "Conversation saving for {client} could not be turned off yet. Your choice is saved. Run this again:",
+    zh: "{client} 的對話儲存還沒關成。你的選擇已經記下來，請再執行一次：",
+  },
+  "local_saving_not_recorded": {
+    en: "Your choice could not be saved, so nothing was changed. Run this again:",
+    zh: "無法記錄你的選擇，因此沒有變更任何東西。請再執行一次：",
+  },
+  "local_saving_kept": {
+    en: "Conversation saving stays off for {client} because you turned saving off earlier. To turn it on, run",
+    zh: "你之前關閉過對話儲存，所以 {client} 維持關閉。要開啟請執行",
+  },
+  "local_saving_unreadable": {
+    en: "Conversation saving is off for {client} because Cairn cannot read {path}. Restore or fix this file, then check the status again.",
+    zh: "Cairn 讀不到 {path}，所以 {client} 的對話儲存是關閉的。請還原或修好這個檔案，再看一次狀態。",
+  },
+  "local_saving_wait": {
+    en: "Waiting for {client} to finish saving the current message...",
+    zh: "正在等 {client} 存完目前這一則…",
+  },
+  "local_disable_abort": {
+    en: "An upgrade is waiting for confirmation, so saving cannot be turned off yet. Cancel the upgrade, then turn saving off:",
+    zh: "升級正在等待確認，現在還不能關閉對話儲存。請先取消升級，再關閉：",
+  },
+  "local_disable_finish": {
+    en: "The upgrade has already started, so saving cannot be turned off yet. Finish the upgrade, then turn saving off:",
+    zh: "升級已經開始，現在還不能關閉對話儲存。請先完成升級，再關閉：",
+  },
+  "local_location_used": {
+    en: "A previous installation used this location, so setup will not reuse it. Set CAIRN_MEMORY_HOME to a new folder and run setup again. Use the same setting for later cairn-memory commands.",
+    zh: "先前的安裝用過這個位置，安裝程式不會重用。請把 CAIRN_MEMORY_HOME 設成新的資料夾，再執行一次 setup。之後的 cairn-memory 指令也要帶同一個設定。",
+  },
+  "local_capture_client_disabled": {
+    en: "After the upgrade, saving cannot be turned back on for {client}. Use the memory tools to save individual memories.",
+    zh: "升級後無法為 {client} 重新開啟對話儲存。請改用記憶工具逐筆儲存記憶。",
   },
   "local_capture_after_upgrade": {
     en: "Conversation saving cannot be turned back on after the upgrade. Use the memory tools to save individual memories.",
@@ -1828,8 +1868,8 @@ Object.assign(messages, {
     zh: "要重新開啟對話儲存嗎？ (y/N) ",
   },
   "local_capture_use_setup": {
-    en: `Conversation saving is off. To turn it on with the current engine, run\nnpx @cairn-ink/memory setup --local ${LOCAL_CAPTURE_FLAG}`,
-    zh: `對話儲存已關閉。要在新版引擎上開啟，請執行\nnpx @cairn-ink/memory setup --local ${LOCAL_CAPTURE_FLAG}`,
+    en: `To turn on conversation saving with the current engine, run\nnpx @cairn-ink/memory setup --local ${LOCAL_CAPTURE_FLAG}`,
+    zh: `要在新版引擎上開啟對話儲存，請執行\nnpx @cairn-ink/memory setup --local ${LOCAL_CAPTURE_FLAG}`,
   },
   "local_fresh_privacy": {
     en: `${localPrivacyIntro.en}\nSetup installs the previous local engine with an empty store, then upgrades it to the current engine in the same run. If the upgrade cannot finish, setup keeps the previous engine and says so.\nUntil the upgrade finishes: ${legacyProviderDisclosure.en}\nAfter the upgrade, the local engine ${upgradedProviderDisclosure.en}`,
@@ -1854,6 +1894,10 @@ Object.assign(messages, {
     zh: `${localCaptureSetupNotice.zh}\n${legacyCutoverDisclosure.zh}`,
   },
   "local_capture_setup_notice": localCaptureSetupNotice,
+  "local_capture_upgrade_on_unavailable": {
+    "en": "This upgraded local installation cannot turn capture back on. To turn it off, run npx @cairn-ink/memory config --local-capture off.",
+    "zh": "這個本機安裝已升級，無法重新開啟擷取。若要關閉擷取，請執行 npx @cairn-ink/memory config --local-capture off。"
+  },
   "local_capture_setup_off": {"en": "{client}: conversation saving is OFF ({reason}).", "zh": "{client}：對話儲存已關閉（{reason}）。"},
   "local_capture_setup_waiting": {"en": "{client}: conversation saving is OFF ({reason}); saving starts automatically once background format qualification passes.", "zh": "{client}：對話儲存已關閉（{reason}）；背景格式驗證通過後會自動開始儲存。"},
   "local_capture_disable_interrupted": {"en": "{client} local capture: turning off was interrupted; run `npx @cairn-ink/memory config --local-capture off` again.", "zh": "{client} 本機擷取：關閉作業中斷；請再次執行 `npx @cairn-ink/memory config --local-capture off`。"},
@@ -1918,6 +1962,12 @@ Object.assign(messages, {
   "local_uninstall_plan": {"zh": "將先關閉擷取並移除 hooks，再解除所選工具的 cairn-local 連接；保留資料、擷取身分與綁定引擎。", "en": "Disable capture and remove its hooks, then detach cairn-local from the selected tools. Keep data, capture identity and its pinned runtime."},
   "local_uninstall_confirm": {"zh": "? 確定移除本機記憶設定嗎？(y/N) ", "en": "? Remove local memory setup? (y/N) "},
   "local_uninstall_done": {"zh": "✓ 已解除本機記憶連接。", "en": "✓ Local memory detached."},
+  "local_removed_marker": {"en": "  Removed: retired marker", "zh": "  已移除停用標記："},
+  "local_purge_remaining": {"en": "Remaining files and directories from the previous installation", "zh": "先前安裝留下的檔案與目錄"},
+  "local_purge_changed": {"en": "Cairn could not verify the previous installation’s files. Open an issue at the link below. Issues are public. Include only the diagnostic line below. Omit memories and file paths.\nhttps://github.com/Cairn-ink/cairn-memory/issues\n{diagnostic}", "zh": "Cairn 無法核對先前安裝的檔案。請到下列網址開 issue。issue 是公開的，只要附下面這一行診斷資訊，不要貼記憶內容或檔案路徑。\nhttps://github.com/Cairn-ink/cairn-memory/issues\n{diagnostic}"},
+  "local_purged": {"en": "Local memory is not installed.", "zh": "尚未安裝本機記憶。"},
+  "local_purge_detaching": {"en": "Local uninstall was interrupted. Run the following command to finish.", "zh": "本機解除安裝已中斷。請執行下列指令完成作業。"},
+  "local_purge_interrupted": {"en": "Local tools are detached. Run the following command to finish removing configuration.", "zh": "本機工具已解除連接。請執行下列指令，完成設定清除。"},
   "local_uninstall_receipt": {"zh": "  已移除：", "en": "  Removed:"},
   "local_uninstall_retained": {"zh": "無法證明所有工具都已解除連接，引擎保留。\n請檢查你使用的每個 Claude Code、Codex 設定目錄後，再手動移除。", "en": "The engine is retained because not every client home is proven detached.\nCheck every Claude Code and Codex home you use before removing it manually."},
   "local_data_kept": {"zh": "記憶資料會保留，確定不需要時可自行刪除。", "en": "Memory data is kept. You may delete it when you no longer need it."},

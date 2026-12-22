@@ -11,7 +11,7 @@ import { withCaptureBinding } from './capture-binding.mjs';
 import { dispatchCapture } from './capture-dispatch.mjs';
 import { fault, hookSelection } from './capture-input.mjs';
 import { loadIdentity, bindRoot, readSession, initializeSession } from './capture-state.mjs';
-import { markSessionStart, hasSessionStart, readSessionStartAttempt, sessionStartSource, writeSessionStartAttempt } from './capture-start.mjs';
+import { markSessionStart, readSessionStart, zeroStartSources } from './capture-start.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource } from './capture-source.mjs';
 import { advanceCapture } from './capture-progress.mjs';
 
@@ -64,7 +64,18 @@ async function markUsed(directory) {
   }
 }
 
-async function capture(binding, legacy, input, operation) {
+async function savingAllowed(legacy, client) {
+  try {
+    const text = await privateRead(join(legacy, '../../capture-settings.json'), { missing: true });
+    if (text === undefined) return true;
+    const { version, clients } = JSON.parse(text);
+    if (version !== 1 || !clients || typeof clients !== 'object' || Array.isArray(clients)) return false;
+    const name = client === 'claude-code' ? 'claude' : client;
+    return !Object.hasOwn(clients, name) || clients[name]?.enabled === true;
+  } catch { return false; }
+}
+
+async function capture(binding, legacy, input, operation, allowed) {
   const { client } = binding.authority;
   if (client === 'claude-code' && input.headless) return { status: 'ready', reason: 'headless_skipped' };
   const context = hookSelection(input.payload, input.event, client);
@@ -73,14 +84,19 @@ async function capture(binding, legacy, input, operation) {
   const options = { authority: binding.authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') };
   const identity = await loadIdentity(options, context, operation);
   try {
+    // A start that can never read from byte 0 records that before any check
+    // that could fail, so an earlier zero-start for this key cannot survive it.
+    if (claudeStart && !zeroStartSources.includes(context.source)) await markSessionStart(identity, context, { sessionStart: true });
     const runtime = await openBoundAdapter(binding, operation);
     try { runtime.check(identity.wireSessionId); }
     catch (error) {
-      if (claudeStart && error.code === 'storage_busy') {
-        try {
-          const present = await sourcePresent(binding, context.sourcePath, true);
-          await writeSessionStartAttempt(identity, sessionStartSource(identity, context), present ? 'present' : 'fresh');
-        } catch { /* A failed permission probe grants no capture authority. */ }
+      // The read-only SQLite probe can also surface SQLITE_BUSY directly. A busy
+      // start never earns a zero-start; it records an end-of-file start so the
+      // session is not refused later for lacking a start record.
+      if (claudeStart && (error.code === 'storage_busy' ||
+          error.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5)) {
+        try { await markSessionStart(identity, context, { sessionStart: true, busy: true }); }
+        catch { /* A failed permission probe grants no capture authority. */ }
       }
       throw error;
     }
@@ -90,29 +106,28 @@ async function capture(binding, legacy, input, operation) {
       return { status: 'blocked', reason: 'capture_refused' };
     }
     operation.check();
-    const present = await sourcePresent(binding, context.sourcePath, claudeStart);
+    const present = await sourcePresent(binding, context.sourcePath, client === 'claude-code');
     context.pluginRoot = client === 'claude-code' ? binding.supportPath : null;
     context.formatAuthority = client === 'codex' ? await codexFormat(binding.supportPath, context, operation.signal) : null;
     await bindRoot(options, identity, initialize, operation);
     return await captureLock(identity.lockPath, async () => {
       runtime.check(identity.wireSessionId);
       operation.check();
+      // A missing source must not consume a cursor's one-time block retry.
+      if (!present && !initialize && await privateRead(identity.cursorPath, { missing: true }) !== undefined) {
+        return { status: 'blocked', reason: 'ENOENT' };
+      }
       let cursor = await readSession(identity, client);
       if (!present) {
-        if (!cursor) await markSessionStart(identity, context);
+        if (!cursor) await markSessionStart(identity, context, { sessionStart: claudeStart, zero: claudeStart });
         return { status: 'ready' };
       }
       let fromStart = false;
       if (!initialize && !cursor) {
         if (client !== 'claude-code') fault('state_invalid');
-        fromStart = await hasSessionStart(identity, context);
-        if (!fromStart) {
-          const attempt = await readSessionStartAttempt(identity, context);
-          if (attempt === 'fresh') {
-            await markSessionStart(identity, context, { recovery: true });
-            fromStart = true;
-          } else if (attempt !== 'present') fault('state_invalid');
-        }
+        const start = await readSessionStart(identity, context);
+        if (!start) fault('state_invalid');
+        fromStart = start === 'zero';
       }
       const bytes = sourceBudget(operation), opened = await openWorkerSource(context, operation, bytes);
       try {
@@ -120,7 +135,10 @@ async function capture(binding, legacy, input, operation) {
         if (cursor) await verifyCursorSource(identity, opened, cursor);
         else {
           const size = await sourceSize(opened);
-          if (!fromStart && !await completeBoundary(opened, size)) return { status: 'waiting', reason: 'partial_record' };
+          if (!fromStart && !await completeBoundary(opened, size)) {
+            if (claudeStart) await markSessionStart(identity, context, { sessionStart: true });
+            return { status: 'waiting', reason: 'partial_record' };
+          }
           const offset = fromStart ? 0 : size;
           cursor = { version: 'local-raw-cursor-v1', sessionKey: identity.sessionKey, wireSessionId: identity.wireSessionId,
             authorityCommitment: identity.authorityCommitment, epoch: 0, offset, issuedOrdinal: 0,
@@ -131,7 +149,7 @@ async function capture(binding, legacy, input, operation) {
           await initializeSession(identity, cursor);
         }
         if (initialize) return cursor.blockedReason ? { status: 'blocked', reason: cursor.blockedReason } : { status: 'ready' };
-        return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes,
+        return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes, allowed,
           dispatch: (selection, message, recovering) => runtime.run(selection.sessionId, async ({ service, scope }) => {
             await markUsed(input.directory);
             const result = await dispatchCapture(service, scope, selection, message, operation.signal, recovering);
@@ -167,7 +185,11 @@ export async function runBoundCapture(input, signal) {
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
-      (binding, legacy) => capture(binding, legacy, input, operation));
+      async (binding, legacy) => {
+        const allowed = () => savingAllowed(legacy, binding.authority.client);
+        if (!await allowed()) return { status: 'disabled' };
+        return capture(binding, legacy, input, operation, allowed);
+      });
   } catch (error) {
     return { status: 'blocked', reason: error.reason ?? error.code ?? 'authority_changed' };
   } finally {

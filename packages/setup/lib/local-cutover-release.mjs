@@ -260,12 +260,12 @@ export async function confirmActivation({ root, maintenance, descriptor, manifes
   const clients = await checkActivationClients({ root, descriptor, env, context, target,
     resume: !!receipt });
   const notify = state => onCheckpoint(state, structuredClone(cutover));
-  const { captureSettings } = await import('./local-capture.mjs');
+  const { captureSettings, mayEnable } = await import('./local-capture.mjs');
   const settings = await captureSettings(root);
   const captureClients = [];
   for (const { name } of clients) {
     if (await privateRead(join(maintenance, name + '.json'), { missing: true }) !== undefined) captureClients.push(name);
-    else if (settings.clients[name]?.currentOnly && settings.clients[name].enabled) throw refuse('cutover_capture_pending');
+    else if (settings.clients[name]?.currentOnly && settings.clients[name].enabled && !settings.clients[name].retry) throw refuse('cutover_capture_pending');
   }
   const handoff = (client, stagedStore, checkSource, stageOnly) => activateCapture({
     root, maintenance, descriptor, manifest, client, reattest: checkSource, stagedStore, stageOnly, onCheckpoint,
@@ -314,7 +314,10 @@ export async function confirmActivation({ root, maintenance, descriptor, manifes
     await notify('activation-backup-removed');
     await advance('reclaimed', 'activation-reclaimed');
   }
-  for (const client of captureClients) await handoff(client, { target, identity }, checkTarget, false);
+  for (const client of captureClients) {
+    const enabled = mayEnable(settings, client, { current: true, live: true });
+    await handoff(client, { target, identity }, checkTarget, !enabled);
+  }
   await checkLauncher(root, maintenance);
   if (receipt.phase !== 'active') await advance('active', 'activation-active');
   if (descriptor.engine.id !== active.engine.id) await writeDescriptor(root, active);

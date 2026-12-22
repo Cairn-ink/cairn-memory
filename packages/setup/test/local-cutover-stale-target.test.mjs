@@ -103,7 +103,14 @@ test('plain setup re-prepares a verified stale target and leaves it unconfirmed'
     const { status, lines, output } = run(f, [...setup, ...flags]);
     assert.equal(status, 0, output);
     assert.ok(lines.includes(verified), output);
-    assert.deepEqual(snapshot(...paths), before);
+    if (flags.includes('--no-capture')) {
+      const settings = join(f.root, 'capture-settings.json');
+      const { clients } = JSON.parse(readFileSync(settings, 'utf8'));
+      assert.equal(clients.claude.enabled, false);
+      assert.equal(clients.codex.enabled, false);
+      const other = ([path]) => path !== settings;
+      assert.deepEqual(snapshot(...paths).filter(other), before.filter(other));
+    } else assert.deepEqual(snapshot(...paths), before);
   }
   await assertReprepared(f, old);
 });

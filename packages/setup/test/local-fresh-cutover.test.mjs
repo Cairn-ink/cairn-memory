@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -14,7 +16,7 @@ import { message } from '../lib/messages.mjs';
 import { wrapLine } from '../lib/output.mjs';
 import { engineCacheComplete, skipMissingEngineCache } from './engine-cache.mjs';
 import { assertFixtureClients, fixtureBinaryGuard } from './fixture-clients.mjs';
-import { claude, codex, confirm, installer as sourceInstaller, launch, linux, operator as runInstaller, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
+import { claude, codex, confirm, installer as sourceInstaller, launch, linux, operator as runInstaller, prepare, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
 
 const installer = process.env.CAIRN_SETUP_TEST_PACKAGE
   ? join(process.env.CAIRN_SETUP_TEST_PACKAGE, 'bin/memory.mjs') : sourceInstaller;
@@ -331,7 +333,7 @@ function betweenSteps(f, change, code) {
   writeFileSync(preload, `
     import promises from 'node:fs/promises';
     import { readFileSync, writeFileSync, existsSync, copyFileSync, renameSync } from 'node:fs';
-    import { randomUUID } from 'node:crypto';
+    import { createHash, randomUUID } from 'node:crypto';
     import { syncBuiltinESMExports } from 'node:module';
     const root = ${JSON.stringify(f.root)}, marker = ${JSON.stringify(marker)};
     const rm = promises.rm;
@@ -1212,4 +1214,536 @@ test('an explicit engine retry keeps the capture flag and has one next step', li
   assert.equal(output.split('npx @cairn-ink/memory setup --local').length, 2, output);
   operator(f, enableCapture);
   assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
+});
+
+const disableSetup = [...setup, '--no-capture'];
+const disableConfig = ['config', '--local-capture', 'off'];
+const settingsFile = f => join(f.root, 'capture-settings.json');
+const nativeFile = (f, client) => join(f.home, client === 'claude' ? '.claude/settings.json' : '.codex/hooks.json');
+function bindingFile(f, client) {
+  const directory = join(f.root, 'capture', client);
+  const generations = readdirSync(directory).filter(name => name.startsWith('core-'));
+  assert.equal(generations.length, 1);
+  return join(directory, generations[0], 'binding.json');
+}
+function checkSaving(f, client, enabled) {
+  assert.equal(readJSON(settingsFile(f)).clients[client].enabled, enabled);
+  assert.equal(readJSON(bindingFile(f, client)).phase, enabled ? 'armed' : 'staged');
+  assert.equal(/capture-cli\.mjs|local-setup-cli/u.test(readFileSync(nativeFile(f, client), 'utf8')), enabled);
+}
+
+for (const client of ['claude', 'codex']) test('returning with malformed hooks cannot authorize plain repair for ' + client, linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  operator(f, disableSetup);
+  operator(f, enableCapture);
+  operator(f, [...detach, '--client', client]);
+  const refusal = operator(f, setup, { code: 2 });
+  const path = nativeFile(f, client), before = readFileSync(path);
+  writeFileSync(path, '{');
+  operator(f, enableCapture, { code: 2 });
+  assert.ok((await current(f)).clients[client]);
+  assert.equal(readJSON(settingsFile(f)).clients[client].enabled, true);
+  assert.equal(readJSON(bindingFile(f, client)).phase, 'staged');
+  writeFileSync(path, before);
+  const output = operator(f, setup);
+  checkSaving(f, client, false);
+  checkSaving(f, client === 'claude' ? 'codex' : 'claude', true);
+  for (const text of [refusal, output]) {
+    assert.match(text, client === 'claude' ? /Claude Code/u : /Codex/u);
+    assert.doesNotMatch(text, /Conversation saving is off\.|\/hooks|Restart your/u);
+    assert.equal(text.split('setup --local ' + LOCAL_CAPTURE_FLAG).length, 2, text);
+  }
+  operator(f, enableCapture);
+  checkSaving(f, client, true);
+});
+
+test('one disabled client gets one next step while its peer stays armed', linux, t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  operator(f, setup);
+  operator(f, [...disableConfig, '--client', 'claude']);
+  const output = operator(f, enableCapture, { code: 2 });
+  checkSaving(f, 'claude', false);
+  checkSaving(f, 'codex', true);
+  assert.match(output, /Claude Code local capture: off/u);
+  assert.doesNotMatch(output, /\/hooks|Restart your|Conversation saving is off\./u);
+  assert.equal(output.replace(/\s+/gu, ' ').split('save individual memories').length, 2);
+});
+
+for (const optOut of [true, false]) for (const args of [disableSetup, disableConfig]) {
+  for (const stage of ['preference', 'binding', 'native']) for (const kill of [false, true]) {
+    test('interrupted disable ' + [args[0], optOut, stage, kill ? 'kill' : 'error'].join(' '), linux, t => {
+      const both = args === disableConfig;
+      const f = fixture(t, { both });
+      if (!f) return;
+      if (optOut) operator(f, disableSetup);
+      operator(f, optOut ? enableCapture : setup);
+      const paths = { preference: settingsFile(f), binding: bindingFile(f, 'claude'), native: nativeFile(f, 'claude') };
+      const snapshot = () => Object.values(paths).map(path => readFileSync(path));
+      const before = snapshot();
+      const preload = join(f.parent, 'interrupt.mjs'), marker = join(f.parent, 'reached');
+      writeFileSync(preload, `
+        import fs from 'node:fs/promises';
+        import { writeFileSync } from 'node:fs';
+        import { syncBuiltinESMExports } from 'node:module';
+        const rename = fs.rename;
+        fs.rename = async (from, to) => {
+          if (to !== ${JSON.stringify(paths[stage])}) return rename(from, to);
+          writeFileSync(${JSON.stringify(marker)}, 'reached');
+          if (!${kill}) throw Object.assign(new Error('full'), { code: 'ENOSPC' });
+          await rename(from, to);
+          process.kill(process.pid, 'SIGKILL');
+        };
+        syncBuiltinESMExports();`);
+      const result = launch(f, installer, [...args, '--lang', 'en'], { preload });
+      assert.ok(existsSync(marker), result.stdout + result.stderr);
+      if (kill) assert.equal(result.signal, 'SIGKILL');
+      else assert.ok(result.status > 0, result.stdout);
+      if (!kill && stage === 'preference') {
+        assert.doesNotMatch(result.stdout, /capture: off|saving is off/iu);
+        assert.deepEqual(snapshot(), before);
+        operator(f, setup);
+        checkSaving(f, 'claude', true);
+        if (both) checkSaving(f, 'codex', true);
+        return;
+      }
+      assert.equal(readJSON(paths.preference).clients.claude.enabled, false);
+      assert.equal(readJSON(paths.binding).phase, stage === 'preference' || stage === 'binding' && !kill ? 'armed' : 'staged');
+      operator(f, setup);
+      checkSaving(f, 'claude', false);
+      if (both) checkSaving(f, 'codex', false);
+    });
+  }
+}
+
+function homeSnapshot(f) {
+  return readdirSync(f.home, { recursive: true }).sort().map(name => {
+    const path = join(f.home, name);
+    const stat = lstatSync(path);
+    return [name, stat.ino, stat.mode, stat.mtimeMs, stat.isSymbolicLink() ? readlinkSync(path)
+      : stat.isFile() ? createHash('sha256').update(readFileSync(path)).digest('hex') : null];
+  });
+}
+
+function alreadyOff(f, scope = []) {
+  const before = homeSnapshot(f);
+  assert.match(operator(f, [...disableSetup, ...scope]), /Local cutover verified/u);
+  assert.deepEqual(homeSnapshot(f), before);
+  const output = operator(f, [...disableConfig, ...scope], { code: 2 });
+  assert.ok(output.includes(screen('local_cutover_pending')), output);
+  assert.deepEqual(homeSnapshot(f), before);
+}
+
+const legacyEntry = fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url));
+
+for (const initial of [false, true]) test('pending upgrade with saving never on, first opt-out ' + initial, linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, disableSetup, { entry: initial ? installer : legacyEntry });
+  const { args: [entry, ...args] } = claude(f);
+  const write = launch(f, entry, args, { input: tool('remember_memory', { content: 'Synthetic amber bay.' }),
+    env: { NODE_OPTIONS: '--max-old-space-size=4096' } });
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(JSON.parse(JSON.parse(write.stdout).result.content[0].text).ok, true);
+  assert.match(operator(f, prepare), /Local cutover verified/u);
+  alreadyOff(f);
+  operator(f, confirm);
+  operator(f, setup);
+  await active(f);
+  const receipt = readJSON(settingsFile(f)).clients.claude;
+  assert.equal(receipt.enabled, false);
+  assert.equal(Boolean(receipt.currentOnly), initial);
+  const path = nativeFile(f, 'claude');
+  if (existsSync(path)) assert.doesNotMatch(readFileSync(path, 'utf8'), /capture-cli|local-setup-cli/u);
+});
+
+for (const bothOn of [false, true]) test('pending upgrade scopes disable to one tool, both on ' + bothOn, linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  operator(f, setup, { entry: legacyEntry });
+  if (!bothOn) operator(f, [...disableConfig, '--client', 'codex']);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  if (!bothOn) alreadyOff(f, ['--client', 'codex']);
+  const before = homeSnapshot(f);
+  let commands;
+  for (const args of [disableSetup, disableConfig]) {
+    const output = operator(f, [...args, '--client', 'claude'], { code: 2 });
+    commands = output.split('\n').filter(line => line.startsWith('npx '));
+    assert.deepEqual(commands, ['npx @cairn-ink/memory local-cutover --abort',
+      'npx @cairn-ink/memory setup --local --no-capture --client claude']);
+    assert.deepEqual(homeSnapshot(f), before);
+  }
+  for (const command of commands) {
+    const result = launch(f, installer, command.split(' ').slice(2));
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  }
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  operator(f, confirm);
+  await active(f);
+  const { clients } = readJSON(settingsFile(f));
+  assert.equal(clients.claude.enabled, false);
+  assert.doesNotMatch(readFileSync(nativeFile(f, 'claude'), 'utf8'), /capture-cli|local-setup-cli/u);
+  if (bothOn) checkSaving(f, 'codex', true);
+  else {
+    assert.equal(clients.codex.enabled, false);
+    assert.doesNotMatch(readFileSync(nativeFile(f, 'codex'), 'utf8'), /capture-cli|local-setup-cli/u);
+  }
+});
+
+test('pending upgrade checks the saved record and the preference independently', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup, { entry: legacyEntry });
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  const { maintenance } = await installedCutoverState(f.root, await current(f));
+  const saved = join(maintenance, 'claude.json');
+  const settings = readFileSync(settingsFile(f));
+  const refusal = () => assert.ok(operator(f, disableSetup, { code: 2 }).includes(screen('local_disable_abort')));
+  unlinkSync(settingsFile(f));
+  refusal();
+  writeFileSync(settingsFile(f), settings, { mode: 0o600 });
+  unlinkSync(saved);
+  refusal();
+  writeFileSync(settingsFile(f), '{');
+  operator(f, disableSetup, { code: 2 });
+});
+
+for (const optOut of [true, false]) for (const started of [false, true]) {
+  test('pending upgrade guides disable ' + [optOut, started].join(' '), linux, async t => {
+    const f = fixture(t);
+    if (!f) return;
+    if (optOut) {
+      operator(f, disableSetup);
+      const { args: [entry, ...args] } = claude(f);
+      const write = launch(f, entry, args, { input: tool('remember_memory', { content: 'Synthetic violet pier.' }),
+        env: { NODE_OPTIONS: '--max-old-space-size=4096' } });
+      assert.equal(write.status, 0, write.stderr);
+      assert.equal(JSON.parse(JSON.parse(write.stdout).result.content[0].text).ok, true);
+      operator(f, enableCapture, { code: 2 });
+    } else {
+      operator(f, [...setup, '--client', 'claude']);
+      assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
+    }
+    assert.match(operator(f, setup), /Local cutover verified/u);
+    const state = () => current(f).then(d => installedCutoverState(f.root, d));
+    assert.equal((await state()).state, 'verified');
+    if (started) {
+      const entry = join(f.parent, 'interrupt-confirm.mjs');
+      writeFileSync(entry, `
+        import { main } from ${JSON.stringify(join(dirname(installer), '../lib/setup.mjs'))};
+        import { cutoverImport } from ${JSON.stringify(join(dirname(installer), '../lib/local-cutover-runtime.mjs'))};
+        const { withWriteObserver } = await cutoverImport('state');
+        import { readFileSync } from 'node:fs';
+        await withWriteObserver(({ path }) => {
+          if (path.endsWith('/activation.json') && JSON.parse(readFileSync(path)).phase === 'sealed')
+            process.kill(process.pid, 'SIGKILL');
+        }, () => main(process.argv.slice(2)));`);
+      const result = launch(f, entry, confirm);
+      assert.equal(result.signal, 'SIGKILL', result.stdout + result.stderr);
+      assert.equal((await state()).receipt.phase, 'sealed');
+    }
+    const snapshot = () => [join(f.root, 'installation.json'), settingsFile(f), nativeFile(f, 'claude'),
+      join(f.root, 'capture/claude/installation.json')].map(path => existsSync(path) && readFileSync(path));
+    const before = snapshot();
+    let commands;
+    for (const args of [disableSetup, disableConfig]) for (const lang of ['en', 'zh']) {
+      const result = launch(f, installer, [...args, '--lang', lang]);
+      assert.equal(result.status, 2, result.stdout);
+      assert.deepEqual(snapshot(), before);
+      commands = result.stdout.split('\n').filter(line => line.startsWith('npx '));
+      assert.deepEqual(commands, (started ? [confirm, disableConfig] : [['local-cutover', '--abort'], disableSetup])
+        .map(parts => 'npx @cairn-ink/memory ' + parts.join(' ')));
+      assert.ok(result.stdout.includes(screen(started ? 'local_disable_finish' : 'local_disable_abort', lang)));
+    }
+    for (const command of commands) {
+      const result = launch(f, installer, command.split(' ').slice(2));
+      assert.equal(result.status, 0, command + '\n' + result.stdout + result.stderr);
+    }
+    for (const retry of [false, true]) {
+      if (retry) operator(f, setup);
+      assert.equal(readJSON(settingsFile(f)).clients.claude.enabled, false);
+      const path = nativeFile(f, 'claude');
+      if (existsSync(path)) assert.doesNotMatch(readFileSync(path, 'utf8'), /capture-cli|local-setup-cli/u);
+    }
+  });
+}
+
+test('explicit capture fails when config turns saving off before the first root lock', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, disableSetup);
+  const native = nativeFile(f, 'claude');
+  mkdirSync(dirname(native), { recursive: true, mode: 0o700 });
+  writeFileSync(native, '{', { mode: 0o600 });
+  operator(f, enableCapture, { code: 2 });
+  writeFileSync(native, '{}');
+  assert.equal(readJSON(settingsFile(f)).clients.claude.enabled, true);
+  const preload = join(f.parent, 'first-lock.mjs'), marker = join(f.parent, 'config-result');
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { spawnSync } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    const open = fs.open;
+    let count = 0;
+    fs.open = (path, flags, ...args) => {
+      if (path === ${JSON.stringify(join(f.root, '.setup.lock'))} && flags === 'wx' && ++count === 1) {
+        const result = spawnSync(process.execPath, [${JSON.stringify(installer)}, 'config', '--local-capture', 'off', '--lang', 'en'],
+          { encoding: 'utf8', timeout: 30000 });
+        writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ code: result.status, output: result.stdout }), { flag: 'wx' });
+      }
+      return open(path, flags, ...args);
+    };
+    syncBuiltinESMExports();`);
+  const output = operator(f, enableCapture, { preload, code: 2 });
+  assert.equal(readJSON(marker).code, 0);
+  assert.match(readJSON(marker).output, /local capture: off/u);
+  assert.ok(output.includes(screen('local_capture_use_setup')), output);
+  assert.equal(readJSON(settingsFile(f)).clients.claude.enabled, false);
+  assert.equal(readFileSync(native, 'utf8'), '{}');
+  assert.ok(!(await current(f)).migration);
+});
+
+const purgeAll = [...detach, '--purge-config'];
+const purgeFile = f => join(f.root, 'purged.json');
+test('one-run config off keeps the serving store intact and refuses on', linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  operator(f, setup);
+  await active(f);
+  const database = claude(f).args[2];
+  const snapshot = () => [lstatSync(database).ino, readFileSync(database)];
+  const before = snapshot();
+  operator(f, disableConfig);
+  for (const client of ['claude', 'codex']) checkSaving(f, client, false);
+  const output = operator(f, ['config', '--local-capture', 'on'], { code: 2 });
+  assert.ok(output.includes(screen('local_capture_upgrade_on_unavailable')), output);
+  assert.deepEqual(snapshot(), before);
+});
+
+for (const history of ['default', 'initial off', 'initial off then config off']) {
+  test('one-run purge and reinstall remembers ' + history, linux, async t => {
+    const f = fixture(t);
+    if (!f) return;
+    const restricted = history !== 'default';
+    if (restricted) operator(f, disableSetup);
+    operator(f, restricted ? enableCapture : setup);
+    const descriptor = await active(f);
+    if (history.endsWith('config off')) operator(f, disableConfig);
+    const database = claude(f).args[2], before = readFileSync(database);
+    const maintenance = join(f.root, '.cutover-' + descriptor.migration.cutover.id);
+    const temp = join(maintenance, 'launcher-' + randomUUID() + '.tmp');
+    writeFileSync(temp, launcherSource, { mode: 0o600 });
+    operator(f, purgeAll);
+    for (const path of [launcherPath(f.root), join(maintenance, 'launcher.json'), temp]) assert.ok(!existsSync(path));
+    assert.doesNotMatch(readFileSync(purgeFile(f), 'utf8'), /core-local\.mjs|launcher\.json/u);
+    assert.deepEqual(readFileSync(database), before);
+    if (restricted) {
+      const output = operator(f, setup);
+      assert.ok(output.includes(screen('local_capture_use_setup')), output);
+      assert.equal(readJSON(settingsFile(f)).clients.claude.enabled, false);
+      assert.doesNotMatch(readFileSync(nativeFile(f, 'claude'), 'utf8'), /capture-cli|local-setup-cli/u);
+    }
+    operator(f, restricted ? enableCapture : setup);
+    await assertClaudeSaving(f);
+    const second = claude(f).args[2];
+    assert.notEqual(second, database);
+    const removed = operator(f, purgeAll);
+    const status = operator(f, ['status']);
+    for (const path of [database, second]) {
+      assert.ok(removed.includes(path), removed);
+      assert.ok(status.includes(path), status);
+    }
+    assert.deepEqual(readFileSync(database), before);
+    assert.equal(readJSON(purgeFile(f)).stores.length, 2);
+  });
+}
+
+test('one-run purge checks launcher ownership and temporary names before detach', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const descriptor = await active(f);
+  const path = launcherPath(f.root);
+  const temp = join(f.root, '.cutover-' + descriptor.migration.cutover.id, 'launcher-not-a-uuid.tmp');
+  writeFileSync(temp, launcherSource, { mode: 0o600 });
+  operator(f, purgeAll, { code: 2 });
+  assert.ok(claude(f));
+  unlinkSync(temp);
+  unlinkSync(path);
+  writeFileSync(path, launcherSource, { mode: 0o600 });
+  operator(f, purgeAll, { code: 2 });
+  assert.ok(claude(f));
+  checkSaving(f, 'claude', true);
+  assert.deepEqual(await current(f), descriptor);
+});
+
+for (const name of ['core-local.mjs', 'launcher.json', 'purged.json']) {
+  test('one-run purge resumes after kill at ' + name, linux, async t => {
+    const f = fixture(t);
+    if (!f) return;
+    operator(f, setup);
+    await active(f);
+    const database = claude(f).args[2], before = readFileSync(database);
+    const preload = join(f.parent, 'kill.mjs');
+    writeFileSync(preload, `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const stop = path => { if (path.endsWith('/' + ${JSON.stringify(name)})) process.kill(process.pid, 'SIGKILL'); };
+      const { unlinkSync, promises } = fs, { unlink, rename } = promises;
+      fs.unlinkSync = path => { unlinkSync(path); stop(path); };
+      promises.unlink = async path => { await unlink(path); stop(path); };
+      promises.rename = async (from, to) => { await rename(from, to); stop(to); };
+      syncBuiltinESMExports();`);
+    const failed = launch(f, installer, purgeAll, { preload });
+    assert.equal(failed.signal, 'SIGKILL', failed.stdout + failed.stderr);
+    operator(f, purgeAll);
+    assert.ok(operator(f, ['status']).includes(database));
+    assert.deepEqual(readFileSync(database), before);
+    assert.ok(!existsSync(launcherPath(f.root)));
+    assert.ok(!existsSync(join(f.root, 'installation.json')));
+  });
+}
+
+test('one-run reinstall excludes forgotten fork text but captures a startup turn', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  await active(f);
+  const content = 'Synthetic violet skyway ' + randomUUID();
+  const { args: [entry, ...args] } = claude(f);
+  function call(name, values) {
+    const result = launch(f, entry, args, { input: tool(name, values) });
+    assert.equal(result.status, 0, result.stderr);
+    const reply = JSON.parse(JSON.parse(result.stdout).result.content[0].text);
+    assert.equal(reply.ok, true);
+    return reply.value;
+  }
+  try {
+    const { id, revision } = call('remember_memory', { content }).memory;
+    assert.equal(call('forget_memory', { memoryId: id, expectedRevision: revision }).forgotten, true);
+  } finally { operator(f, ['daemon', 'stop', '--local']); }
+  const original = new DatabaseSync(args[1], { readOnly: true });
+  try {
+    assert.equal(original.prepare('SELECT count(*) AS n FROM cairn_memories WHERE instr(body, ?)').get(content).n, 0);
+  } finally { original.close(); }
+  operator(f, purgeAll);
+  operator(f, setup);
+  await active(f);
+  const database = claude(f).args[2];
+  assert.notEqual(database, args[1]);
+  function rows() {
+    const db = new DatabaseSync(database, { readOnly: true });
+    try {
+      for (const { name } of db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()) {
+        const query = db.prepare('SELECT * FROM "' + name.replaceAll('"', '""') + '"');
+        query.setReadBigInts(true);
+        for (const row of query.iterate()) for (const value of Object.values(row)) {
+          if (typeof value === 'string' || value instanceof Uint8Array) assert.ok(!Buffer.from(value).includes(content), name);
+        }
+      }
+      return db.prepare('SELECT content FROM cairn_raw_messages').all().map(row => JSON.parse(row.content));
+    } finally { db.close(); }
+  }
+  assert.deepEqual(rows(), []);
+  const fresh = 'Synthetic amber lighthouse ' + randomUUID();
+  for (const source of ['fork', 'startup']) {
+    const session = randomUUID(), transcript = join(f.home, '.claude/projects', session + '.jsonl');
+    const hook = event => {
+      const command = readJSON(nativeFile(f, 'claude')).hooks[event][0].hooks[0].command;
+      const input = JSON.stringify({ hook_event_name: event, source, session_id: session, transcript_path: transcript });
+      const result = launch(f, '-c', [command], { node: '/bin/sh', input });
+      assert.equal(result.status, 0, result.stderr);
+    };
+    hook('SessionStart');
+    writeFileSync(transcript, JSON.stringify({ type: 'user', uuid: randomUUID(), promptSource: 'typed',
+      timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text: source === 'fork' ? content : fresh }] } }) + '\n',
+    { mode: 0o600 });
+    hook('Stop');
+    assert.deepEqual(rows(), source === 'fork' ? [] : [fresh]);
+  }
+});
+
+for (const locked of [false, true]) test('kept location refusal ' + (locked ? 'under lock after deletion' : 'before preview with files'), linux, t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const database = claude(f).args[2];
+  operator(f, purgeAll);
+  const alias = join(f.parent, 'new-parent');
+  const candidate = locked ? join(alias, database.split('/').at(-1)) : database;
+  if (locked) unlinkSync(database);
+  const before = () => [readFileSync(purgeFile(f)), readFileSync(join(f.home, '.claude.json')),
+    readdirSync(f.root).sort(), readdirSync(dirname(database)).sort()];
+  const original = before();
+  const preload = join(f.parent, 'redirect.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    const open = fs.open;
+    fs.open = async (path, flags, ...args) => {
+      if (path === ${JSON.stringify(join(f.root, '.setup.lock'))} && flags === 'wx') {
+        if (!${locked}) process.exit(90);
+        await fs.symlink(${JSON.stringify(dirname(database))}, ${JSON.stringify(alias)});
+      }
+      return open(path, flags, ...args);
+    };
+    syncBuiltinESMExports();`);
+  const lang = locked ? 'zh' : 'en';
+  const result = launch(f, installer, [...setup, '--db', candidate, '--lang', lang, ...(locked ? [] : ['--dry-run'])], { preload });
+  assert.equal(result.status, 2, result.stdout);
+  assert.equal(existsSync(alias), locked);
+  assert.ok(result.stdout.includes(screen('local_location_used', lang)), result.stdout);
+  assert.deepEqual(before(), original);
+  assert.equal(claude(f), undefined);
+  assert.ok(!existsSync(join(f.root, 'installation.json')));
+  if (!locked) {
+    const env = { CAIRN_MEMORY_HOME: join(f.home, 'other') };
+    for (const command of [setup, ['status'], detach]) operator(f, command, { env });
+    assert.equal(readJSON(join(env.CAIRN_MEMORY_HOME, 'installation.json')).state, 'uninstalled');
+  }
+});
+
+test('plain reattach finishes a pending registration without arming capture', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, disableSetup);
+  operator(f, enableCapture);
+  operator(f, detach);
+  const path = nativeFile(f, 'claude'), before = readFileSync(path);
+  writeFileSync(path, '{');
+  operator(f, enableCapture, { code: 2 });
+  assert.equal((await current(f)).state, 'pending');
+  writeFileSync(path, before);
+  const output = operator(f, setup);
+  assert.ok(claude(f));
+  assert.equal((await active(f)).operation, null);
+  checkSaving(f, 'claude', false);
+  assert.equal(output.split('setup --local ' + LOCAL_CAPTURE_FLAG).length, 2);
+  operator(f, enableCapture);
+  checkSaving(f, 'claude', true);
+});
+
+test('one-run purge rejects an extra valid maintenance name created during detach', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const descriptor = await active(f);
+  const maintenance = join(f.root, '.cutover-' + descriptor.migration.cutover.id);
+  const extra = join(maintenance, 'launcher-' + randomUUID() + '.tmp');
+  const preload = join(f.parent, 'extra.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const unlink = fs.unlinkSync;
+    fs.unlinkSync = path => {
+      unlink(path);
+      if (path === ${JSON.stringify(launcherPath(f.root))})
+        fs.writeFileSync(${JSON.stringify(extra)}, 'extra', { mode: 0o600 });
+    };
+    syncBuiltinESMExports();`);
+  operator(f, purgeAll, { preload, code: 2 });
+  assert.equal(readFileSync(extra, 'utf8'), 'extra');
+  assert.ok(!existsSync(purgeFile(f)));
 });

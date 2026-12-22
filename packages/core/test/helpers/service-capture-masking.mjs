@@ -205,7 +205,8 @@ export function captureMaskingTests(test, kind, open) {
   test(`${kind}: a source masked during extraction is archived and its candidate never reaches embedding`, async t => {
     const fromHidden = "The kiln has a contact for maintenance.";
     const fromClear = "Breakfast is after the front desk opens.";
-    const f = await fixture(t, open, { async extract() {
+    const f = await fixture(t, open, { async extract(_, input) {
+      if (input.messages.length === 1) return { items: [candidate(fromClear, 0)] };
       await f.mark();
       return { items: [candidate(fromHidden, 0), candidate(fromClear, 1)] };
     } });
@@ -214,7 +215,7 @@ export function captureMaskingTests(test, kind, open) {
     assert.equal(result.status, "done");
     assert.equal(result.result.suppressedCount, 0);
     assert.equal(result.result.memories.length, 1);
-    assert.deepEqual(input(f), [[hidden.content, clear.content]]);
+    assert.deepEqual(input(f), [[hidden.content, clear.content], [clear.content]]);
     assert.deepEqual(f.embeddings, [[normalizeForHash(fromClear)]]);
     assert.deepEqual(await f.stored(), stored(hidden, clear));
     assert.equal(f.abandon.mock.callCount(), 0);

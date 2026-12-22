@@ -5,7 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { captureReady, captureSettings, captureSkippedOverLimitRecords, showCapture } from './local-capture.mjs';
+import { currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -330,6 +330,13 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
     if (journal?.attempt !== current.cutover.attemptId ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) continue;
+    const enabled = await currentSavingStatus(root, client, context);
+    if (enabled === undefined) continue;
+    const binding = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'binding.json'));
+    if (!enabled || binding?.phase !== 'armed') {
+      showCapture(client, { status: 'disabled' }, context);
+      continue;
+    }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
     if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
@@ -393,6 +400,10 @@ export async function runInstalledCutover(action, context, { requestModel = fals
   let root;
   try {
     root = fresh?.root ?? await localRoot(env);
+    if (action === 'prepare-activation') {
+      const { turnOffCapture } = await import('./local-cutover-capture-repair.mjs');
+      if (await turnOffCapture(root, context)) return 2;
+    }
     const manifest = action === 'abort' ? undefined : await readBundledCoreLocal();
     const { runLocalCutover } = await import('./local-cutover.mjs');
     if (action === 'prepare-activation' && reprepare) {
@@ -420,6 +431,11 @@ export async function runInstalledCutover(action, context, { requestModel = fals
     writeCutoverState(result.state, context);
     return 0;
   } catch (error) {
+    if (error.key === 'local_lock_stale') {
+      write(t(error.key));
+      write.literal('rm -- ' + shellArgument(error.params.path));
+      return 2;
+    }
     if (fresh && action !== 'abort') return 2;
     if (fresh && ['cutover_client_changed', 'cutover_client_unavailable'].includes((error.cause ?? error).code)) {
       writePrepareRefusal(error, context);

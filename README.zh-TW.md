@@ -146,16 +146,26 @@ Codex 的規則，以及外掛的隱私約定。
 ## 你的資料
 
 - **本機。** 你的記憶和已保存的對話放在明文 SQLite 資料庫。預設根目錄是
-  `~/.cairn-memory/`，新版引擎請備份 `data/cairn-capture-*.sqlite`。
-  升級後的 `data/memory.sqlite` 只用來標記舊資料庫已停用。舊引擎使用
+  `~/.cairn-memory/`，請參閱[安裝指南](packages/setup/README.md)確認要備份的資料庫。
+  舊引擎使用
   `data/memory.sqlite`，明文搜尋索引放在旁邊的 `memory.sqlite.raw-search`。
   不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
   安裝時會從 npm 下載引擎需要的套件。
 - **已保存的對話。** 在 Linux 和 WSL 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
-  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。要關掉，跑
-  `npx @cairn-ink/memory setup --local --no-capture`。第一次安裝時若選擇關閉，
-  可執行 `npx @cairn-ink/memory setup --local --capture` 申請開啟，請勿加上 `--client`。
-  在新版引擎上關閉後無法重新開啟。新版引擎不接受 `config --local-capture`。
+  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
+  `npx @cairn-ink/memory setup --local --no-capture` 或
+  `npx @cairn-ink/memory config --local-capture off` 關閉。升級後也可用這兩個指令。
+  不加 `--client` 就會關閉兩個工具的對話儲存，之後才加入的工具也適用。
+  只要你關閉過其中一個工具的對話儲存，安裝程式就不會自行替另一個工具開啟。
+  原本正在儲存的工具會繼續儲存。新加入或重新連接的工具會等你開啟。
+  升級正在等待確認時，若還不能關閉，Cairn 會告訴你並記下選擇，升級完成後就會關閉。
+  關閉期間輸入的文字，和關閉當下還沒存完的訊息，之後都不會補存。
+  舊引擎例外：從一個對話分支出去時會從頭讀起，包括關閉期間打的字。
+  重新開啟儲存後，Claude Code 要重開對話才會繼續儲存。Codex 從下一次提問開始儲存。
+  第一次安裝時若選擇關閉，請執行 `npx @cairn-ink/memory setup --local --capture`，
+  不要加 `--client`，或在提示時回答 `y`。其他情況，升級前可用
+  `npx @cairn-ink/memory config --local-capture on` 重新開啟。
+  在新版引擎上關閉後無法重新開啟。
   `npx @cairn-ink/memory raw list` 會列出已保存的對話，不顯示內容。
   `npx @cairn-ink/memory raw delete <conversation-id>` 會先預覽要刪掉什麼，
   加上 `--yes` 才真的刪除。從那段對話存下來的記憶會留著，要另外叫它忘記。
@@ -170,7 +180,7 @@ Codex 的規則，以及外掛的隱私約定。
   全新安裝時，如果指定 `--no-capture` 或 `--client`、用 `--db` 指向外部資料庫、
   需要手動註冊、擷取受阻或升級失敗，就會繼續使用舊引擎。第一次安裝中斷或失敗，
   或 Codex 仍在等待格式驗證時，也可能繼續使用舊引擎。第一次安裝失敗後，若移除再重裝，
-  且未指定 `--capture` 或 `--no-capture`，會繼續使用舊引擎。若曾選擇關閉對話儲存，
+  且未指定 `--capture` 或 `--no-capture`，也未回答 `y`，會繼續使用舊引擎。若曾選擇關閉對話儲存，
   即使之後嘗試開啟但未成功，重裝時仍會維持關閉。
   只要舊引擎看得到 `OPENAI_API_KEY`，無論有沒有記錄同意，都可能把記憶和搜尋文字
   傳給 OpenAI。`recall_memory` 也可能送出它挑選的文字。
