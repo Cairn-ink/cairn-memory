@@ -11,7 +11,7 @@ import { withCaptureBinding } from './capture-binding.mjs';
 import { dispatchCapture } from './capture-dispatch.mjs';
 import { fault, hookSelection } from './capture-input.mjs';
 import { loadIdentity, bindRoot, readSession, initializeSession } from './capture-state.mjs';
-import { markSessionStart, readSessionStart } from './capture-start.mjs';
+import { markSessionStart, readSessionStart, zeroStartSources } from './capture-start.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource } from './capture-source.mjs';
 import { advanceCapture } from './capture-progress.mjs';
 
@@ -73,16 +73,19 @@ async function capture(binding, legacy, input, operation) {
   const options = { authority: binding.authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') };
   const identity = await loadIdentity(options, context, operation);
   try {
+    // A start that can never read from byte 0 records that before any check
+    // that could fail, so an earlier zero-start for this key cannot survive it.
+    if (claudeStart && !zeroStartSources.includes(context.source)) await markSessionStart(identity, context, { sessionStart: true });
     const runtime = await openBoundAdapter(binding, operation);
     try { runtime.check(identity.wireSessionId); }
     catch (error) {
-      // The read-only SQLite probe can also surface SQLITE_BUSY directly.
+      // The read-only SQLite probe can also surface SQLITE_BUSY directly. A busy
+      // start never earns a zero-start; it records an end-of-file start so the
+      // session is not refused later for lacking a start record.
       if (claudeStart && (error.code === 'storage_busy' ||
           error.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5)) {
-        try {
-          const present = await sourcePresent(binding, context.sourcePath, true);
-          await markSessionStart(identity, context, { sessionStart: true, present, busy: true });
-        } catch { /* A failed permission probe grants no capture authority. */ }
+        try { await markSessionStart(identity, context, { sessionStart: true, busy: true }); }
+        catch { /* A failed permission probe grants no capture authority. */ }
       }
       throw error;
     }
@@ -105,7 +108,7 @@ async function capture(binding, legacy, input, operation) {
       }
       let cursor = await readSession(identity, client);
       if (!present) {
-        if (!cursor) await markSessionStart(identity, context, { sessionStart: claudeStart, present });
+        if (!cursor) await markSessionStart(identity, context, { sessionStart: claudeStart, zero: claudeStart });
         return { status: 'ready' };
       }
       let fromStart = false;
@@ -122,7 +125,7 @@ async function capture(binding, legacy, input, operation) {
         else {
           const size = await sourceSize(opened);
           if (!fromStart && !await completeBoundary(opened, size)) {
-            if (claudeStart) await markSessionStart(identity, context, { sessionStart: true, present });
+            if (claudeStart) await markSessionStart(identity, context, { sessionStart: true });
             return { status: 'waiting', reason: 'partial_record' };
           }
           const offset = fromStart ? 0 : size;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -72,15 +72,16 @@ async function fixture(t) {
     const match = /\/(starts|sessions)\/[a-f0-9]{64}(\.attempt)?\.json$/u.exec(path);
     if (match) records.set(match[1] + (match[2] ?? ''), path);
   }
-  const hook = (event, source) => withWriteObserver(observe, () =>
+  const hook = (event, source, path = transcript) => withWriteObserver(observe, () =>
     runBoundCapture({ directory, event, executable, payload: {
-      hook_event_name: event, session_id: sessionId, transcript_path: transcript,
+      hook_event_name: event, session_id: sessionId, transcript_path: path,
       ...(source === undefined ? {} : { source }),
     } }, new AbortController().signal));
   function record(name) {
     assert.ok(records.has(name), 'expected a durable write to ' + name);
     return records.get(name);
   }
+  const recorded = name => records.get(name);
   const cursor = async () => JSON.parse(await readFile(record('sessions')));
   async function forget() {
     const { openStorage } = await import(pathToFileURL(join(dirname(executable), 'adapter-slot.mjs')).href);
@@ -95,7 +96,7 @@ async function fixture(t) {
     } finally { await runtime.close(); }
     assert.equal((await hook('Stop')).reason, 'capture_evidence_closed');
   }
-  return { hook, targetPath, transcript, cursor, record, forget };
+  return { hook, targetPath, transcript, sourceRoot, cursor, record, recorded, forget };
 }
 
 function conversation() {
@@ -205,8 +206,10 @@ async function busyStart(f, source) {
     const result = await f.hook('SessionStart', source);
     assert.equal(result.status, 'blocked');
     assert.ok(['storage_busy', 'ERR_SQLITE_ERROR'].includes(result.reason), JSON.stringify(result));
-    const attempt = JSON.parse(await readFile(f.record('starts.attempt')));
-    assert.equal(attempt.version, 'local-raw-start-attempt-v2');
+    // A busy start never earns a zero-start: an end-of-file record exists in one of the two slots.
+    const written = await Promise.all(['starts', 'starts.attempt'].map(name => f.recorded(name)).filter(Boolean)
+      .map(async path => JSON.parse(await readFile(path))));
+    assert.ok(written.some(item => item.kind === 'eof' && /^local-raw-start(-attempt)?-v2$/u.test(item.version)), JSON.stringify(written));
   } finally {
     lines.close();
     writer.stdin.end();
@@ -215,10 +218,10 @@ async function busyStart(f, source) {
 }
 
 for (const source of ['fork', 'startup']) {
-  test('busy SessionStart: ' + source, linux, async t => {
+  test('busy SessionStart: ' + source + ' starts at end of file', linux, async t => {
     const f = await fixture(t);
     await busyStart(f, source);
-    await checkCapture(f, source === 'startup');
+    await checkCapture(f, false);
   });
 }
 
@@ -236,6 +239,35 @@ for (const kind of ['marker', 'fresh', 'present', 'fresh in marker slot']) {
     await checkCapture(f, false);
   });
 }
+
+for (const slot of ['marker', 'attempt']) {
+  test('legacy start record from another authority: ' + slot, linux, async t => {
+    const f = await fixture(t);
+    assert.deepEqual(await f.hook('SessionStart', 'startup'), { status: 'ready' });
+    const path = f.record('starts');
+    const { source } = JSON.parse(await readFile(path));
+    const authority = 'f'.repeat(64);
+    if (slot === 'marker') await writeFile(path, JSON.stringify({ version: 'local-raw-start-v1', authority, source }));
+    else await writeFile(path.replace(/\.json$/u, '.attempt.json'),
+      JSON.stringify({ version: 'local-raw-start-attempt-v1', authority, source, kind: 'fresh' }), { mode: 0o600 });
+    assert.deepEqual(await f.hook('SessionStart', 'startup'), { status: 'ready' });
+    await checkCapture(f, false);
+  });
+}
+
+test('two transcript paths for one session key never turn an end-of-file start into zero-start', linux, async t => {
+  const f = await fixture(t);
+  const other = join(f.sourceRoot, 'other.jsonl');
+  assert.deepEqual(await f.hook('SessionStart', 'fork'), { status: 'ready' });
+  const path = f.record('starts'), before = await readFile(path);
+  assert.equal(JSON.parse(before).kind, 'eof');
+  assert.deepEqual(await f.hook('Stop', undefined, other), { status: 'ready' });
+  assert.deepEqual(await f.hook('SessionStart', 'resume', other), { status: 'ready' });
+  assert.deepEqual(await readFile(path), before, 'a record for another path must not replace this one');
+  assert.deepEqual(await f.hook('SessionStart', 'startup'), { status: 'ready' });
+  assert.deepEqual(await readFile(path), before);
+  await checkCapture(f, false);
+});
 
 for (const event of ['Stop', 'PreCompact']) {
   test(event + ' cannot overwrite a startup marker while absent', linux, async t => {
@@ -280,6 +312,28 @@ test('a present partial transcript revokes zero-start until the complete boundar
   assert.deepEqual(await f.hook('Stop'), waiting);
   assert.equal(inspectStore(f, data.canary).hits, 0);
   await checkCapture(f, false, data);
+});
+
+test('a fork start that cannot open its transcript still records an end-of-file start', linux, async t => {
+  const f = await fixture(t), data = conversation();
+  assert.deepEqual(await f.hook('SessionStart', 'startup'), { status: 'ready' });
+  await writeFile(f.transcript, data.prefix, { mode: 0o200 });
+  assert.equal((await f.hook('SessionStart', 'fork')).status, 'blocked');
+  await chmod(f.transcript, 0o600);
+  await checkCapture(f, false, data);
+});
+
+test('a missing transcript leaves an existing cursor blocked and unchanged', linux, async t => {
+  const f = await fixture(t), { prefix } = conversation();
+  assert.deepEqual(await f.hook('SessionStart', 'startup'), { status: 'ready' });
+  await writeFile(f.transcript, prefix, { mode: 0o600 });
+  assert.deepEqual(await f.hook('Stop'), { status: 'progress' });
+  const before = await readFile(f.record('sessions'));
+  await unlink(f.transcript);
+  for (const event of ['Stop', 'PreCompact']) {
+    assert.deepEqual(await f.hook(event), { status: 'blocked', reason: 'ENOENT' });
+    assert.deepEqual(await readFile(f.record('sessions')), before);
+  }
 });
 
 test('fork baselines every complete turn already present at the first Stop', linux, async t => {

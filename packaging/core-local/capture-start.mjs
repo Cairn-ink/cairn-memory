@@ -12,13 +12,14 @@ const sessionStartSource = (identity, context) => keyed(identity.key, 'start-sou
 function decision(text, identity, source, version) {
   if (text === undefined) return undefined;
   let record;
-  try { record = JSON.parse(text); } catch { return undefined; }
-  if (record?.authority !== identity.authorityCommitment || record.source !== source) return undefined;
-  // Old attempts could occupy the marker slot. Neither v1 format attests to
-  // the native start source, even when the file was reported as fresh.
-  if (record.version === 'local-raw-start-v1' || record.version === 'local-raw-start-attempt-v1') return 'eof';
-  if (record.version === version && Object.keys(record).length === 4 &&
-      ['zero', 'eof'].includes(record.kind)) return record.kind;
+  try { record = JSON.parse(text); } catch { return 'eof'; }
+  if (record?.version === version && Object.keys(record).length === 4 && record.authority === identity.authorityCommitment &&
+      record.source === source && ['zero', 'eof'].includes(record.kind)) return record.kind;
+  // Each session key has one slot per kind, shared by every transcript path.
+  // Anything else in it (another path or authority, an older format, which
+  // never attests to the native start source, or unreadable content) counts
+  // as an end-of-file start, so it is never overwritten by a zero-start.
+  return 'eof';
 }
 
 export async function readSessionStart(identity, context) {
@@ -31,9 +32,11 @@ export async function readSessionStart(identity, context) {
 
 // Both paths run under the installation lock. A busy permission probe can
 // record an attempt, but only a successful probe may initialize a cursor.
-export async function markSessionStart(identity, context, { sessionStart, present, busy = false }) {
+// zero is the caller's finding that a SessionStart saw no file and an
+// allowed source; anything else records an end-of-file start.
+export async function markSessionStart(identity, context, { sessionStart, zero = false, busy = false }) {
   const previous = await readSessionStart(identity, context);
-  const kind = sessionStart && !present && zeroStartSources.includes(context.source) ? 'zero' : 'eof';
+  const kind = sessionStart && zero && zeroStartSources.includes(context.source) ? 'zero' : 'eof';
   if (previous && (!sessionStart || previous === 'eof' || previous === kind)) return;
   await privateWrite(busy ? attemptPath(identity) : markerPath(identity), JSON.stringify({
     version: busy ? attemptVersion : markerVersion, authority: identity.authorityCommitment,
