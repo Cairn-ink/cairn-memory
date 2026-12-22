@@ -529,7 +529,7 @@ async function qualify(baseline, candidate, filed) {
 }
 
 export async function withUpgradeInstallers(work) {
-  scratch = mkdtempSync(join(tmpdir(), 'cairn-installed-upgrade-'));
+  scratch = mkdtempSync(join(realpathSync(tmpdir()), 'cairn-installed-upgrade-'));
   try {
     cache = directory(join(scratch, 'npm-cache'));
     userconfig = join(scratch, 'empty-user.npmrc');
