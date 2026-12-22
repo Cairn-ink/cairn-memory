@@ -6,7 +6,9 @@ import { createPostgresUnitOfWork, factSlot } from "../src/index.mjs";
 import { createPostgresMemoryCandidates, factVectorsJson } from "../src/memory-candidates.mjs";
 
 // Vector candidates send the forget facts' normalized vectors to PostgreSQL as one JSON parameter. It is built
-// once per request; these tests pin that its text is exactly what the per-page construction used to send.
+// once per request; these tests pin that it carries what the per-page construction used to send: the same rows,
+// namespaces and exemptions, and embedding elements that name the same float4 (float4-text-postgres.test.mjs
+// checks that last part in PostgreSQL).
 
 /** The construction this replaces, kept verbatim as the reference. */
 function previousJson(facts) {
@@ -22,12 +24,29 @@ function previousJson(facts) {
   return vectors.length ? JSON.stringify(vectors) : null;
 }
 
+/** Same rows in the same layout; each embedding element names the same float4.
+ * @param {string | null} actual @param {string | null} expected @param {string} label */
+function assertSameVectorFacts(actual, expected, label) {
+  if (expected === null) return assert.equal(actual, null, label);
+  const got = JSON.parse(/** @type {string} */ (actual)), want = JSON.parse(expected);
+  assert.equal(got.length, want.length, label);
+  for (const [i, row] of want.entries()) {
+    assert.deepEqual(Object.keys(got[i]), Object.keys(row), label);
+    assert.equal(got[i].namespace, row.namespace, label);
+    assert.equal(got[i].exempt_after_us, row.exempt_after_us, label);
+    if (row.embedding === null) { assert.equal(got[i].embedding, null, label); continue; }
+    const elements = JSON.parse(got[i].embedding), reference = JSON.parse(row.embedding);
+    assert.equal(elements.length, reference.length, label);
+    for (const [k, x] of reference.entries()) assert.equal(Math.fround(elements[k]), Math.fround(x), `${label} element ${k}`);
+  }
+}
+
 /** @param {number} seed */
 const vector = seed => Array.from({ length: 1536 }, (_, i) => Math.sin(seed * 1536 + i) * (i % 7 === 0 ? 3e-8 : 0.4));
 const text = (/** @type {object} */ fields) => ({ fact: { kind: "text", mode: "full", namespace: null,
   text: { digests: [], embedding: vector(1) }, ...fields } });
 
-test("the vector_facts text is exactly the previous construction", () => {
+test("the vector_facts text carries what the previous construction sent", () => {
   const cases = {
     none: [],
     "identity only": [{ fact: { kind: "identity", memoryId: "m" } }],
@@ -47,7 +66,7 @@ test("the vector_facts text is exactly the previous construction", () => {
       text({ text: { digests: [], embedding: vector(4) } }),
     ],
   };
-  for (const [label, facts] of Object.entries(cases)) assert.equal(factVectorsJson(facts), previousJson(facts), label);
+  for (const [label, facts] of Object.entries(cases)) assertSameVectorFacts(factVectorsJson(facts), previousJson(facts), label);
   assert.equal(factVectorsJson([]), null);
   assert.equal(factVectorsJson([text({ mode: "hash" })]), null);
 });
@@ -94,6 +113,6 @@ test("every candidate page sends the same vector_facts text", async () => {
   });
   await run(owner, { readOnly: true }, tx => createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 50));
   assert.ok(sent.length >= 2, `pages read: ${sent.length}`);
-  const expected = previousJson([{ fact: body }]);
-  for (const text of sent) assert.equal(text, expected);
+  for (const text of sent) assert.equal(text, sent[0]);
+  assertSameVectorFacts(/** @type {string} */ (sent[0]), previousJson([{ fact: body }]), "first page");
 });
