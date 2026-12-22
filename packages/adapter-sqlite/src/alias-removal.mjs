@@ -249,7 +249,7 @@ export function resolveClues({state, owner, sessions, addresses, clients}, visit
   if (!sessions.size && !entry.pending.size) return;
   const newClient = [...clients].some(name => !entry.names.has(name));
   /** @type {string[]} */
-  const complete = [], walked = [];
+  const complete = [], walked = /** @type {string[]} */ ([]);
   for (const ns of entry.pending) {
     const wasMixed = entry.mixed.has(ns);
     if (!wasMixed && !sessions.has(ns)) continue;
