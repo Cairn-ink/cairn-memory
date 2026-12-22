@@ -8,13 +8,14 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
 /** @import { OwnerId, Tx } from "../../core/src/index.mjs" */
 /** @import { PostgresRunOptions, PostgresUnitOfWork } from "./index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
-/** @import { PreparedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
+/** @import { PreparedVisibilityFacts, SharedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
 /** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
 /** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>,
  * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
  * mapError?: typeof toPostgresError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
  * visibilityFacts?: VisibilityFactsCache, preparedVisibilityFacts: PreparedVisibilityFacts,
+ * sharedVisibilityFacts?: SharedVisibilityFacts,
  * forgetFingerprints?: RawFingerprintMemo }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
@@ -263,6 +264,7 @@ export function createPostgresUnitOfWork(source) {
         // Only repeatable-read, read-only runs can reuse their statement's facts.
         visibilityFacts: readOnly ? new Map() : undefined,
         preparedVisibilityFacts: new Map(),
+        sharedVisibilityFacts: readOnly ? new Map() : undefined,
       };
       let committed = false;
       let sharedPauseHeld = false;
@@ -305,6 +307,7 @@ export function createPostgresUnitOfWork(source) {
             await Promise.allSettled(state.pending);
             state.visibilityFacts?.clear();
             state.preparedVisibilityFacts.clear();
+            state.sharedVisibilityFacts?.clear();
             if (state.failure) {
               const refusal = callbackFailure.error;
               // A failure after inserting a denial must roll back. The refused-import

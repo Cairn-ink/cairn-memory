@@ -260,6 +260,7 @@ export function createPostgresRawCorrectionStore({ lineageSecret, fingerprintKey
         if (await denyForgottenSources(query, target, sources)) {
           await dropSourceQuantities(query, target, sources);
           run.visibilityFacts?.delete(owner);
+          run.sharedVisibilityFacts?.delete(owner);
           await advanceIndex(query, owner, run);
           await refreshFinishRevisions(tx, query);
         }

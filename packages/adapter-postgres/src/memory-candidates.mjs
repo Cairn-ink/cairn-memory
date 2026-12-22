@@ -4,7 +4,7 @@ import { copyReadScope, guardOwner, inputText, invalid } from "./memory-input.mj
 import { SUPPRESSION_DISTANCE, SUPPRESSION_DISTANCE_TOLERANCE } from "../../core/src/privacy/fact-match.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { CREATED_AT_US, memorySourceDenied, readCandidate } from "./memory-rows.mjs";
-import { readVisibility, ROW_CHECKS } from "./memory-visibility.mjs";
+import { readVisibility, ROW_CHECKS, sharedRowReader } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { ANN_SETUP_BATCH, DISABLE_SORT, HNSW_ITERATIVE_SCAN, READ_SORT, RESTORE_SORT } from "./statement-batches.mjs";
 import { queryBatchInRun, runOperation } from "./uow.mjs";
@@ -279,7 +279,7 @@ export function createPostgresMemoryCandidates(options = {}) {
         if (!tokenizeT1(text).length) return { rows: [], matched: false };
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
-          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
+          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, sharedRowReader(tx, run), ROW_CHECKS);
           const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
           const marked = visibility.sourceMasks(selection.owner)?.size;
@@ -335,7 +335,7 @@ export function createPostgresMemoryCandidates(options = {}) {
             await restoreSort();
             return query(text, values);
           } : query;
-          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
+          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, sharedRowReader(tx, run), ROW_CHECKS);
           const facts = visibility.selectedFacts(namespaces);
           const { rows: [counts] } = await query(`SELECT count(*)::text AS eligible,
             count(*) FILTER (WHERE $7::boolean AND embedding_model = $8)::text AS embedded
