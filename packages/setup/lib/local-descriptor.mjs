@@ -198,6 +198,11 @@ function validMigration(journal, engine) {
   return migrationCheckpoints.includes(journal.state);
 }
 
+function databaseSafe(root, path) {
+  return !['engine', '.setup.lock', 'installation.json', '.npmrc', 'core-local.mjs']
+    .some(name => inside(join(root, name), path));
+}
+
 export function validateDescriptor(value, root) {
   const fail = () => { throw recovery(root); };
   const allowCoreLocal = value?.version === version2;
@@ -212,9 +217,7 @@ export function validateDescriptor(value, root) {
       typeof value.database.external !== 'boolean' || !keys(value.clients, clients)) fail();
   if (value.database.external ? inside(root, value.database.path) :
     value.database.path !== join(root, 'data/memory.sqlite')) fail();
-  const databaseSafe = path => ![join(root, 'engine'), ...['.setup.lock', 'installation.json', '.npmrc'].map(name => join(root, name))]
-    .some(target => inside(target, path));
-  if (!databaseSafe(value.database.path)) fail();
+  if (!databaseSafe(root, value.database.path)) fail();
   const consistent = vector => vector.ownerId === value.ownerId && vector.projectId === value.projectId &&
     (coreLocalId(vector.engineId) && value.migration?.cutover ? activeVector(value, vector) : vector.databasePath === value.database.path);
   if (value.engine !== null && !validEngine(value.engine, allowCoreLocal)) fail();
@@ -228,18 +231,19 @@ export function validateDescriptor(value, root) {
     if (!keys(receipt, client === 'claude' ? ['server', 'scope', 'home', 'vector'] : ['server', 'configPath', 'vector']) ||
         receipt.server !== 'cairn-local' || (client === 'claude' && receipt.scope !== 'user') ||
         !validPath(client === 'claude' ? receipt.home : receipt.configPath) || !validVector(receipt.vector, allowCoreLocal) || !consistent(receipt.vector) ||
-        !databaseSafe(receipt.vector.databasePath)) fail();
+        !databaseSafe(root, receipt.vector.databasePath)) fail();
   }
   const op = value.operation;
   if (op !== null) {
-    if (!keys(op, ['kind', 'clients', 'startedAt', 'checkpoints']) || !['setup', 'uninstall'].includes(op.kind) ||
+    if (!keys(op, ['kind', 'clients', 'startedAt', 'checkpoints',
+        ...(op.kind === 'setup' && op.currentOnly === true ? ['currentOnly'] : [])]) || !['setup', 'uninstall'].includes(op.kind) ||
         !iso(op.startedAt) || !Array.isArray(op.clients) || !op.clients.length ||
         op.clients.some((client, index) => !clients.includes(client) || op.clients.indexOf(client) !== index) ||
         !keys(op.checkpoints, op.clients) || op.clients.join(',') !== clients.filter(client => op.clients.includes(client)).join(',')) fail();
     for (const checkpoint of Object.values(op.checkpoints)) {
       if (!keys(checkpoint, ['state', 'destination', 'previous', 'desired']) || !validPath(checkpoint.destination) ||
           !(op.kind === 'setup' ? ['planned', 'registering', 'done', 'manual'] : ['planned', 'detaching', 'detached']).includes(checkpoint.state) ||
-          ![checkpoint.previous, checkpoint.desired].every(vector => vector === null || (validVector(vector, allowCoreLocal) && consistent(vector) && databaseSafe(vector.databasePath))) ||
+          ![checkpoint.previous, checkpoint.desired].every(vector => vector === null || (validVector(vector, allowCoreLocal) && consistent(vector) && databaseSafe(root, vector.databasePath))) ||
           (op.kind === 'setup' && checkpoint.desired === null)) fail();
     }
   }
@@ -259,7 +263,7 @@ export async function readDescriptor(root, { allowV2 = false } = {}) {
       ...Object.values(value.operation?.checkpoints ?? {}).flatMap(cp => [cp.previous, cp.desired].filter(Boolean).map(v => v.databasePath))]) {
       const path = await canonicalPath(vector);
       if (vector === value.database.path && value.database.external && inside(root, path)) throw recovery(root);
-      if ([join(root, 'engine'), ...['.setup.lock', 'installation.json', '.npmrc'].map(name => join(root, name))].some(target => inside(target, path))) throw recovery(root);
+      if (!databaseSafe(root, path)) throw recovery(root);
     }
     return value;
   } catch (error) { if (error.code === 'ENOENT') return null; throw localFilesystemError(error); }
@@ -275,7 +279,7 @@ export function publishedReferences(descriptor) {
 export async function deletionPath(root, name, { purge = false, databasePath, references = new Set(), renameOnly = false } = {}) {
   try {
   await ownedDirectory(root);
-  const allowed = ['.setup.lock', 'engine', ...(purge ? ['installation.json', '.npmrc', legacyProvenanceFile] : [])];
+  const allowed = ['.setup.lock', 'engine', 'core-local.mjs', ...(purge ? ['installation.json', '.npmrc', legacyProvenanceFile] : [])];
   if (!allowed.includes(name) && !(renameOnly && name.startsWith('engine/') &&
       engineIdPattern.test(name.slice(7)) && !references.has(name.slice(7)))) throw recovery(root);
   const path = join(root, name);
@@ -337,13 +341,20 @@ export function requireLocalLock(root) {
   if (!locks.has(root)) throw recovery(root);
 }
 
+export function descriptorContents(root, descriptor, oversizeKey) {
+  validateDescriptor(descriptor, root);
+  const contents = JSON.stringify(descriptor, null, 2) + '\n';
+  if (descriptor.migration?.cutover && Buffer.byteLength(contents) > 65536) {
+    throw oversizeKey ? new SetupError(oversizeKey, 2) : recovery(root);
+  }
+  return contents;
+}
+
 export async function writeDescriptor(root, descriptor, { preserveUpdatedAt = false } = {}) {
   try {
   requireLocalLock(root);
   if (!preserveUpdatedAt) descriptor.updatedAt = new Date().toISOString();
-  validateDescriptor(descriptor, root);
-  const contents = JSON.stringify(descriptor, null, 2) + '\n';
-  if (descriptor.migration?.cutover && Buffer.byteLength(contents) > 65536) throw recovery(root);
+  const contents = descriptorContents(root, descriptor);
   const temporary = join(root, `.installation-${process.pid}-${randomBytes(8).toString('hex')}.tmp`);
   const file = await open(temporary, 'wx', 0o600);
   try { await file.writeFile(contents); await file.sync(); }

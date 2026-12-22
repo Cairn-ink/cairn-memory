@@ -10,7 +10,7 @@ const { privateDirectory, privateRead, privateRemove, privateWrite, syncDirector
 const { stateLock } = await cutoverImport('lock');
 const { readHostConfiguration, readHostProfile } = await cutoverImport('profile');
 const { inspectPreparation } = await cutoverImport('preparation');
-const { events, nativeSnapshot, nativeWrite } = await cutoverImport('files');
+const { events, mergeNative, nativeSnapshot, nativeWrite } = await cutoverImport('files');
 const { setupRequest } = await cutoverImport('request');
 const { nativeSettingsLock } = await cutoverImport('settings');
 const { captureStoreIdentity, trustedBinding } = await cutoverImport('binding');
@@ -30,13 +30,24 @@ export async function hasCaptureActivation(maintenance) {
 }
 
 function nativeVector(settings, request, record, node, executable, directory) {
-  const config = parseStrictJSON(settings);
+  // First opt-in after --no-capture has no legacy hooks to replace.
+  // Validate the original with the engine's conflict rules and add only
+  // candidate commands, leaving the original bytes in the abort journal.
+  const initial = record.phase === 'prepared';
+  const config = parseStrictJSON(initial ? mergeNative(settings, request, false, { own: false }) : settings);
   if (config.enabledPlugins?.['cairn-memory@cairn-memory'] === true || !config.hooks || Array.isArray(config.hooks)) {
     throw refuse('cutover_capture_changed');
   }
   const owned = new Set(events(request.client));
   const vector = (node, cli, installation, event) => ['/usr/bin/env', '-u', 'NODE_OPTIONS', '-u', 'NODE_PATH', node,
     cli, 'hook', '--installation', installation, '--event', event].map(quote).join(' ');
+  if (initial) {
+    for (const event of owned) {
+      const command = vector(node, executable, directory, event);
+      (config.hooks[event] ??= []).push({ hooks: [{ type: 'command', command, timeout: 160 }] });
+    }
+    return text(config);
+  }
   const oldCli = join(record.runtimeRoot, 'integrations/client/raw/local-setup-cli.mjs');
   for (const [event, groups] of Object.entries(config.hooks)) {
     if (!Array.isArray(groups)) throw refuse('cutover_capture_changed');
@@ -68,7 +79,7 @@ async function legacyRecord(root, client, cutover, maintenance) {
   const paused = await privateRead(join(directory, 'installation.json'));
   const current = parseStrictJSON(paused);
   const request = setupRequest(saved.request);
-  if (saved.phase !== 'active' || current.phase !== 'disabled' || text({ ...saved, phase: 'disabled' }) !== paused ||
+  if (!['active', 'prepared'].includes(saved.phase) || current.phase !== 'disabled' || text({ ...saved, phase: 'disabled' }) !== paused ||
       request.installationDirectory !== directory || request.client !== clients[client] ||
       request.databasePath !== cutover.sourcePath || saved.storeId !== cutover.source.storeId ||
       request.rawMode !== 'local-plain-v1' || !request.plaintextRawConsent || !request.foregroundConsent || request.interpretationConsent) {
@@ -100,7 +111,7 @@ async function journal(maintenance, client, cutover) {
   if (value.version !== 'capture-activation-v1' || value.client !== client || value.attempt !== cutover.attemptId ||
       !cutoverId(value.generation) || !stages.includes(value.stage) ||
       !['original', 'published'].every(key => typeof value[key] === 'string') ||
-      typeof value.settings !== 'string' || !Number.isSafeInteger(value.mode) ||
+      typeof value.settings !== 'string' || !(value.mode === null && value.original === '' || Number.isSafeInteger(value.mode)) ||
       !/^[a-f0-9]{64}$/u.test(value.legacyDigest)) throw refuse('cutover_capture_changed');
   return value;
 }
@@ -173,11 +184,11 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     if (!current) {
       // The journal round-trips the exact native UTF-8 bytes. The strict
       // reader refuses an invalid sequence before any vector is published.
-      await boundedJSON(request.clientConfigPath, 1048576);
+      if (before.identity) await boundedJSON(request.clientConfigPath, 1048576);
       const generation = randomUUID(), directory = join(record.directory, 'core-' + generation);
       const published = nativeVector(before.text, request, saved, descriptor.node, executable, directory);
       current = { version: 'capture-activation-v1', client, attempt: cutover.attemptId, generation,
-        stage: null, settings: request.clientConfigPath, mode: before.mode, original: before.text,
+        stage: null, settings: request.clientConfigPath, mode: before.mode ?? null, original: before.text,
         published, legacyDigest: sha(paused) };
       await reattest();
       await advance('capture-paused');
@@ -185,7 +196,7 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     const directory = join(record.directory, 'core-' + current.generation);
     if (current.settings !== request.clientConfigPath || current.legacyDigest !== sha(paused) ||
         current.published !== nativeVector(current.original, request, saved, descriptor.node, executable, directory) ||
-        before.mode !== current.mode || ![current.original, current.published].includes(before.text)) throw refuse('cutover_capture_changed');
+        !matchesSettings(before, current)) throw refuse('cutover_capture_changed');
     const path = join(directory, 'binding.json');
     if (current.stage === 'capture-armed') {
       const binding = trustedBinding(parseStrictJSON(await privateRead(path)), directory);
@@ -213,11 +224,12 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     await advance('capture-binding-staged');
     await reattest();
     if (before.text === current.original) await nativeWrite(current.settings, current.published, before, request);
+    if (!stageOnly) await reattest();
+    const published = await nativeSnapshot(current.settings, request);
+    if (published.text !== current.published || !matchesSettings(published, current)) throw refuse('cutover_capture_changed');
+    current.publishedMode = published.mode;
     await advance('capture-native-published');
     if (stageOnly) return { state: 'capture-native-published', client };
-    await reattest();
-    const published = await nativeSnapshot(current.settings, request);
-    if (published.text !== current.published || published.mode !== current.mode) throw refuse('cutover_capture_changed');
     await writeBinding(directory, { ...binding, phase: 'armed' });
     await advance('capture-armed');
     return { state: 'capture-armed', client, generation: current.generation, targetPath: target };
@@ -254,6 +266,18 @@ export async function disarmCaptureActivations(root, cutover, maintenance, remem
   return lock(0);
 }
 
+function matchesSettings(before, current) {
+  if (before.text === current.original) return (before.mode ?? null) === current.mode;
+  if (before.text !== current.published) return false;
+  const requested = current.mode ?? 0o600;
+  // Until publication is journaled, allow only permissions the writer
+  // could retain under a stricter umask, including a crash after rename.
+  if (current.stage === 'capture-binding-staged' && current.publishedMode === undefined) {
+    return (before.mode & ~requested) === 0;
+  }
+  return before.mode === (current.publishedMode ?? requested);
+}
+
 export async function restoreCaptureVectors(root, cutover, maintenance, onCheckpoint) {
   for (const client of Object.keys(clients)) {
     const current = await journal(maintenance, client, cutover);
@@ -265,8 +289,13 @@ export async function restoreCaptureVectors(root, cutover, maintenance, onCheckp
     }
     await nativeSettingsLock(current.settings + '.cairn-local.lock', request, async () => {
       const before = await nativeSnapshot(current.settings, request);
-      if (before.mode !== current.mode || ![current.original, current.published].includes(before.text)) throw refuse('cutover_capture_changed');
-      if (before.text !== current.original) await nativeWrite(current.settings, current.original, before, request);
+      if (!matchesSettings(before, current)) throw refuse('cutover_capture_changed');
+      if (before.text !== current.original) {
+        if (current.mode === null) {
+          await privateRemove(current.settings);
+          await syncDirectory(dirname(current.settings));
+        } else await nativeWrite(current.settings, current.original, before, request);
+      }
     });
     await onCheckpoint('abort-capture-native-restored', structuredClone(cutover));
   }

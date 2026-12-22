@@ -1,3 +1,4 @@
+import { captureSettings } from './local-capture.mjs';
 import { join } from 'node:path';
 import { canonicalPath, ownedDirectory, parseStrictJSON } from './local-descriptor.mjs';
 import { cutoverRefusal } from './local-cutover-lease.mjs';
@@ -13,7 +14,7 @@ function captureRecord(text, directory, database, client) {
   const record = parseStrictJSON(text);
   if (record?.version !== 'local-raw-installation-v1' ||
       record.request?.installationDirectory !== directory || record.request.databasePath !== database ||
-      record.request.client !== client || !['active', 'disabled', 'rearm_required'].includes(record.phase)) {
+      record.request.client !== client || !['active', 'prepared', 'disabled', 'rearm_required'].includes(record.phase)) {
     throw cutoverRefusal('cutover_capture_pending');
   }
   return record;
@@ -40,14 +41,18 @@ export async function withCutoverCapture(root, maintenance, database, restoring,
       if (original !== undefined) {
         const record = captureRecord(original, directory, database, client);
         const closed = disabled(record);
-        if (record.phase !== 'active' || current !== original && current !== closed) {
+        if (!['active', 'prepared'].includes(record.phase) || current !== original && current !== closed) {
           throw cutoverRefusal('cutover_capture_changed');
         }
         const desired = restoring ? original : closed;
         if (current !== desired) await privateWrite(path, desired);
       } else if (current !== undefined) {
         const record = captureRecord(current, directory, database, client);
-        if (record.phase === 'active') {
+        if (record.phase === 'prepared') {
+          const receipt = (await captureSettings(root)).clients[name];
+          if (!receipt?.currentOnly || !receipt.enabled) throw cutoverRefusal('cutover_capture_pending');
+        }
+        if (['active', 'prepared'].includes(record.phase)) {
           await privateWrite(saved, current, { exclusive: true });
           await privateWrite(path, disabled(record));
         }

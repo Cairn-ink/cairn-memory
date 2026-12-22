@@ -5,13 +5,14 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { captureSkippedOverLimitRecords } from './local-capture.mjs';
+import { captureReady, captureSettings, captureSkippedOverLimitRecords, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
   active: 'Local cutover active. Restart your MCP clients.',
   aborted: 'Local cutover aborted. Legacy service restored.',
   paused: 'Local cutover paused. Close local Cairn sessions, then retry.',
+  cutover_attempt_changed: t => t('local_cutover_attempt_changed'),
   cutover_candidate_stale: t => t('local_cutover_candidate_changed'),
   cutover_not_prepared: t => t('local_cutover_not_prepared'),
   cutover_activation_confirmed: 'Local cutover can no longer be aborted. Run local-cutover --confirm to finish.',
@@ -134,7 +135,7 @@ export async function installedCutoverState(root, descriptor) {
   return { state: receipt?.phase === 'active' ? 'active'
     : !receipt && migration.state === 'verified' && !cutover.aborting ? 'verified' : 'paused',
   canResumePrepare: !receipt && migration.state !== 'verified' && !cutover.aborting,
-  canResumeConfirm: (!!receipt || cutover.aborting) && receipt?.phase !== 'active', maintenance, cutover, target,
+  canResumeConfirm: (!!receipt || cutover.aborting) && receipt?.phase !== 'active', maintenance, cutover, target, receipt,
   canAbortConfirm: ['staging', 'exchanging'].includes(receipt?.phase) };
 }
 
@@ -298,7 +299,16 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     return 2;
   }
   if (!current) return 2;
-  if (retryPrepare && current.canResumeConfirm) return runInstalledCutover('confirm-activation', context);
+  if (retryPrepare && current.canResumeConfirm) {
+    // A plain setup may verify the upgrade, but cannot resume publishing
+    // capture hooks after an opt-out. Leave confirmation to the operator.
+    if (!current.cutover.aborting && Object.values((await captureSettings(root)).clients).some(r => r.currentOnly)) {
+      await writeActivationPending(root, context);
+      return 2;
+    }
+    return runInstalledCutover(current.cutover.aborting ? 'abort' : 'confirm-activation', context,
+      { expectedResume: { migration: descriptor.migration, receipt: current.receipt } });
+  }
   if (retryPrepare && (current.canResumePrepare || current.state === 'verified')) {
     const manifest = await readBundledCoreLocal().catch(() => undefined);
     const reprepare = manifest && descriptor.migration.targetEngineId !== manifest.engineId &&
@@ -340,7 +350,40 @@ async function optionalJSON(path) {
   }
 }
 
-export async function runInstalledCutover(action, context, { requestModel = false, reprepare = false } = {}) {
+export async function runFreshCutover(fresh, context, requestModel) {
+  const { write, t } = context;
+  const run = action => runInstalledCutover(action, { ...context, freshPrivacyShown: true },
+    { fresh, requestModel: action === 'prepare-activation' && requestModel });
+  if (await run('prepare-activation') === 0 && await run('confirm-activation') === 0) {
+    if (fresh.optIn) for (const { client, qualification } of fresh.capture) {
+      showCapture(client, { status: 'active', qualification }, context);
+    }
+    write(t('local_fresh_active'));
+    return 0;
+  }
+  const code = await run('abort');
+  if (code) return code;
+  write(t('local_fresh_kept_legacy'));
+  if (fresh.optIn) {
+    for (const { client } of fresh.capture) showCapture(client, { status: 'disabled' }, context);
+    const prepared = await captureReady(fresh.root, fresh.capture, context, { handoffOnly: true });
+    write(t(prepared ? 'local_capture_prepared' : 'local_capture_use_setup'));
+    return 2;
+  }
+  // An explicit request on a brand-new root starts with legacy hooks.
+  // A concurrent config off may have removed them before prepare took its lock.
+  if (fresh.requireActiveCapture && !await captureReady(fresh.root, fresh.capture, context)) {
+    const { clients } = await captureSettings(fresh.root);
+    const off = fresh.capture.some(({ client }) => clients[client]?.enabled === false);
+    write(t(off && !Object.values(clients).some(r => r.currentOnly) ? 'local_capture_legacy_off' : 'local_capture_retry'));
+    return 2;
+  }
+  write(t('local_next_finish_upgrade'));
+  write.literal('npx @cairn-ink/memory setup --local');
+  return 0;
+}
+
+export async function runInstalledCutover(action, context, { requestModel = false, reprepare = false, fresh, expectedResume } = {}) {
   const { env, platform, write, t } = context;
   if (action !== 'abort' && !['linux', 'darwin'].includes(platform ?? process.platform)) {
     if (action === 'prepare-activation') write(t('local_cutover_platform'));
@@ -349,7 +392,7 @@ export async function runInstalledCutover(action, context, { requestModel = fals
   }
   let root;
   try {
-    root = await localRoot(env);
+    root = fresh?.root ?? await localRoot(env);
     const manifest = action === 'abort' ? undefined : await readBundledCoreLocal();
     const { runLocalCutover } = await import('./local-cutover.mjs');
     if (action === 'prepare-activation' && reprepare) {
@@ -357,7 +400,7 @@ export async function runInstalledCutover(action, context, { requestModel = fals
       await runLocalCutover({ root, manifest, action: 'reclaim-stale-prepare', env, platform, context });
       write.literal(context.t('local_cutover_reprepare'));
     }
-    const result = await runLocalCutover({ root, manifest, action, env, platform, context, requestModel,
+    const result = await runLocalCutover({ root, manifest, action, env, platform, context, requestModel, fresh, expectedResume,
       ...(action === 'prepare-activation' && {
         stageCandidate: async ({ descriptor, updateChild }) => {
           try {
@@ -370,9 +413,20 @@ export async function runInstalledCutover(action, context, { requestModel = fals
           }
         },
       }) });
+    if (fresh) {
+      const expected = { 'prepare-activation': 'verified', 'confirm-activation': 'active', abort: 'aborted' };
+      return result.state === expected[action] ? 0 : 2;
+    }
     writeCutoverState(result.state, context);
     return 0;
   } catch (error) {
+    if (fresh && action !== 'abort') return 2;
+    if (fresh && ['cutover_client_changed', 'cutover_client_unavailable'].includes((error.cause ?? error).code)) {
+      writePrepareRefusal(error, context);
+      const client = (error.cause ?? error).missingClient;
+      write.literal('npx @cairn-ink/memory setup --local' + (client ? ' --client ' + client : ''));
+      return 2;
+    }
     if (error.key === 'cutover_timeless_raw') {
       writeTimelessRawNotice(context, error.params.timeless);
     } else if (error.key === 'codex_lock_empty') {

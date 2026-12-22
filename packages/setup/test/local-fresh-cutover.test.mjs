@@ -1,0 +1,1215 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { SERDE_MARKERS } from '../../../integrations/codex/schema-evidence.mjs';
+import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
+import { LOCAL_CAPTURE_FLAG } from '../lib/constants.mjs';
+import { installedCutoverState } from '../lib/local-cutover-command.mjs';
+import { readProviderConsentVersion } from '../lib/local-cutover-release.mjs';
+import { readDescriptor, vectorArguments, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
+import { launcherPath, launcherSource } from '../lib/local-launcher.mjs';
+import { message } from '../lib/messages.mjs';
+import { wrapLine } from '../lib/output.mjs';
+import { engineCacheComplete, skipMissingEngineCache } from './engine-cache.mjs';
+import { assertFixtureClients, fixtureBinaryGuard } from './fixture-clients.mjs';
+import { claude, codex, confirm, installer as sourceInstaller, launch, linux, operator as runInstaller, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
+
+const installer = process.env.CAIRN_SETUP_TEST_PACKAGE
+  ? join(process.env.CAIRN_SETUP_TEST_PACKAGE, 'bin/memory.mjs') : sourceInstaller;
+const operator = (f, args, options) => runInstaller(f, args, { entry: installer, ...options });
+const enableCapture = [...setup, LOCAL_CAPTURE_FLAG];
+const detach = ['uninstall', '--local', '--yes'];
+const current = f => readDescriptor(f.root, { allowV2: true });
+const screen = (key, lang = 'en') => message(lang, key).split('\n').flatMap(wrapLine).join('\n');
+const active = async f => {
+  const descriptor = await current(f);
+  assert.equal(descriptor.version, 'cairn-local-installation-v2');
+  assert.equal(descriptor.engine.id, descriptor.migration.targetEngineId);
+  assert.equal((await installedCutoverState(f.root, descriptor)).state, 'active');
+  assert.equal(readFileSync(launcherPath(f.root), 'utf8'), launcherSource);
+  return descriptor;
+};
+
+function fixture(t, { both = false, manual = false, blocked = false } = {}) {
+  const cache = process.env.CAIRN_SETUP_NPM_CACHE;
+  if (!engineCacheComplete(cache)) return skipMissingEngineCache(t, 'Fresh cutover requires the offline engine cache.');
+  const { path: parent } = createTestWorkspace(t, { prefix: 'fresh-local-' });
+  const home = join(parent, 'home'), bin = join(parent, 'bin'), root = join(home, '.cairn-memory');
+  for (const path of [home, bin]) mkdirSync(path, { mode: 0o700 });
+  const env = { HOME: home, CODEX_HOME: join(home, '.codex'), TMPDIR: parent, PATH: bin, LANG: 'C.UTF-8',
+    CAIRN_SETUP_NPM_CACHE: cache, CAIRN_SETUP_NPM_OFFLINE: '1' };
+  for (const name of both ? ['claude', 'codex'] : ['claude']) {
+    const state = join(parent, name + '.json');
+    const formatEvidence = fileURLToPath(new URL('../../../integrations/codex/test/fixtures/', import.meta.url));
+    writeFileSync(state, JSON.stringify(name === 'claude' ? { noMcp: manual } : { version: '0.162.0', formatEvidence }));
+    let source = '#!' + process.execPath + '\n' + fixtureBinaryGuard(parent) +
+      'process.env.FAKE_STATE=' + JSON.stringify(state) + ';process.env.FAKE_CALLS=' + JSON.stringify(state + 'l') + ';\n' +
+      readFileSync(new URL('./fake-' + name + '.mjs', import.meta.url), 'utf8');
+    if (name === 'codex') {
+      const evidence = readJSON(join(formatEvidence, 'binary-0.162.0/format.json'));
+      source += '\n/*\n' + Object.values(evidence.hooks).map(value => JSON.stringify(value, null, 2)).join('\n') +
+        '\n' + SERDE_MARKERS.join('\n') + '\n*/\n';
+    }
+    writeFileSync(join(bin, name), source, { mode: 0o700 });
+  }
+  if (blocked) {
+    mkdirSync(join(home, '.claude'), { mode: 0o700 });
+    writeFileSync(join(home, '.claude/settings.json'), '{', { mode: 0o600 });
+  }
+  assertFixtureClients(env, parent);
+  return { home, root, parent, env, inspection: { fallbackParent: parent, managedPaths: [] } };
+}
+
+for (const lang of ['en', 'zh']) test('fresh local setup reaches active in one run (' + lang + ')', linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  const result = launch(f, installer, [...setup, '--lang', lang]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const snapshot = readFileSync(new URL('./snapshots/local-fresh-' + lang + '.txt', import.meta.url), 'utf8');
+  const { version } = readJSON(new URL('../package.json', import.meta.url));
+  assert.equal(result.stdout.replace(version, '<version>'), snapshot);
+  assert.ok(result.stdout.endsWith(screen('local_fresh_active', lang) + '\n'));
+  assert.equal(result.stdout.split(screen('local_fresh_privacy', lang)).length, 2);
+  assert.ok(!result.stdout.includes(screen('local_provider_consent_v2', lang)));
+  const descriptor = await active(f);
+  for (const [name, client] of [['claude', claude(f)], ['codex', await codex(f)]]) {
+    assert.deepEqual([...client.args], vectorArguments(f.root, descriptor.clients[name].vector));
+    assert.notEqual(client.args[0], launcherPath(f.root));
+  }
+  assert.equal(await readProviderConsentVersion(f.root, descriptor), 0);
+  const reply = launch(f, launcherPath(f.root), [], { input: tool('remember_memory', { content: 'Synthetic cobalt bridge.' }) });
+  try {
+    assert.equal(reply.status, 0, reply.stderr);
+    assert.equal(JSON.parse(JSON.parse(reply.stdout).result.content[0].text).ok, true);
+  } finally { operator(f, ['daemon', 'stop', '--local']); }
+});
+
+for (const agree of [false, true]) test('one keyed disclosure, explicit agreement ' + agree, linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const output = operator(f, agree ? [...setup, '--agree-card-embeddings'] : setup, { env: { OPENAI_API_KEY: providerFixture } });
+  assert.equal(output.split(screen('local_provider_consent_v2')).length, 2);
+  assert.equal(output.split(screen('local_fresh_privacy')).length, 2);
+  assert.ok(!output.includes(screen('local_privacy')));
+  assert.ok(output.endsWith(screen('local_fresh_active') + '\n'));
+  assert.equal(await readProviderConsentVersion(f.root, await active(f)), agree ? 2 : 1);
+});
+
+test('a failed lease automatically restores live v1 capture and registration, then a later upgrade works', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  // Fail at the first lease, after the cutover journal has been published.
+  const preload = join(f.parent, 'busy.mjs'), marker = join(f.parent, 'lease-attempt');
+  writeFileSync(preload, `import cp from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const spawn = cp.spawn;
+    cp.spawn = (name, args, options) => {
+      if (name !== '/usr/bin/python3') return spawn(name, args, options);
+      writeFileSync(${JSON.stringify(marker)}, 'busy');
+      return spawn(process.execPath, ['-e', 'console.log("busy")'], options);
+    };
+    syncBuiltinESMExports();`);
+  const output = operator(f, setup, { preload });
+  assert.ok(existsSync(marker));
+  assert.ok(output.endsWith([screen('local_fresh_kept_legacy'), screen('local_next_finish_upgrade'),
+    'npx @cairn-ink/memory setup --local', ''].join('\n')), output);
+  const legacy = await readDescriptor(f.root);
+  assert.equal(legacy.state, 'installed');
+  assert.equal(legacy.migration, undefined);
+  assert.ok(!readdirSync(f.root).some(name => name.startsWith('.cutover-')));
+  assert.ok(!existsSync(launcherPath(f.root)));
+  assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
+  const { args: [entry, ...args] } = claude(f);
+  assert.deepEqual([entry, ...args], vectorArguments(f.root, legacy.clients.claude.vector));
+  const reply = launch(f, entry, args, { input: tool('remember_memory', { content: 'Synthetic amber pier.' }),
+    env: { NODE_OPTIONS: '--max-old-space-size=4096' } });
+  assert.equal(reply.status, 0, reply.stderr);
+  assert.equal(JSON.parse(JSON.parse(reply.stdout).result.content[0].text).ok, true);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  assert.ok(!existsSync(launcherPath(f.root)));
+  operator(f, confirm);
+  await active(f);
+});
+
+for (const mode of ['manual', 'blocked', 'client', 'noCapture']) test('fresh v1 route for ' + mode, linux, async t => {
+  const f = fixture(t, { [mode]: true });
+  if (!f) return;
+  const flags = mode === 'client' ? ['--client', 'claude'] : mode === 'noCapture' ? ['--no-capture'] : [];
+  const output = operator(f, [...setup, ...flags], { code: mode === 'manual' ? 1 : mode === 'blocked' ? 2 : 0 });
+  const descriptor = await readDescriptor(f.root);
+  assert.equal(descriptor.version, 'cairn-local-installation-v1');
+  assert.ok(!existsSync(launcherPath(f.root)));
+  assert.ok(!output.includes(screen('local_fresh_active')));
+  if (!flags.length) {
+    const notice = output.indexOf(screen('local_fresh_kept_legacy'));
+    assert.ok(notice > output.indexOf(screen('local_fresh_privacy')) && notice >= 0, output);
+    assert.ok(output.indexOf('Next: reopen') > notice, output);
+  }
+  if (flags.length) {
+    assert.ok(output.includes(screen('local_legacy_privacy')));
+    assert.equal(output.includes(screen('local_next_finish_upgrade')), mode === 'client');
+    assert.equal(existsSync(descriptor.database.path), mode === 'client');
+  }
+  if (mode === 'noCapture') {
+    assert.ok(!existsSync(join(f.root, 'capture/claude/installation.json')));
+    writeFileSync(launcherPath(f.root), launcherSource, { mode: 0o600 });
+    operator(f, [...detach, '--purge-config']);
+    assert.equal(readFileSync(launcherPath(f.root), 'utf8'), launcherSource);
+  }
+});
+
+test('setup backfills an older active descriptor, repairs stale bytes and restores the launcher on reattach', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--client', 'claude']);
+  const legacy = await readDescriptor(f.root);
+  operator(f, setup);
+  operator(f, confirm);
+  const descriptor = await active(f), path = launcherPath(f.root);
+  unlinkSync(path);
+  descriptor.engine = legacy.engine;
+  descriptor.clients = legacy.clients;
+  await withLocalLock(f.root, () => writeDescriptor(f.root, descriptor));
+  operator(f, [...setup, '--dry-run']);
+  assert.ok(!existsSync(path));
+  operator(f, setup);
+  await active(f);
+  writeFileSync(path, '// stale');
+  operator(f, setup);
+  await active(f);
+  operator(f, detach);
+  assert.ok(!existsSync(path));
+  operator(f, setup);
+  await active(f);
+});
+
+test('first opt-in refuses legacy config and publishes only current hooks in one setup', linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  const off = operator(f, [...setup, '--no-capture']);
+  assert.ok(off.includes('setup --local ' + LOCAL_CAPTURE_FLAG), off);
+  const before = await readDescriptor(f.root);
+  for (const flags of [[], ['--client', 'codex']]) {
+    const result = operator(f, ['config', '--local-capture', 'on', ...flags], { code: 2 });
+    assert.ok(result.includes(screen('local_capture_use_setup')), result);
+    assert.ok(!existsSync(before.database.path));
+  }
+  const output = operator(f, enableCapture);
+  assert.ok(output.endsWith(screen('local_fresh_active') + '\n'), output);
+  const descriptor = await active(f);
+  assert.equal(descriptor.ownerId, before.ownerId);
+  for (const [client, path] of [['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json']]) {
+    const journal = readJSON(join(f.root, '.cutover-' + descriptor.migration.cutover.id, 'capture-' + client + '.json'));
+    assert.equal(journal.original, '');
+    assert.equal(journal.stage, 'capture-armed');
+    assert.equal(readFileSync(join(f.home, path), 'utf8'), journal.published);
+    assert.match(journal.published, /capture-cli\.mjs/u);
+    assert.doesNotMatch(journal.published, /local-setup-cli/u);
+  }
+});
+
+test('an external --db stays on v1 with the normal two-step instructions', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const db = join(f.parent, 'store.sqlite');
+  const output = operator(f, [...setup, '--db', db]);
+  assert.ok(output.includes(screen('local_legacy_privacy')));
+  assert.ok(output.includes(screen('local_next_finish_upgrade')));
+  assert.equal((await readDescriptor(f.root)).database.path, db);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  operator(f, confirm);
+  await active(f);
+});
+
+test('an opt-out with a missing external parent creates neither directory nor database', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const db = join(f.parent, 'uncreated', 'store.sqlite');
+  const output = operator(f, [...setup, '--no-capture', '--db', db]);
+  assert.ok(!output.includes(screen('local_next_finish_upgrade')));
+  assert.ok(!existsSync(dirname(db)));
+  assert.equal((await readDescriptor(f.root)).state, 'installed');
+});
+
+test('foreign search shards, cache companions and private stages rule out automatic retirement', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const data = join(f.root, 'data'), db = join(data, 'memory.sqlite');
+  mkdirSync(db + '.raw-search', { mode: 0o700, recursive: true });
+  const files = [db + '.raw-search/user', db + '.context-read-product-v1.1.sqlite-shm',
+    join(data, '.memory.sqlite.context-read-v1.sqlite.cairn-create-1-11111111-1111-1111-1111-111111111111')];
+  for (const path of files) writeFileSync(path, 'foreign', { mode: 0o600 });
+  const output = operator(f, setup);
+  assert.ok(output.includes(screen('local_next_finish_upgrade')), output);
+  assert.equal((await readDescriptor(f.root)).database.path, db);
+  for (const path of files) assert.equal(readFileSync(path, 'utf8'), 'foreign');
+});
+
+// Run a real interactive installer. The agreement question is outside the
+// setup lock, so another operator can make changes here without a test API.
+function duringConsent(f, mutation, code = 0) {
+  const entry = join(f.parent, 'interactive.mjs');
+  writeFileSync(entry, `
+    import { main } from ${JSON.stringify(join(dirname(installer), '../lib/setup.mjs'))};
+    import { spawnSync } from 'node:child_process';
+    import { copyFileSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+    const root = ${JSON.stringify(f.root)}, home = ${JSON.stringify(f.home)};
+    const db = root + '/data/memory.sqlite';
+    const cli = ${JSON.stringify(installer)};
+    const marker = ${JSON.stringify(join(f.parent, 'prompted'))};
+    process.exitCode = await main(process.argv.slice(2), { interactive: true, prompt: async question => {
+      if (question.includes('Agree?')) {
+        ${mutation}
+        writeFileSync(marker, 'yes', { flag: 'wx' });
+      }
+      return 'yes';
+    } });
+  `);
+  const output = operator(f, setup, { entry, code, env: { OPENAI_API_KEY: providerFixture } });
+  assert.ok(existsSync(join(f.parent, 'prompted')));
+  return output;
+}
+
+for (const [name, mutation] of [
+  ['an identical copy on another inode', "copyFileSync(db, db + '.copy'); renameSync(db + '.copy', db);"],
+  ['a late foreign sidecar', "writeFileSync(db + '.context-read-v1.sqlite', 'foreign', { mode: 0o600 });"],
+  ['a legacy memory', `const client = JSON.parse(readFileSync(home + '/.claude.json')).mcpServers['cairn-local'];
+    const child = spawnSync(client.command, client.args, { env: { HOME: home, NODE_OPTIONS: '--max-old-space-size=4096' },
+      encoding: 'utf8', input: ${JSON.stringify(tool('remember_memory', { content: 'Synthetic copper island.' }))} });
+    if (child.status !== 0 || !JSON.parse(JSON.parse(child.stdout).result.content[0].text).ok) throw Error('write failed');`],
+  ['capture off', `const child = spawnSync(process.execPath, [cli, 'config', '--local-capture', 'off']);
+    if (child.status !== 0) throw Error('disable failed');`],
+]) test('consent gap preserves v1 after ' + name, linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const output = duringConsent(f, mutation);
+  assert.ok(output.includes(screen('local_fresh_kept_legacy')), output);
+  assert.ok(output.includes(screen('local_next_finish_upgrade')));
+  const legacy = await readDescriptor(f.root);
+  assert.equal(legacy.state, 'installed');
+  if (name === 'capture off') assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'disabled');
+  if (name === 'a late foreign sidecar') assert.equal(readFileSync(legacy.database.path + '.context-read-v1.sqlite', 'utf8'), 'foreign');
+});
+
+test('a missing registration at consent cannot produce a working-v1 claim', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const output = duringConsent(f, "unlinkSync(home + '/.claude.json');", 2);
+  assert.ok(!output.includes(screen('local_fresh_kept_legacy')));
+  assert.ok(output.includes(screen('local_cutover_client_changed')), output);
+  assert.equal((await readDescriptor(f.root)).state, 'installed');
+  const command = output.trimEnd().split('\n').at(-1);
+  assert.equal(command, 'npx @cairn-ink/memory setup --local --client claude');
+  operator(f, command.split(' ').slice(2));
+  assert.deepEqual(claude(f).args, vectorArguments(f.root, (await readDescriptor(f.root)).clients.claude.vector));
+  assert.match(operator(f, setup), /Local cutover verified/u);
+});
+
+test('failed candidate add restores the original registration without obsolete commands', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const script = join(f.env.PATH, 'claude');
+  const source = readFileSync(script, 'utf8');
+  const first = source.indexOf('\n') + 1;
+  writeFileSync(script, source.slice(0, first) +
+    "if (process.argv.includes('add') && process.argv.some(arg => arg.includes('/core-local-v1-'))) process.exit(7);\n" +
+    source.slice(first));
+  const output = operator(f, setup);
+  assert.ok(output.includes(screen('local_fresh_kept_legacy')), output);
+  assert.doesNotMatch(output, /claude mcp (remove|add)/u);
+  const descriptor = await readDescriptor(f.root);
+  assert.deepEqual(claude(f).args, vectorArguments(f.root, descriptor.clients.claude.vector));
+});
+
+// Mutate only after prepare releases the setup lock, before confirm reacquires it.
+function betweenSteps(f, change, code) {
+  const preload = join(f.parent, 'after-prepare.mjs');
+  const marker = join(f.parent, 'gap');
+  writeFileSync(preload, `
+    import promises from 'node:fs/promises';
+    import { readFileSync, writeFileSync, existsSync, copyFileSync, renameSync } from 'node:fs';
+    import { randomUUID } from 'node:crypto';
+    import { syncBuiltinESMExports } from 'node:module';
+    const root = ${JSON.stringify(f.root)}, marker = ${JSON.stringify(marker)};
+    const rm = promises.rm;
+    promises.rm = async (path, ...args) => {
+      await rm(path, ...args);
+      if (path !== root + '/.setup.lock' || existsSync(marker)) return;
+      const file = root + '/installation.json';
+      const d = JSON.parse(readFileSync(file));
+      if (d.migration?.state !== 'verified') return;
+      const c = d.migration.cutover;
+      ${change}
+      writeFileSync(marker, c.attemptId);
+    };
+    syncBuiltinESMExports();
+  `);
+  const output = operator(f, setup, { preload, code });
+  assert.ok(existsSync(marker));
+  return output;
+}
+
+test('a rotated attempt under the original cutover ID is neither confirmed nor aborted', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const output = betweenSteps(f, `
+    const id = randomUUID();
+    c.targetPath = c.targetPath.replace(c.attemptId, id);
+    c.attemptId = id;
+    writeFileSync(file, JSON.stringify(d));
+  `, 2);
+  const { migration } = await current(f);
+  assert.equal(migration.cutover.attemptId, readFileSync(join(f.parent, 'gap'), 'utf8'));
+  assert.notEqual(migration.cutover.id, migration.cutover.attemptId);
+  assert.equal(migration.state, 'verified');
+  assert.equal(migration.cutover.aborting, false);
+  assert.ok(!output.includes(screen('local_fresh_kept_legacy')));
+  assert.ok(!output.includes(screen('local_fresh_active')));
+});
+
+for (const [name, change] of [
+  ['capture preference', `const settings = root + '/capture-settings.json';
+    const value = JSON.parse(readFileSync(settings));
+    value.clients.claude.enabled = false;
+    writeFileSync(settings, JSON.stringify(value));`],
+  ['source inode', `copyFileSync(c.sourcePath, c.sourcePath + '.copy');
+    renameSync(c.sourcePath + '.copy', c.sourcePath);`],
+  ['cache stage', `writeFileSync(root + '/data/.memory.sqlite.context-read-v1.sqlite.cairn-create-2-' + randomUUID(), 'foreign', { mode: 0o600 });`],
+]) test('confirm rechecks ' + name + ' after verification', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const output = betweenSteps(f, change, 0);
+  assert.ok(output.includes(screen('local_fresh_kept_legacy')), output);
+  assert.equal((await readDescriptor(f.root)).state, 'installed');
+  assert.ok(!existsSync(launcherPath(f.root)));
+});
+
+test('manual confirmation refuses a foreign launcher before retirement and backup removal', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--client', 'claude']);
+  const old = claude(f);
+  operator(f, setup);
+  const { migration: { cutover } } = await current(f);
+  const maintenance = join(f.root, '.cutover-' + cutover.id);
+  const path = launcherPath(f.root);
+  writeFileSync(path, '// mine', { mode: 0o600 });
+  operator(f, confirm, { code: 2 });
+  assert.equal(readFileSync(path, 'utf8'), '// mine');
+  assert.equal(existsSync(join(maintenance, 'activation.json')), false);
+  assert.ok(existsSync(join(maintenance, 'backup-' + cutover.attemptId, 'proof.json')));
+  assert.ok(lstatSync(cutover.sourcePath).size > 4096);
+  assert.deepEqual(claude(f), old);
+  unlinkSync(path);
+  operator(f, confirm);
+  await active(f);
+  chmodSync(path, 0o700);
+  operator(f, detach);
+  assert.equal(existsSync(path), false);
+});
+
+test('current default setup and scoped repair preserve hooks and unchecked legacy receipts', linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  operator(f, setup);
+  const d = await active(f);
+  const hooks = join(f.home, '.claude/settings.json');
+  const native = readFileSync(hooks, 'utf8');
+  assert.match(native, /capture-cli\.mjs/u);
+  assert.doesNotMatch(native, /local-setup-cli/u);
+  const original = structuredClone(d.clients.codex.vector);
+  const manifest = readJSON(new URL('../runtime/engine/manifest.json', import.meta.url));
+  d.engine = { id: d.migration.sourceEngineId, package: manifest.package.name, packageVersion: manifest.package.version,
+    sha256: '0'.repeat(64) };
+  for (const client of Object.values(d.clients)) {
+    Object.assign(client.vector, { engineId: d.engine.id, databasePath: d.database.path });
+  }
+  await withLocalLock(f.root, () => writeDescriptor(f.root, d));
+  operator(f, [...setup, '--client', 'claude']);
+  const repaired = await active(f);
+  assert.deepEqual(repaired.clients.codex, d.clients.codex);
+  assert.equal(repaired.clients.claude.vector.engineId, repaired.engine.id);
+  assert.equal(readFileSync(hooks, 'utf8'), native);
+  operator(f, [...setup, '--client', 'codex']);
+  assert.deepEqual({ ...(await active(f)).clients.codex.vector }, original);
+});
+
+test('oversize active publication is rejected before starting activation', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--client', 'claude']);
+  operator(f, setup);
+  const d = await current(f), c = d.migration.cutover;
+  const namespaces = c.result.captureControls.namespaces;
+  const size = () => Buffer.byteLength(JSON.stringify(d, null, 2) + '\n');
+  while (size() < 65530) {
+    namespaces.push({ ownerId: 'user-' + namespaces.length, scope: 'personal', projectId: null,
+      generation: 'v', paused: false, enabled: true });
+  }
+  namespaces.pop();
+  for (const ns of namespaces.slice(-2)) ns.generation += 'x'.repeat(Math.min(190, 65530 - size()));
+  assert.equal(size(), 65530);
+  await withLocalLock(f.root, () => writeDescriptor(f.root, d));
+  operator(f, confirm, { code: 2 });
+  assert.equal((await installedCutoverState(f.root, await current(f))).state, 'verified');
+  assert.ok(lstatSync(c.sourcePath).size > 4096);
+  assert.ok(!existsSync(launcherPath(f.root)));
+});
+
+for (const event of ['first-open', 'not-routable']) test('fresh disclosure has a v1 ending on ' + event, linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const preload = join(f.parent, 'race.mjs');
+  const marker = join(f.parent, 'observed');
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { writeFileSync, copyFileSync, constants } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const db = ${JSON.stringify(join(f.root, 'data/memory.sqlite'))};
+    const marker = ${JSON.stringify(marker)};
+    const { link, access } = fs;
+    fs.link = async (from, to) => {
+      if (to === db && ${event === 'first-open'}) {
+        copyFileSync(from, to, constants.COPYFILE_EXCL);
+        writeFileSync(marker, 'opened');
+      }
+      return link(from, to);
+    };
+    fs.access = async (path, mode) => {
+      if (path === process.execPath && mode === constants.X_OK && ${event === 'not-routable'}) {
+        writeFileSync(marker, 'unroutable');
+        throw Object.assign(new Error(), { code: 'EACCES' });
+      }
+      return access(path, mode);
+    };
+    syncBuiltinESMExports();
+  `);
+  const output = operator(f, setup, { preload });
+  assert.ok(existsSync(marker));
+  assert.ok(output.includes(screen('local_fresh_privacy')));
+  assert.ok(output.includes(screen('local_fresh_kept_legacy')), output);
+  assert.equal(output.includes(screen('local_next_finish_upgrade')), event === 'first-open');
+  assert.equal((await readDescriptor(f.root)).state, 'installed');
+});
+
+async function assertCaptureOff(f) {
+  const descriptor = await readDescriptor(f.root);
+  assert.equal(descriptor.state, 'installed');
+  const receipt = readJSON(join(f.root, 'capture-settings.json')).clients.claude;
+  assert.equal(receipt.currentOnly, true);
+  assert.equal(receipt.enabled, false);
+  assert.ok(!existsSync(descriptor.database.path));
+  assert.ok(!existsSync(join(f.home, '.claude/settings.json')));
+  assert.ok(!existsSync(join(f.root, 'capture')));
+  assert.ok(!existsSync(join(f.root, 'capture-claude-request.json')));
+}
+
+test('fresh opt-out ignores piped input and only interactive y enables saving', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  const question = 'Turn conversation saving back on? (y/N)';
+  const piped = operator(f, setup, { input: 'y\n' });
+  assert.ok(!piped.includes(question));
+  await assertCaptureOff(f);
+  const entry = join(f.parent, 'resume.mjs');
+  writeFileSync(entry, `
+    import { main } from ${JSON.stringify(join(dirname(installer), '../lib/setup.mjs'))};
+    process.exitCode = await main(process.argv.slice(2), { interactive: true, prompt: async question => {
+      console.log(question.trimEnd());
+      return process.env.ANSWER;
+    } });`);
+  for (const answer of ['', 'n', 'yes', 'y']) {
+    const output = operator(f, setup, { entry, env: { ANSWER: answer } });
+    assert.equal(output.split('\n').filter(line => line === question).length, 1, output);
+    if (answer !== 'y') await assertCaptureOff(f);
+  }
+  await active(f);
+  const hooks = readFileSync(join(f.home, '.claude/settings.json'), 'utf8');
+  assert.match(hooks, /capture-cli\.mjs/u);
+  assert.doesNotMatch(hooks, /local-setup-cli/u);
+});
+
+test('conflicting capture options are refused before setup', linux, t => {
+  const f = fixture(t);
+  if (!f) return;
+  for (const flags of [[LOCAL_CAPTURE_FLAG, '--no-capture'], ['--no-capture', LOCAL_CAPTURE_FLAG]]) {
+    const result = launch(f, installer, [...setup, ...flags, '--lang', 'en']);
+    assert.equal(result.status, 2);
+    assert.ok((result.stdout + result.stderr).includes(screen('local_capture_conflict')));
+    assert.ok(!existsSync(f.root));
+  }
+});
+
+for (const scenario of ['npm retry', 'ordinary npm failure', 'uninstall after npm failure', 'shared parent']) test('fresh opt-out remains current-only after ' + scenario, linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const args = [...setup, '--no-capture'];
+  if (scenario !== 'shared parent') {
+    const cache = join(f.parent, 'empty-cache');
+    mkdirSync(cache, { mode: 0o700 });
+    const output = operator(f, scenario === 'npm retry' ? args : setup, { code: 1, env: { CAIRN_SETUP_NPM_CACHE: cache } });
+    assert.ok(output.includes(screen('local_engine_install_failed')), output);
+    assert.equal((await readDescriptor(f.root)).operation.currentOnly, scenario === 'npm retry' ? true : undefined);
+    if (scenario === 'uninstall after npm failure') {
+      operator(f, detach);
+      assert.equal((await readDescriptor(f.root)).state, 'uninstalled');
+    }
+  } else {
+    const shared = join(f.parent, 'shared');
+    mkdirSync(shared);
+    chmodSync(shared, 0o1777);
+    f.env.CAIRN_MEMORY_HOME = f.root = join(shared, 'new-root');
+  }
+  operator(f, args);
+  const refusal = operator(f, ['config', '--local-capture', 'on'], { code: 2 });
+  assert.ok(refusal.includes(screen('local_capture_use_setup')));
+  await assertCaptureOff(f);
+  operator(f, setup);
+  await assertCaptureOff(f);
+  operator(f, enableCapture);
+  await active(f);
+  assert.match(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli\.mjs/u);
+});
+
+async function crashAtStaging(f) {
+  const entry = join(f.parent, 'crash.mjs');
+  writeFileSync(entry, `
+    import { main } from ${JSON.stringify(join(dirname(installer), '../lib/setup.mjs'))};
+    import { cutoverImport } from ${JSON.stringify(join(dirname(installer), '../lib/local-cutover-runtime.mjs'))};
+    const { withWriteObserver } = await cutoverImport('state');
+    await withWriteObserver(({ path }) => {
+      if (path.endsWith('/activation.json')) process.kill(process.pid, 'SIGKILL');
+    }, () => main(process.argv.slice(2)));`);
+  const killed = launch(f, entry, setup);
+  assert.equal(killed.signal, 'SIGKILL', killed.stdout + killed.stderr);
+  const { migration: { cutover } } = await current(f);
+  const receipt = readJSON(join(f.root, '.cutover-' + cutover.id, 'activation.json'));
+  assert.equal(receipt.phase, 'staging');
+  assert.equal(receipt.automatic, true);
+  const cache = cutover.sourcePath + '.raw-search', file = join(cache, 'saved');
+  mkdirSync(cache, { mode: 0o700 });
+  writeFileSync(file, 'synthetic search content', { mode: 0o600 });
+  return { cutover, cache, file };
+}
+
+test('automatic staging survives SIGKILL without traversing a restored search directory', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const { cache, file } = await crashAtStaging(f);
+  const preload = join(f.parent, 'walk.mjs'), walked = join(f.parent, 'walked');
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { writeFileSync } from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const read = fs.readdir;
+    fs.readdir = (path, ...args) => {
+      if (path === ${JSON.stringify(cache)}) writeFileSync(${JSON.stringify(walked)}, 'yes');
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();`);
+  operator(f, setup, { preload, code: 2 });
+  assert.ok(!existsSync(walked));
+  assert.equal(readFileSync(file, 'utf8'), 'synthetic search content');
+  assert.ok(!existsSync(launcherPath(f.root)));
+});
+
+test('first opt-in records the actual settings mode under umask 077', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  const native = join(f.home, '.claude/settings.json');
+  mkdirSync(dirname(native), { mode: 0o700, recursive: true });
+  writeFileSync(native, '{}');
+  chmodSync(native, 0o644);
+  const preload = join(f.parent, 'private.mjs');
+  writeFileSync(preload, 'process.umask(0o077);');
+  operator(f, enableCapture, { preload });
+  const d = await active(f);
+  const journal = readJSON(join(f.root, '.cutover-' + d.migration.cutover.id, 'capture-claude.json'));
+  assert.equal(journal.mode, 0o644);
+  assert.equal(journal.publishedMode, 0o600);
+  assert.equal(lstatSync(native).mode & 0o777, journal.publishedMode);
+  assert.equal(journal.stage, 'capture-armed');
+});
+
+test('failed first opt-in retries preparation and arms current capture', linux, async t => {
+  const f = fixture(t, { blocked: true });
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  operator(f, enableCapture, { code: 2 });
+  const native = join(f.home, '.claude/settings.json');
+  assert.equal(readFileSync(native, 'utf8'), '{');
+  assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
+  writeFileSync(native, '{}');
+  assertPlainOff(f, [native]);
+  operator(f, enableCapture);
+  const d = await active(f);
+  const journal = readJSON(join(f.root, '.cutover-' + d.migration.cutover.id, 'capture-claude.json'));
+  assert.equal(journal.stage, 'capture-armed');
+  assert.equal(readFileSync(native, 'utf8'), journal.published);
+  assert.match(journal.published, /capture-cli\.mjs/u);
+});
+
+test('repair refuses a 65536-byte older descriptor before switching clients or fencing', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--client', 'claude']);
+  const legacy = await readDescriptor(f.root);
+  operator(f, setup);
+  operator(f, confirm);
+  const d = await active(f);
+  const maintenance = join(f.root, '.cutover-' + d.migration.cutover.id);
+  d.engine = legacy.engine;
+  d.clients = legacy.clients;
+  d.clients.claude.vector.node = d.node = '/old/node';
+  const namespaces = d.migration.cutover.result.captureControls.namespaces;
+  const size = () => Buffer.byteLength(JSON.stringify(d, null, 2) + '\n');
+  while (size() <= 65536) namespaces.push({ ownerId: 'user-' + namespaces.length, scope: 'personal',
+    projectId: null, generation: 'v', paused: false, enabled: true });
+  namespaces.pop();
+  for (const ns of namespaces.slice(-2)) ns.generation += 'x'.repeat(Math.min(190, 65536 - size()));
+  assert.equal(size(), 65536);
+  await withLocalLock(f.root, () => writeDescriptor(f.root, d));
+  const before = claude(f), hooks = join(f.home, '.claude/settings.json'), native = readFileSync(hooks);
+  const output = operator(f, setup, { code: 2 });
+  assert.ok(output.includes(screen('local_repair_too_large')), output);
+  assert.ok(!existsSync(join(maintenance, 'repair.json')));
+  assert.deepEqual(claude(f), before);
+  assert.deepEqual(readFileSync(hooks), native);
+  assert.equal((await current(f)).node, '/old/node');
+});
+
+for (const fallback of [false, true]) test('interactive Local discloses before client choice and ' +
+  (fallback ? 'explains fallback' : 'chains through consent'), linux, async t => {
+  const f = fixture(t, { blocked: fallback });
+  if (!f) return;
+  const entry = join(f.parent, 'choose-local.mjs');
+  writeFileSync(entry, `
+    import { main } from ${JSON.stringify(join(dirname(installer), '../lib/setup.mjs'))};
+    process.exitCode = await main(process.argv.slice(2), { interactive: true, prompt: async question => {
+      console.log(question);
+      return question.includes('(1/2)') ? '1' : 'yes';
+    } });`);
+  const output = operator(f, ['setup'], { entry, code: fallback ? 2 : 0, env: { OPENAI_API_KEY: providerFixture } });
+  const privacy = output.indexOf(screen('local_fresh_privacy'));
+  const question = output.indexOf('Connect Claude Code? (Y/n)');
+  assert.ok(privacy >= 0 && question > privacy, output);
+  if (fallback) {
+    assert.ok(output.indexOf(screen('local_fresh_kept_legacy')) > question, output);
+    assert.equal((await readDescriptor(f.root)).version, 'cairn-local-installation-v1');
+  } else {
+    assert.ok(output.endsWith(screen('local_fresh_active') + '\n'), output);
+    assert.equal(await readProviderConsentVersion(f.root, await active(f)), 2);
+  }
+});
+
+const privateText = 'Synthetic memory and conversation 79261';
+function assertPrivate(result) {
+  assert.ok(!result.stdout.includes(privateText));
+  assert.ok(!result.stderr.includes(privateText));
+}
+
+test('deferred #6 interrupted launcher link refuses without printing private bytes', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const preload = join(f.parent, 'link.mjs');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const link = fs.linkSync;
+    fs.linkSync = (from, to) => {
+      link(from, to);
+      if (to === ${JSON.stringify(launcherPath(f.root))}) process.kill(process.pid, 'SIGKILL');
+    };
+    syncBuiltinESMExports();`);
+  const killed = launch(f, installer, setup, { preload });
+  assert.equal(killed.signal, 'SIGKILL');
+  assert.equal(lstatSync(launcherPath(f.root)).nlink, 2);
+  writeFileSync(launcherPath(f.root), privateText);
+  const lock = join(f.root, '.setup.lock');
+  assert.equal(readJSON(lock).pid, killed.pid);
+  unlinkSync(lock);
+  const result = launch(f, installer, setup);
+  assert.equal(result.status, 2);
+  assertPrivate(result);
+});
+
+test('deferred #7 an unowned wrapper blocks opt-out without exposing its contents', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const d = await active(f);
+  unlinkSync(join(f.root, '.cutover-' + d.migration.cutover.id, 'launcher.json'));
+  writeFileSync(launcherPath(f.root), privateText);
+  const result = launch(f, installer, [...setup, '--no-capture']);
+  assert.equal(result.status, 2);
+  assertPrivate(result);
+  assert.equal(readFileSync(launcherPath(f.root), 'utf8'), privateText);
+  assert.match(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli\.mjs/u);
+});
+
+test('deferred #9 fallback after a memory write at consent does not echo memory text', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const output = duringConsent(f, `
+    const client = JSON.parse(readFileSync(home + '/.claude.json')).mcpServers['cairn-local'];
+    const child = spawnSync(client.command, client.args, { env: { HOME: home, NODE_OPTIONS: '--max-old-space-size=4096' },
+      encoding: 'utf8', input: ${JSON.stringify(tool('remember_memory', { content: privateText }))} });
+    if (child.status !== 0 || !JSON.parse(JSON.parse(child.stdout).result.content[0].text).ok) throw Error('write failed');`);
+  assert.ok(output.includes(screen('local_fresh_kept_legacy')));
+  assert.ok(!output.includes(privateText));
+});
+
+test('deferred #11 a same-user swap at rename does not echo the replacement', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const path = launcherPath(f.root), preload = join(f.parent, 'replace.mjs');
+  writeFileSync(path, '// stale');
+  writeFileSync(preload, `
+    import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const rename = fs.renameSync;
+    fs.renameSync = (from, to) => {
+      if (to === ${JSON.stringify(path)}) {
+        rename(to, to + '.previous');
+        fs.writeFileSync(to, ${JSON.stringify(privateText)}, { mode: 0o600 });
+      }
+      rename(from, to);
+    };
+    syncBuiltinESMExports();`);
+  const result = launch(f, installer, setup, { preload });
+  assert.equal(result.status, 0);
+  assert.equal(readFileSync(path + '.previous', 'utf8'), '// stale');
+  assertPrivate(result);
+});
+
+test('an earlier installer’s disabled preference remains off on plain setup', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--no-capture'], { entry: fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url)) });
+  const settings = join(f.root, 'capture-settings.json');
+  const before = readJSON(settings).clients.claude;
+  assert.equal(before.currentOnly, undefined);
+  assert.equal(before.enabled, false);
+  operator(f, setup);
+  assert.deepEqual(readJSON(settings).clients.claude, before);
+  assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
+});
+
+test('first opt-in retry with an opened store requires confirmation and hands off capture', linux, async t => {
+  const f = fixture(t, { blocked: true });
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  const { args: [entry, ...args] } = claude(f);
+  const write = launch(f, entry, args, { input: tool('remember_memory', { content: 'Synthetic violet pier.' }),
+    env: { NODE_OPTIONS: '--max-old-space-size=4096' } });
+  assert.equal(write.status, 0, write.stderr);
+  assert.equal(JSON.parse(JSON.parse(write.stdout).result.content[0].text).ok, true);
+  operator(f, enableCapture, { code: 2 });
+  const native = join(f.home, '.claude/settings.json');
+  writeFileSync(native, '{}');
+  assertPlainOff(f, [native]);
+  const output = operator(f, enableCapture, { code: 2 });
+  assert.ok(output.includes(screen('local_capture_prepared')), output);
+  assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'prepared');
+  assert.equal(readFileSync(native, 'utf8'), '{}');
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  assert.equal(readFileSync(native, 'utf8'), '{}');
+  operator(f, confirm);
+  await active(f);
+  assert.match(readFileSync(native, 'utf8'), /capture-cli\.mjs/u);
+});
+
+for (const change of ['abort and reprepare', 'missing receipt']) {
+  test('plain setup refuses a stale automatic resume after ' + change, linux, async t => {
+    const f = fixture(t);
+    if (!f) return;
+    const { cutover, cache, file } = await crashAtStaging(f);
+    const before = readFileSync(file), directory = lstatSync(cache), saved = lstatSync(file);
+    const preload = join(f.parent, 'before-lock.mjs'), observed = join(f.parent, 'before-lock.json');
+    // Run the competing CLIs synchronously at the link, before this process owns the lock.
+    writeFileSync(preload, `
+      import assert from 'node:assert/strict';
+      import { spawnSync } from 'node:child_process';
+      import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+      import fs from 'node:fs/promises';
+      import { syncBuiltinESMExports } from 'node:module';
+      const root = ${JSON.stringify(f.root)}, link = fs.link;
+      let paused = false;
+      fs.link = (from, to, ...args) => {
+        if (!paused && to === root + '/.cutover.lock' && from.startsWith(to + '.owner-')) {
+          paused = true;
+          const run = args => {
+            const result = spawnSync(process.execPath, [${JSON.stringify(installer)}, ...args, '--lang', 'en'],
+              { encoding: 'utf8', timeout: 15000, killSignal: 'SIGKILL' });
+            assert.equal(result.status, 0, result.stdout + result.stderr);
+            return result.stdout;
+          };
+          if (${change === 'abort and reprepare'}) {
+            assert.match(run(['local-cutover', '--abort']), /Local cutover aborted/u);
+            assert.match(run(['setup', '--local']), /Local cutover verified/u);
+          } else unlinkSync(${JSON.stringify(join(f.root, '.cutover-' + cutover.id, 'activation.json'))});
+          writeFileSync(${JSON.stringify(observed)}, readFileSync(root + '/installation.json'));
+        }
+        return link(from, to, ...args);
+      };
+      syncBuiltinESMExports();`);
+    const result = launch(f, installer, setup, { preload });
+    const expected = readJSON(observed);
+    if (change === 'abort and reprepare') {
+      assert.notEqual(expected.migration.cutover.id, cutover.id);
+      assert.notEqual(expected.migration.cutover.attemptId, cutover.attemptId);
+    }
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    if (change === 'abort and reprepare') assert.ok(result.stdout.includes(message('en', 'local_cutover_attempt_changed')), result.stdout);
+    else assert.match(result.stdout, /Local cutover paused\. Close local Cairn sessions, then retry\./u);
+    assert.deepEqual(readFileSync(join(f.root, 'installation.json')), readFileSync(observed));
+    assert.equal((await installedCutoverState(f.root, expected)).state, 'verified');
+    assert.ok(!existsSync(launcherPath(f.root)));
+    assert.equal(lstatSync(cache).ino, directory.ino);
+    assert.deepEqual(readdirSync(cache), ['saved']);
+    assert.equal(lstatSync(file).ino, saved.ino);
+    assert.equal(lstatSync(file).mode & 0o777, 0o600);
+    assert.deepEqual(readFileSync(file), before);
+  });
+}
+
+for (const condition of ['Linux pending', 'macOS simulated']) {
+  test('prepared Codex handoff leaves first opt-in with ' + condition, linux, async t => {
+    const f = fixture(t, { both: true });
+    if (!f) return;
+    let preload;
+    if (condition === 'Linux pending') {
+      writeFileSync(join(f.parent, 'codex.json'), '{}');
+    } else {
+      // Stub only the capture module's platform checks. Keep the real Linux
+      // locking and cutover implementations, with qualified Codex evidence.
+      preload = join(f.parent, 'mac-capture.mjs');
+      writeFileSync(preload, `
+        import { registerHooks } from 'node:module';
+        registerHooks({ load(url, context, next) {
+          const module = next(url, context);
+          if (!url.endsWith('/lib/local-capture.mjs')) return module;
+          return { ...module, source: module.source.toString().replaceAll('process.platform', "'darwin'") };
+        } });
+        const { captureReady } = await import(${JSON.stringify(join(dirname(installer), '../lib/local-capture.mjs'))});
+        const { existsSync } = await import('node:fs');
+        const root = ${JSON.stringify(f.root)};
+        if (existsSync(root + '/capture/codex/installation.json') &&
+            await captureReady(root, [{ client: 'codex' }], {})) throw Error('unexpected automatic eligibility');`);
+    }
+    operator(f, [...setup, '--no-capture'], { preload });
+    const first = operator(f, enableCapture, { preload, code: 2 });
+    if (preload) assert.match(first, /Codex format qualification: qualified/u);
+    else assert.match(first, /Codex format qualification: pending/u);
+    const d = await current(f);
+    assert.ok(!d.migration);
+    for (const client of ['claude', 'codex']) {
+      assert.ok(d.clients[client]);
+      assert.equal(readJSON(join(f.root, 'capture', client, 'installation.json')).phase, 'prepared');
+    }
+    for (let i = 0; i < 2; i++) {
+      const output = operator(f, setup, { preload });
+      assert.match(output, /Local cutover verified/u);
+      assert.match(output, /local-cutover --confirm/u);
+      assert.equal((await installedCutoverState(f.root, await current(f))).state, 'verified');
+    }
+  });
+}
+
+async function assertClaudeSaving(f) {
+  await active(f);
+  assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, true);
+  const hooks = readFileSync(join(f.home, '.claude/settings.json'), 'utf8');
+  assert.match(hooks, /capture-cli\.mjs/u);
+  assert.doesNotMatch(hooks, /local-setup-cli/u);
+}
+
+for (const plain of [false, true]) test('enable after uninstall of a first opt-out, intervening plain setup ' + plain, linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  operator(f, detach);
+  if (plain) {
+    operator(f, setup);
+    await assertCaptureOff(f);
+  }
+  operator(f, enableCapture);
+  await assertClaudeSaving(f);
+});
+
+test('uninstall retains a pending first opt-out before npm installed an engine', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const cache = join(f.parent, 'empty-cache');
+  mkdirSync(cache, { mode: 0o700 });
+  operator(f, [...setup, '--no-capture'], { code: 1, env: { CAIRN_SETUP_NPM_CACHE: cache } });
+  assert.equal((await readDescriptor(f.root)).operation.currentOnly, true);
+  assert.ok(!existsSync(join(f.root, 'capture-settings.json')));
+  operator(f, detach);
+  assert.equal((await readDescriptor(f.root)).state, 'uninstalled');
+  const saved = readJSON(join(f.root, 'capture-settings.json')).clients.claude;
+  assert.equal(saved.currentOnly, true);
+  assert.equal(saved.enabled, false);
+  operator(f, setup);
+  await assertCaptureOff(f);
+  const refusal = operator(f, ['config', '--local-capture', 'on'], { code: 2 });
+  assert.ok(refusal.includes(screen('local_capture_use_setup')));
+  await assertCaptureOff(f);
+  operator(f, enableCapture);
+  await assertClaudeSaving(f);
+});
+
+test('scoped enable after first opt-out requires unscoped setup', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  const output = operator(f, [...enableCapture, '--client', 'claude'], { code: 2 });
+  assert.ok(output.includes(screen('local_capture_unscoped')), output);
+  await assertCaptureOff(f);
+});
+
+test('active repair refuses enable after disabling saving', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  await assertClaudeSaving(f);
+  operator(f, [...setup, '--no-capture']);
+  const output = operator(f, enableCapture, { code: 2 });
+  assert.ok(output.includes(screen('local_capture_after_upgrade')), output);
+  assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, false);
+  assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli/u);
+});
+
+test('enable on an older off preference gives the config command instead of only preparing an upgrade', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--client', 'claude']);
+  operator(f, [...setup, '--no-capture']);
+  const output = operator(f, enableCapture, { code: 2 });
+  assert.ok(output.includes(screen('local_capture_legacy_off')), output);
+  assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, false);
+  assert.ok(!(await current(f)).migration);
+});
+
+test('enable refuses a verified preparation without confirming or changing preferences', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--client', 'claude']);
+  operator(f, [...setup, '--no-capture']);
+  assert.match(operator(f, setup), /Local cutover verified/u);
+  const output = operator(f, enableCapture, { code: 2 });
+  assert.ok(output.includes(screen('local_capture_during_upgrade')), output);
+  assert.equal((await installedCutoverState(f.root, await current(f))).state, 'verified');
+  assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, false);
+  assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli|local-setup-cli/u);
+});
+
+test('plain retry honors config off committed just before exclusive setup lock open', linux, async t => {
+  const f = fixture(t, { blocked: true });
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  operator(f, enableCapture, { code: 2 });
+  const native = join(f.home, '.claude/settings.json');
+  writeFileSync(native, '{}');
+  const settings = join(f.root, 'capture-settings.json');
+  assert.equal(readJSON(settings).clients.claude.enabled, true);
+  const before = readFileSync(join(f.root, 'installation.json'));
+  const preload = join(f.parent, 'off-before-lock.mjs'), marker = join(f.parent, 'off-result');
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { spawnSync } from 'node:child_process';
+    import { readFileSync, writeFileSync } from 'node:fs';
+    const open = fs.open;
+    fs.open = (path, flags, ...args) => {
+      if (path === ${JSON.stringify(join(f.root, '.setup.lock'))} && flags === 'wx') {
+        const result = spawnSync(process.execPath, [${JSON.stringify(installer)}, 'config', '--local-capture', 'off', '--lang', 'en'],
+          { encoding: 'utf8', timeout: 30000 });
+        writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ code: result.status, output: result.stdout,
+          enabled: JSON.parse(readFileSync(${JSON.stringify(settings)})).clients.claude.enabled }), { flag: 'wx' });
+      }
+      return open(path, flags, ...args);
+    };
+    syncBuiltinESMExports();`);
+  const output = operator(f, setup, { preload, code: 2 });
+  const result = readJSON(marker);
+  assert.equal(result.code, 0);
+  assert.match(result.output, /local capture: off/u);
+  assert.equal(result.enabled, false);
+  assert.ok(output.includes(screen('local_capture_use_setup')), output);
+  assert.deepEqual(readFileSync(join(f.root, 'installation.json')), before);
+  assert.equal(readJSON(settings).clients.claude.enabled, false);
+  assert.equal(readFileSync(native, 'utf8'), '{}');
+  assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
+});
+
+function assertPlainOff(f, files) {
+  const output = operator(f, setup);
+  assert.ok(output.endsWith(screen('local_capture_use_setup') + '\n'), output);
+  assert.equal(output.split('setup --local ' + LOCAL_CAPTURE_FLAG).length, 2, output);
+  assert.doesNotMatch(output, /local capture: on|Next:|local-cutover --confirm/u);
+  for (const receipt of Object.values(readJSON(join(f.root, 'capture-settings.json')).clients)) {
+    assert.equal(receipt.enabled, false);
+    assert.equal(receipt.currentOnly, true);
+  }
+  for (const file of files) assert.equal(readFileSync(file, 'utf8'), '{}');
+}
+
+for (const returning of ['claude', 'codex']) test('plain retry keeps both tools off when ' + returning + ' returns', linux, async t => {
+  const f = fixture(t, { both: true, blocked: true });
+  if (!f) return;
+  const native = [join(f.home, '.claude/settings.json'), join(f.home, '.codex/hooks.json')];
+  mkdirSync(f.env.CODEX_HOME, { mode: 0o700 });
+  writeFileSync(native[1], '{', { mode: 0o600 });
+  operator(f, [...setup, '--no-capture']);
+  const blocked = operator(f, enableCapture, { code: 2 });
+  assert.ok(blocked.endsWith(screen('local_capture_retry') + '\n'), blocked);
+  const settings = join(f.root, 'capture-settings.json');
+  for (const client of ['claude', 'codex']) {
+    assert.equal(readJSON(settings).clients[client].enabled, true);
+    assert.ok(!existsSync(join(f.root, 'capture', client, 'installation.json')));
+  }
+  for (const file of native) writeFileSync(file, '{}');
+  operator(f, ['config', '--local-capture', 'off', '--client', returning]);
+  operator(f, [...detach, '--client', returning]);
+  assert.equal(readJSON(settings).clients[returning].enabled, false);
+  assertPlainOff(f, native);
+  assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
+  operator(f, enableCapture);
+  await assertClaudeSaving(f);
+  assert.equal(readJSON(settings).clients.codex.enabled, true);
+  assert.match(readFileSync(native[1], 'utf8'), /capture-cli\.mjs/u);
+});
+
+test('a failed opt-out supersedes a stale enable through uninstall and plain reinstall', linux, async t => {
+  const f = fixture(t, { blocked: true });
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  operator(f, enableCapture, { code: 2 });
+  const receipt = () => readJSON(join(f.root, 'capture-settings.json')).clients.claude;
+  assert.equal(receipt().enabled, true);
+  assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
+  operator(f, detach);
+  const native = join(f.home, '.claude/settings.json');
+  writeFileSync(native, '{}');
+  const state = join(f.parent, 'claude.json');
+  writeFileSync(state, JSON.stringify({ failAdds: true }));
+  operator(f, [...setup, '--no-capture'], { code: 1 });
+  assert.equal((await readDescriptor(f.root)).operation.currentOnly, true);
+  assert.equal(receipt().enabled, false);
+  writeFileSync(state, '{}');
+  operator(f, detach);
+  assert.equal(receipt().enabled, false);
+  assertPlainOff(f, [native]);
+  operator(f, enableCapture);
+  await assertClaudeSaving(f);
+});
+
+test('disabled prepared installations offer one working manual save instead of a config loop', linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  writeFileSync(join(f.parent, 'codex.json'), '{}');
+  const cache = join(f.parent, 'empty-cache');
+  mkdirSync(cache, { mode: 0o700 });
+  operator(f, [...setup, '--no-capture'], { code: 1, env: { CAIRN_SETUP_NPM_CACHE: cache } });
+  operator(f, detach);
+  operator(f, setup);
+  const first = operator(f, enableCapture, { code: 2 });
+  assert.match(first, /Codex format qualification: pending/u);
+  assert.ok(first.endsWith(screen('local_capture_prepared') + '\n'), first);
+  const phases = () => ['claude', 'codex'].map(client => readJSON(join(f.root, 'capture', client, 'installation.json')).phase);
+  assert.deepEqual(phases(), ['prepared', 'prepared']);
+  operator(f, detach);
+  assert.deepEqual(phases(), ['disabled', 'disabled']);
+  const output = operator(f, enableCapture, { code: 2 });
+  assert.ok(output.endsWith(screen('local_capture_disabled_handoff') + '\n'), output);
+  assert.doesNotMatch(output, /config --local-capture on|setup --local --capture|Next:|local-cutover --confirm/u);
+  assert.deepEqual(phases(), ['disabled', 'disabled']);
+  const { args: [entry, ...args] } = claude(f);
+  const save = launch(f, entry, args, { input: tool('remember_memory', { content: 'Synthetic orange pier.' }),
+    env: { NODE_OPTIONS: '--max-old-space-size=4096' } });
+  assert.equal(save.status, 0, save.stderr);
+  assert.equal(JSON.parse(JSON.parse(save.stdout).result.content[0].text).ok, true);
+});
+
+test('explicit capture fails when config turns saving off before the second root lock', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const preload = join(f.parent, 'second-lock.mjs'), marker = join(f.parent, 'config-result');
+  writeFileSync(preload, `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { spawnSync } from 'node:child_process';
+    import { writeFileSync } from 'node:fs';
+    const open = fs.open;
+    let count = 0;
+    fs.open = (path, flags, ...args) => {
+      if (path === ${JSON.stringify(join(f.root, '.setup.lock'))} && flags === 'wx' && ++count === 2) {
+        const result = spawnSync(process.execPath, [${JSON.stringify(installer)}, 'config', '--local-capture', 'off', '--lang', 'en'],
+          { encoding: 'utf8', timeout: 30000 });
+        writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ code: result.status, output: result.stdout }), { flag: 'wx' });
+      }
+      return open(path, flags, ...args);
+    };
+    syncBuiltinESMExports();`);
+  const output = operator(f, enableCapture, { preload, code: 2 });
+  assert.equal(readJSON(marker).code, 0);
+  assert.match(readJSON(marker).output, /local capture: off/u);
+  assert.ok(output.endsWith(screen('local_capture_legacy_off') + '\n'), output);
+  assert.doesNotMatch(output, /Next:|setup --local --capture/u);
+  assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, false);
+  assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'disabled');
+  assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli|local-setup-cli/u);
+  assert.match(operator(f, ['config', '--local-capture', 'on']), /local capture: on/u);
+});
+
+test('an active first opt-in cannot restart a detached binding on plain setup', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, [...setup, '--no-capture']);
+  operator(f, enableCapture);
+  await assertClaudeSaving(f);
+  operator(f, detach);
+  const output = operator(f, setup, { code: 2 });
+  assert.ok(output.includes(screen('local_capture_use_setup')), output);
+  assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli|local-setup-cli/u);
+  operator(f, enableCapture);
+  await assertClaudeSaving(f);
+});
+
+test('explicit capture cannot succeed on a preview, a missing tool or a declined connection', linux, t => {
+  const f = fixture(t);
+  if (!f) return;
+  const preview = operator(f, [...enableCapture, '--dry-run'], { code: 2 });
+  assert.ok(preview.includes(screen('local_capture_preview')), preview);
+  const entry = join(f.parent, 'decline.mjs');
+  writeFileSync(entry, `
+    import { main } from ${JSON.stringify(join(dirname(installer), '../lib/setup.mjs'))};
+    process.exitCode = await main(process.argv.slice(2), { interactive: true, prompt: async () => 'n' });`);
+  const declined = operator(f, enableCapture, { entry, code: 2 });
+  assert.ok(declined.includes(screen('local_capture_no_clients')), declined);
+  const empty = join(f.parent, 'empty-bin');
+  mkdirSync(empty, { mode: 0o700 });
+  const missing = launch(f, installer, [...enableCapture, '--lang', 'en'], { env: { PATH: empty } });
+  assert.equal(missing.status, 2, missing.stdout + missing.stderr);
+  assert.ok(missing.stdout.includes(screen('clients_missing')), missing.stdout);
+  assert.ok(!existsSync(join(f.root, 'installation.json')));
+});
+
+test('an explicit engine retry keeps the capture flag and has one next step', linux, async t => {
+  const f = fixture(t);
+  if (!f) return;
+  const cache = join(f.parent, 'empty-cache');
+  mkdirSync(cache, { mode: 0o700 });
+  const output = operator(f, enableCapture, { code: 1, env: { CAIRN_SETUP_NPM_CACHE: cache } });
+  assert.ok(output.endsWith(screen('local_capture_engine_retry') + '\n'), output);
+  assert.equal(output.split('npx @cairn-ink/memory setup --local').length, 2, output);
+  operator(f, enableCapture);
+  assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
+});

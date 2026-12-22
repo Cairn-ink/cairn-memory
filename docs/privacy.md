@@ -1,7 +1,7 @@
 # Privacy and threat model
 
-This page describes the hosted plugin path, Local mode after confirming the
-installer 0.7.3 upgrade, and explicitly marked proposed local changes. Current
+This page describes the hosted plugin path, Local mode on the current
+engine, and explicitly marked proposed local changes. Current
 local storage and deletion boundaries are documented in
 [Local store](local-store.md); local model/MCP data exposure is documented in
 [Protocol](protocol.md). Core has no network client or telemetry, but a configured
@@ -100,7 +100,23 @@ wait. Tests cover new/old replies reaching Claude context, ASCII omission,
 fixed-UUID lock contention, fallback/error/pause/deadline behavior, and unchanged
 startup behavior using synthetic data only.
 
-### Local mode after confirming the 0.7.3 upgrade
+### Local mode on the current engine
+
+On Linux and macOS, a fresh `setup --local` with the default store and working
+automatic capture normally upgrades in one run. There is no separate confirmation
+or chance to abort that automatic upgrade. The previous engine can run during setup.
+
+Choosing Local in `setup` follows the same steps as `setup --local`.
+A fresh install stays on the previous engine if you use `--no-capture` or
+`--client`, point `--db` to an external database, need manual registration,
+find capture blocked, or encounter a failed upgrade. You can also stay on the
+previous engine if the first install was interrupted or failed, or if Codex
+is still awaiting format verification. If the first install fails and you uninstall,
+a plain reinstall (neither `--capture` nor `--no-capture`) keeps the previous
+engine. If you opted out, saving stays off even after a failed attempt to enable it.
+If the previous engine can see `OPENAI_API_KEY`, it may send memory and search
+text to OpenAI regardless of recorded consent. `recall_memory` may also send
+the text it selects.
 
 Memory embeddings require a key and consent recorded by running `setup --local`
 with `OPENAI_API_KEY`. With that consent and the key, Cairn sends memory text to
@@ -128,22 +144,23 @@ future requests after agreeing, remove `OPENAI_API_KEY` from your tools'
 environment and restart them. Removing the key leaves the recorded consent in
 place, and if you add the key back later, requests start again without asking.
 
-Use `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` before or
-after you confirm the upgrade to delete the recorded consent. When you delete
-consent for a confirmed upgrade, Cairn reports “Card-embedding consent deleted.
+Use `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` to delete
+the recorded consent on the current engine or during a pending two-step upgrade.
+On the current engine, Cairn reports “Card-embedding consent deleted.
 Cairn no longer sends text from this store to OpenAI. A request Cairn had
 already started sending when you ran this command may still finish.” While
 `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even pressing
 Enter records consent for memory text. To stop completely, also remove
 `OPENAI_API_KEY` from your tools' environment and restart them.
 
-Before you confirm, `npx @cairn-ink/memory local-cutover --abort` returns to the
+For an existing installation awaiting manual confirmation, the command
+`npx @cairn-ink/memory local-cutover --abort` returns to the
 previous engine and removes the upgrade, including the recorded consent. The
 previous engine does not use that consent: if it can see `OPENAI_API_KEY`, it
 sends memories and search text to OpenAI, so remove the key as well to stop
 these requests.
 
-When you delete consent while confirmation is pending, Cairn reports
+When you delete consent while manual confirmation is pending, Cairn reports
 
 > Card-embedding consent deleted. After you confirm the upgrade, Cairn will not
 > send text from this store to OpenAI.

@@ -32,15 +32,20 @@ tool. It saves conversation text from that tool's sessions on this computer as
 plaintext in the same local store used by `cairn-local`, without a key or model
 calls. Both tools share the 200,000,000-byte Raw cap.
 
-Turn capture off with `setup --local --no-capture` or
-`config --local-capture off`; turn it back on with `config --local-capture on`.
-Add `--client claude` or `--client codex` to select one tool. Off keeps data and
-removes owned hooks. Setup remembers an explicit off preference. A notice appears
-once per client installation. Codex users must approve new entries in `/hooks`.
-A failed or pending format qualification still installs the hooks; capture waits.
-After a Codex update, capture resumes once background qualification passes.
-If it stays pending or failed, rerun setup. Status reads the engine's last observed
-qualification state and reason without launching Codex.
+Outside a pending upgrade, `setup --local --no-capture` turns saving off,
+removes owned hooks and keeps your data. Setup remembers your choice.
+After opting out on first install, request saving with `setup --local --capture`
+without `--client`. On the previous engine, older preferences still support
+`config --local-capture off` and `config --local-capture on`, optionally with
+`--client claude` or `--client codex`. The current engine rejects these config
+commands. Once you turn saving off there, you cannot turn it back on.
+
+Codex users must approve new hooks in `/hooks`. With hooks installed, capture
+waits for format verification and can resume after a Codex update when background
+verification passes. Rerun setup if verification stays pending or fails.
+If you first opted out and Codex is still awaiting verification when you opt in,
+setup prepares capture without publishing hooks. Run `setup --local` again
+and follow the upgrade instructions. Saving still requires a supported format.
 
 Forgetting or correcting a memory hides whole conversations with messages within
 30 minutes before or after its save time. This can include unrelated conversations
@@ -55,7 +60,9 @@ conversation after re-enabling; subsequent turns resume.
 
 `uninstall --local` disables capture and removes its hooks and MCP registration,
 keeping Raw. If uninstall keeps a capture identity, it also keeps the engine
-version it uses so setup can restore capture.
+version it uses. After a first-install opt-out, plain setup never restarts saving.
+If uninstall disabled a prepared installation, setup cannot restart automatic
+saving. Use `remember_memory` to save individual memories.
 To inspect and remove one conversation:
 
 ```sh
@@ -86,10 +93,10 @@ limit, marked partial, instead of dropping them.
 
 **Search catches up after saving.** Each turn is saved to the local store as soon as it ends. From installer 0.6.8, Raw search indexes newly saved conversations first, so a new save is usually searchable within about 10 seconds (a long turn can take about half a minute, and a turn with very many messages up to about two minutes). Raw search builds its full index in the background while Cairn is running: allow about 15 minutes per 1,000 saved messages on a typical computer and up to about 20 minutes on a slower one; larger stores take less time per message (for 10,000, about 1.5 hours, or about 3 hours on a slower computer). After upgrading from 0.6.7, this first full indexing pass runs once more, so Raw search reports partial coverage for about as long as a first build. After each new saved message it re-checks the whole index (about 5 minutes per 1,000 saved messages), so while saves keep arriving the full pass may not finish until saving pauses; new saves are still indexed first. Times depend on how your conversations are shaped; many long turns take longer. Until a build or re-check finishes, Raw search still returns results but reports partial coverage. Until the first full pass has finished, conversations it hasn't reached yet may be missing from results. The coverage report marks such results as partial, but assistants using the memory tool see only the results, so an empty answer then doesn't mean nothing was saved. Memories, and conversations the index already covers, are not affected and stay searchable as before.
 
-With `--no-capture`, setup prints only the off capture status, without the
-default-on notice or Codex hook-approval prompt. After `--no-capture` or
-`config --local-capture off` completes, status reports capture as off on every platform.
-If turning it off was interrupted, status asks you to run the off command again.
+Check the setup output for each tool’s capture state. On the previous engine,
+`status` reports capture. When it shows a Codex format qualification result,
+that lookup uses cached evidence. Other checks may launch Codex. During and
+after an upgrade, `status` may show only the upgrade summary.
 
 User-owned hardlinked transcript files are accepted, as on Linux.
 
@@ -135,13 +142,18 @@ Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的�
 對話文字，以明文存進 `cairn-local` 使用的同一份資料庫，不需要金鑰，也不
 呼叫模型。兩個工具共用 200,000,000-byte 的 Raw 上限。
 
-用 `setup --local --no-capture` 或 `config --local-capture off` 關閉，
-`config --local-capture on` 重新開啟。可加 `--client claude` 或
-`--client codex` 只設定一個工具。關閉會移除擷取 hooks、保留資料，重跑 setup
-也會記住關閉偏好。每個工具的安裝提示只顯示一次。Codex 請到 `/hooks` 核准
-新增項目。格式驗證失敗或還在等待時，仍會安裝 hooks，擷取則等待驗證。
-Codex 更新後，背景驗證通過就會恢復擷取；若持續等待或驗證失敗，請重跑 setup。
-status 讀取引擎上次觀察到的驗證狀態與原因，不啟動 Codex。
+沒有待完成的升級時，用 `setup --local --no-capture` 關閉擷取，會移除安裝程式
+加入的 hooks、保留資料，並記住你的選擇。第一次安裝時若選擇關閉，
+要開啟請執行 `setup --local --capture`，不要加 `--client`。舊引擎上的既有偏好
+仍可用 `config --local-capture off` 和 `config --local-capture on` 調整，
+可加 `--client claude` 或 `--client codex` 指定工具。新版引擎不接受這兩個
+config 指令，在新版引擎上關閉後無法重新開啟。
+
+Codex 請到 `/hooks` 核准新增的 hooks。裝好 hooks 後，擷取會等到格式驗證通過
+才開始。Codex 更新後，背景驗證通過即可恢復擷取。若持續等待或驗證失敗，
+請重跑 setup。第一次安裝時若選擇關閉，之後要求開啟時若 Codex 仍在等待格式驗證，
+安裝程式只會準備擷取，不會寫入 hooks。請重跑 `setup --local` 並依照提示升級。
+儲存對話仍需要支援的格式。
 
 忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的整段對話。
 這可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
@@ -152,7 +164,9 @@ Claude Code 新對話從第一輪開始保存，包含逐字稿在 session start
 也不會保存，後續輪次才恢復。
 
 `uninstall --local` 會關閉擷取、移除 hooks 與 MCP 連接，保留 Raw。若有留存的擷取身分，
-綁定的引擎也會一起保留，重跑 setup 就能恢復擷取。要查看或移除一段對話：
+綁定的引擎也會一起保留。第一次安裝時若選擇關閉，直接重跑 setup 不會恢復擷取。
+若解除安裝時停用了準備好的擷取安裝，就無法用 setup 重新開啟自動儲存。
+請用 `remember_memory` 逐筆儲存記憶。要查看或移除一段對話：
 
 ```sh
 npx @cairn-ink/memory raw list
@@ -180,10 +194,9 @@ npx @cairn-ink/memory raw delete <conversation-id> --yes
 
 **保存後，搜尋需要時間追上。** 每一輪對話結束時就會存進本機資料庫。從安裝器 0.6.8 起，Raw 搜尋會優先為新保存的對話建索引，新保存的內容通常約 10 秒內就搜得到（很長的一輪可能要半分鐘左右，訊息非常多的一輪最多約兩分鐘）。Raw 搜尋會在 Cairn 執行時於背景建立完整索引：一般電腦每 1,000 則已保存訊息約需 15 分鐘，較慢的電腦最多約 20 分鐘；資料越多，每則花的時間越少（10,000 則在一般電腦約 1.5 小時，較慢的電腦約 3 小時）。從 0.6.7 升級後，這第一輪完整建索引會再跑一次，所以會有一段和首次建立差不多長的時間，Raw 搜尋回報 partial（部分涵蓋）。每保存一則新訊息，它會重新檢查整個索引（每 1,000 則約 5 分鐘），所以持續有新的保存時，完整索引可能要等保存停下來才跑得完；新保存的內容仍會優先建索引。實際時間取決於你的對話型態；長的回合越多，花的時間越久。建立或重新檢查完成之前，Raw 搜尋仍會回傳結果，但會回報 partial（部分涵蓋）。第一輪完整建索引完成之前，還沒處理到的對話可能不會出現在結果裡。涵蓋報告會把這類結果標為 partial，但透過記憶工具使用的助理只看得到結果本身，所以這段期間的空結果不代表沒有保存。Memories 與索引已涵蓋的對話不受影響，照常可以搜尋。
 
-使用 `--no-capture` 時，設定只會顯示擷取已關閉，不再顯示預設開啟通知或
-Codex 的 hooks 核准提示。執行 `--no-capture` 或 `config --local-capture off`
-完成之後，所有平台的 status 都會顯示擷取已關閉。
-若關閉作業中斷，status 會提示再次執行關閉指令。
+請從安裝輸出查看各工具的擷取狀態。使用舊引擎時，`status` 會顯示擷取狀態。
+若有顯示 Codex 格式驗證結果，查詢會使用快取的驗證紀錄。其他檢查可能會啟動 Codex。
+升級期間和升級後，`status` 可能只顯示升級摘要。
 
 和 Linux 一樣，使用者擁有的對話檔案可以是硬連結。
 
@@ -252,17 +265,51 @@ npx @cairn-ink/memory uninstall --local --yes
 No Cairn account or sign-in is needed. Local mode uses one private root,
 `~/.cairn-memory`, or an absolute `CAIRN_MEMORY_HOME`. It keeps the installation
 record in `installation.json`,
-engine generations and the npm cache in `engine/`, and memory by default in
-`data/memory.sqlite` (created during capture setup or first engine use). Initial engine dependency
+engine generations and the npm cache in `engine/`, and the initial store by default
+in `data/memory.sqlite`. After the upgrade, the active store is a
+`cairn-capture-*.sqlite` file in the same directory. Initial engine dependency
 installation needs npm registry access unless its cache is already populated.
 Setup registers a `cairn-local` stdio MCP server through each client's own CLI:
 user scope for Claude Code, and `$CODEX_HOME/config.toml` (default `~/.codex`)
 for Codex. Both use the same database and owner, with an absolute Node path.
 Restart the tools after setup. If Node moves, rerun `setup --local`.
+Capture stays off if you turned it off.
 
 When the local engine supports Document Cards, keyless capture creates lexical
 cards without amendments or card embeddings.
 
+On Linux and macOS, a fresh `setup --local` normally upgrades the previous
+engine to the current engine in one run. Automatic confirmation requires an
+empty default store created by this run, automatic registration and working
+capture.
+
+Choosing Local in `setup` follows the same steps as `setup --local`.
+A fresh install stays on the previous engine if you use `--no-capture` or
+`--client`, point `--db` to an external database, need manual registration,
+find capture blocked, or encounter a failed upgrade. You can also stay on the
+previous engine if the first install was interrupted or failed, or if Codex
+is still awaiting format verification. If the first install fails and you uninstall,
+a plain reinstall (neither `--capture` nor `--no-capture`) keeps the previous
+engine. If you opted out, saving stays off even after a failed attempt to enable it.
+If the previous engine can see `OPENAI_API_KEY`, it may send memory and search
+text to OpenAI regardless of recorded consent. `recall_memory` may also send
+the text it selects.
+
+A fresh `setup --local --no-capture` keeps the previous engine and creates no
+database. Plain setup remembers the opt-out even after uninstall. To opt in,
+run `setup --local --capture` without `--client` or answer `y` when prompted.
+With an unopened default store and working capture, setup can upgrade and
+start saving on the current engine in that run. If preparation fails, request
+saving again explicitly. Once capture is prepared, plain `setup --local`
+can verify the upgrade. Follow the confirmation instructions to switch engines.
+During a pending upgrade, `--capture` is refused.
+
+Third-party MCP hosts can run `node <root>/core-local.mjs` after activation.
+With no arguments, the launcher supplies this installation’s active database,
+owner and optional project. If you supply any arguments, it passes them through
+unchanged. Claude Code and Codex continue to use the registered engine paths.
+
+Existing older installations use two steps.
 On Linux and macOS, rerun local setup to verify a supported legacy installation
 for cutover. Use `cairn-memory local-cutover --activate` to verify it explicitly.
 `cairn-memory local-cutover --confirm` switches the registered clients and
@@ -297,12 +344,40 @@ was saved. With an engine that supports these commands, both print
 本機模式不需要 Cairn 帳號或登入，共用一個私有目錄，預設為
 `~/.cairn-memory`，也可用絕對路徑的 `CAIRN_MEMORY_HOME` 指定。
 `installation.json` 保存安裝紀錄，`engine/` 放引擎
-版本與 npm 快取，預設在 `data/memory.sqlite` 保存記憶，設定擷取或第一次使用引擎時建立資料庫。
+版本與 npm 快取，初始資料庫預設為 `data/memory.sqlite`。
+升級後會使用同一目錄下的 `cairn-capture-*.sqlite`。
 第一次安裝引擎相依套件需要連到 npm registry，除非快取已備妥。
 安裝器透過各工具的 CLI 註冊 `cairn-local` stdio MCP server：Claude Code
 使用 user scope，Codex 使用 `$CODEX_HOME/config.toml`，預設在 `~/.codex`。
 兩個工具共用資料庫與 owner，並使用 Node 的絕對路徑。安裝後請重開工具；
-Node 路徑變動時，重跑 `setup --local`。
+Node 路徑變動時，重跑 `setup --local`，已關閉的擷取會維持關閉。
+
+在 Linux 和 macOS 上，全新執行 `setup --local` 通常一次就能從舊版引擎升級到新版。
+只有這次安裝建立的預設資料庫仍為空白、工具已自動註冊且擷取正常時，才會自動確認升級。
+
+在 `setup` 選擇「本機」和執行 `setup --local` 的流程相同。
+全新安裝時，如果指定 `--no-capture` 或 `--client`、用 `--db` 指向外部資料庫、
+需要手動註冊、擷取受阻或升級失敗，就會繼續使用舊引擎。第一次安裝中斷或失敗，
+或 Codex 仍在等待格式驗證時，也可能繼續使用舊引擎。第一次安裝失敗後，若移除再重裝，
+且未指定 `--capture` 或 `--no-capture`，會繼續使用舊引擎。若曾選擇關閉對話儲存，
+即使之後嘗試開啟但未成功，重裝時仍會維持關閉。
+只要舊引擎看得到 `OPENAI_API_KEY`，無論有沒有記錄同意，都可能把記憶和搜尋文字
+傳給 OpenAI。`recall_memory` 也可能送出它挑選的文字。
+
+全新執行 `setup --local --no-capture` 會保留舊版引擎，不會建立資料庫。
+即使移除後重裝，預設仍會維持關閉。要開啟請執行 `setup --local --capture`，
+不要加 `--client`，或在詢問時回答 `y`。若預設資料庫尚未建立且擷取正常，
+安裝程式可以在這次升級並開始用新版引擎儲存對話。若準備失敗，請再次明確要求開啟。
+擷取準備完成後，執行 `setup --local` 可驗證升級，再依提示確認切換引擎。
+升級尚未完成時不接受 `--capture`。
+
+啟用後，第三方 MCP 工具可執行 `node <root>/core-local.mjs`。
+不帶參數時，啟動程式會自動填入這份安裝正在使用的資料庫、owner 和已設定的專案。
+只要有帶參數，就會原樣傳給引擎。Claude Code 和 Codex 仍使用註冊時指定的引擎路徑。
+
+既有的舊版安裝分兩步升級。先重新執行 `setup --local` 驗證，再執行
+`cairn-memory local-cutover --confirm` 切換工具並移除舊資料庫、移轉備份與舊搜尋索引。
+確認前可執行 `cairn-memory local-cutover --abort` 回到舊版。
 
 Linux 上使用同一份安裝且符合條件的對話會共用一個背景伺服器。第一個對話會啟動它，最後一個對話
 關閉約 30 秒後，伺服器就會結束。伺服器使用的環境設定不同（例如 `PATH` 不同）
@@ -381,7 +456,7 @@ uninstalled without `--client`.
 | `--purge-config` | With `uninstall --local`, removes the descriptor and `.npmrc` after detachment, keeping data. Cannot be used with `--client`. |
 | `--dry-run` | With local setup, shows the plan without changing settings, starting the engine or resuming a pending operation. |
 | Hosted setup options | `--endpoint`, `--reauthorize`, `--manual-token`, `--no-browser`, `--no-clipboard`, `--codex-daily-cap`, `--codex-capture-exec` are rejected with `local_option_invalid`. |
-| `--no-capture` / `config --local-capture off\|on` | Setup opt-out / change local capture; off keeps data. |
+| `--no-capture` / `config --local-capture off\|on` | Off keeps data. Config controls apply to older preferences on the previous engine. After a first-install opt-out, request saving with `setup --local --capture` without `--client`. Saving disabled on the current engine cannot be re-enabled. |
 | Hosted controls | `disable`, `pause`, `resume`, `prompt-recall-on`, `prompt-recall-off` and other `config` options are rejected on local-only installations with `local_control_unsupported`. |
 
 | 選項 | 本機模式行為 |
@@ -393,7 +468,7 @@ uninstalled without `--client`.
 | `--purge-config` | 搭配 `uninstall --local`，解除連接後加刪安裝紀錄與 `.npmrc`，保留資料，不能搭配 `--client`。 |
 | `--dry-run` | 本機安裝預演，不改設定、不啟動引擎，也不接續尚未完成的操作。 |
 | 雲端安裝選項 | `--endpoint`、`--reauthorize`、`--manual-token`、`--no-browser`、`--no-clipboard`、`--codex-daily-cap`、`--codex-capture-exec` 會回報 `local_option_invalid`。 |
-| `--no-capture` / `config --local-capture off\|on` | 安裝時關閉／切換本機擷取；關閉保留資料。 |
+| `--no-capture` / `config --local-capture off\|on` | 關閉擷取會保留資料。config 只適用於舊引擎的既有偏好。第一次安裝時若關閉，請用 `setup --local --capture` 要求開啟，不要加 `--client`。在新版引擎上關閉後無法重新開啟。 |
 | 雲端控制 | 本機模式使用 `disable`、`pause`、`resume`、`prompt-recall-on`、`prompt-recall-off` 與其他 `config` 選項會回報 `local_control_unsupported`。 |
 
 If `claude mcp` or `codex mcp` lacks the required subcommands, setup prints a

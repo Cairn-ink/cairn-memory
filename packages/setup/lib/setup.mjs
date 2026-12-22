@@ -192,7 +192,7 @@ export async function main(argv, {
   env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale,
   coordinated = false, pairingConsent, claudeDeclined, inspectCodex, identityPlan, endpointChoice,
   forceReauthorize = false, expectedCodex, hostsStopped, progress = {}, disableLocalMode = false, platform = process.platform,
-  localInstallerVersion = installerVersion, inspection, clientEnvironment,
+  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment,
 } = {}) {
   const rawWrite = write;
   const rawPrompt = prompt;
@@ -262,7 +262,7 @@ export async function main(argv, {
       const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
         agreeCardEmbeddings: options.agreeCardEmbeddings,
-        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, platform, progress, beforeRouting, inspection });
+        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, localFreshRoute, platform, progress, beforeRouting, inspection });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
       desktopOnly = routed.handoffDesktop === true;
