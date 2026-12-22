@@ -127,7 +127,9 @@ const durabilityRuntimeChanges = new Map([
     // Acknowledged-capture diagnostics plus capture windows, root replay and frozen-generation dispatch.
     previousGateContention: 'b26a5823e39aaabb21e9224794801be7d80ede84a9c29122bc60e33745b825c6',
     // Recovery uses the worker cap; hosted transport receives the existing request deadline.
-    current: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
+    previousCallerDeadline: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
+    // A launched worker goes on window by window to the end that the last hook saw.
+    current: 'c6f4f4e173f52800196ae39fc685143b924ea923673ad66c50685b565b165512',
   }],
   ['integrations/codex/entry.mjs', {
     historical: '558a2f9f5cbed3c4e08146626708ba5ab4374e6938fa9c2e1cdc935d50580952',
