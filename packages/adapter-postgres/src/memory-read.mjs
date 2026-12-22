@@ -3,7 +3,7 @@ import { CoreError } from "../../core/src/index.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReadScope, copyRefs, guardOwner, invalid, namespaceKey, pgText } from "./memory-input.mjs";
 import { visibilityColumns, memorySourceDenied, readEntry, readReceipts, timestampUs } from "./memory-rows.mjs";
-import { needsTextMarks, readVisibility, ROW_CHECKS, visibilityFactReader } from "./memory-visibility.mjs";
+import { needsTextMarks, readVisibility, ROW_CHECKS, sharedRowReader, visibilityFactReader } from "./memory-visibility.mjs";
 import { createRawAppliedRefReader, createRawRefReader } from "./raw-read.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
 import { retainedReceiptVisible, retainedReceipts } from "./receipt-source.mjs";
@@ -46,7 +46,7 @@ export function memoryPage(tx, scope, page, historical, hashSessionKey, textMark
   return runOperation(tx, async (query, run) => {
     let after = start;
     const items = [];
-    const visibility = await readVisibility(query, scope.owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
+    const visibility = await readVisibility(query, scope.owner, hashSessionKey, run.visibilityFacts, sharedRowReader(tx, run), ROW_CHECKS);
     const columns = visibilityColumns(textMarks && needsTextMarks(visibility.selectedFacts(
       scope.keys.map(key => key === null ? null : JSON.parse(key)))));
     while (items.length <= limit) {
@@ -248,7 +248,7 @@ export function createPostgresMemoryReads(options = {}) {
         const deliverReceipts = options?.receipts !== false;
         if (intent !== "recall" && intent !== "read" && intent !== "export") invalid();
         return runOperation(tx, async (query, run) => {
-          const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts, undefined, textMarks, delivery, run.visibilityFacts, ROW_CHECKS);
+          const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts, sharedRowReader(tx, run), textMarks, delivery, run.visibilityFacts, ROW_CHECKS);
           const receipts = new Map();
           if (visibility && deliverReceipts) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
             const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);

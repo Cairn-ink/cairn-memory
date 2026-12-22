@@ -118,9 +118,9 @@ test("frozen readers never receive row-check facts from a shared cache", migrati
     for (const { fact } of rows) assert.equal(Object.isFrozen(fact.text.embedding), false);
     for (const { fact } of frozen) assert.ok(Object.isFrozen(fact.text.embedding));
     assert.ok(frozen.every(stored => !rows.includes(stored)));
-    // The prepared-fact cache of a unit of work keys by reader mode as well.
+    // The decoded-fact caches of a unit of work key by reader mode as well (a read-only run uses the shared one).
     const { rows: found } = await query(tx, visibilityFactsSql({ rowEvidence: true }), [owner]);
-    const unit = /** @type {any} */ ({ preparedVisibilityFacts: new Map() });
+    const unit = /** @type {any} */ ({ preparedVisibilityFacts: new Map(), sharedVisibilityFacts: new Map() });
     for (const row of found.filter(row => row.kind === "text" || row.legacy)) {
       const row1 = visibilityFactReader(tx, unit, ROW_CHECKS)(row, owner).stored;
       const plain = visibilityFactReader(tx, unit)(row, owner).stored;

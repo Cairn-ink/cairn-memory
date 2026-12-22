@@ -192,8 +192,9 @@ test('A11 explicit programmatic counter is immediately ready and independent of 
     const server = createCairnServer({ path, namespace: ns, contextRead: 'context-read-v1', contextCounter: counter, model });
     assert.equal(await server.contextCounterReady, true);
     const client = await connect(workspace, server);
-    const response = await client.callTool({ name: 'read_memory_context', arguments: query });
+    const response = await client.callTool({ name: 'read_memory_context', arguments: { ...query, deadlineMs: 5000 } });
     const value = ok(JSON.parse(response.content[0].text));
+    assert.equal(response._meta[metaKey].stops.deadline, false);
     assert.equal(response._meta[metaKey].counter.id, 'tiktoken-o200k_base'); assert.equal(response._meta[metaKey].policy.id, 'rank-first-whole-v1');
     assert.equal(response._meta[metaKey].budget.used, countOpenAITokens(response.content[0].text));
     assert.equal(response._meta[metaKey].budget.maxTokens, 6000); assert.equal(response._meta[metaKey].budget.maxItems, 24);
@@ -290,8 +291,9 @@ test('A11 CLI keyless and keyed context startup inject the counter without dispa
   const seed = openMemoryCore({ path }); admit(seed); seed.close();
   for (const key of [false, true]) {
     const { client } = await contextHost(workspace, path, { key });
-    const response = await client.callTool({ name: 'read_memory_context', arguments: query });
+    const response = await client.callTool({ name: 'read_memory_context', arguments: { ...query, deadlineMs: 5000 } });
     const value = ok(JSON.parse(response.content[0].text));
+    assert.equal(response._meta[metaKey].stops.deadline, false);
     assert.equal(response._meta[metaKey].counter.id, 'tiktoken-o200k_base'); assert.equal(value.items.length, 1);
     assert.equal(response._meta[metaKey].budget.used, countOpenAITokens(response.content[0].text));
     await client.close();

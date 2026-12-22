@@ -12,7 +12,7 @@ Hosted mode uses Hermes's core `httpx` dependency; no MCP SDK or Node is needed.
 Install the plugin:
 
 ```sh
-hermes plugins install https://github.com/Cairn-ink/cairn-memory/tree/main/integrations/hermes/cairn
+hermes plugins install cairn
 hermes memory setup
 ```
 
@@ -129,9 +129,9 @@ Setup reports the following reasons. An unavailable required check blocks use.
   the file without merging defaults or the managed layer or expanding
   `${VAR}` references. Use a YAML mapping or leave the file empty.
   Cairn calls the non-public Hermes function
-  `hermes_cli.config_read_errors.get_active_config_parse_failure()` to
-  detect when Hermes is serving its last-known-good configuration instead
-  of the current file. Cairn blocks use if Hermes reports a fallback or
+  `hermes_cli.config_read_errors.get_active_config_parse_failure()` for a
+  best-effort check of whether Hermes has fallen back to its last-known-good
+  configuration or defaults. Cairn blocks use if Hermes reports a fallback or
   the check is unavailable. Remove platform sections and unrecognized gateway
   keys. Hermes can write `gateway.api_server` during setup. Cairn accepts
   that block only when it exactly matches the Hermes default. An empty
@@ -147,7 +147,9 @@ Setup reports the following reasons. An unavailable required check blocks use.
 - **M6** checks the profile’s allow-all settings, profile routes, bot peers,
   relay and room links, web app enablement and bind host, and public web app
   and dashboard URLs. It checks dashboard and Desktop serve records for
-  valid shape and a live PID. Stop these services and remove access settings.
+  valid shape and a live PID. Stop the dashboard and quit Hermes Desktop
+  separately. Stop any running gateway and remove the offending access
+  settings. See below for when to start the gateway again.
   Environment checks cover names ending in `_ALLOW_ALL_USERS` (presence),
   `API_SERVER_ENABLED`, `WEBHOOK_ENABLED`, `MSGRAPH_WEBHOOK_ENABLED`,
   `A2A_PORT`, `GATEWAY_RELAY_URL`, `HERMES_ROOM_LINK_URL`,
@@ -177,7 +179,13 @@ Setup reports the following reasons. An unavailable required check blocks use.
   whitespace, even if that directory is missing. An unset or blank value
   selects `/etc/hermes`. Cairn checks file metadata without opening the file.
   A file or an error that prevents checking for it blocks use.
-  Remove the managed config layer, or don't use Cairn on this machine.
+  Stop any running gateway and remove the managed config layer, or don't
+  use Cairn on this machine.
+
+**For M6 and M11**, keep the gateway stopped while you retry
+`hermes memory setup`. Once setup succeeds, start a fresh `hermes chat`
+so Hermes starts the gateway with the new settings. If setup was already
+complete and the gateway was running, restart it before resuming chat.
 
 Cairn's privacy code never opens a service definition, another profile's
 files, pairing contents, either `.env`, `auth.json`, `gateway.json` or

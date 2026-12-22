@@ -4,9 +4,11 @@
 // Run with node --expose-gc <this file> base-root head-root [pairs] [sizes] and CORE_PG_TEST_URL.
 // FACTS lists forget-fact counts per owner (default 0,221,859); 0 is the run without the trigger. LEGACY=1 also
 // stores each fact as a legacy suppression row with the same vector, owner state ready but not reconciled, so
-// visibility reads both halves. peakMB is the heapUsed peak over a full-GC floor while CONCURRENCY (default 10)
-// vector candidate calls run at once; totalMB is the same for heapUsed plus V8's external memory (ArrayBuffers,
-// such as binary parameters and the driver's outgoing message buffers), sampled together.
+// visibility reads both halves. readFence is one request's read and fence checks in one read-only run (hydrate,
+// then fence.assertVisible on the same refs). peakMB is the heapUsed peak over a full-GC floor while CONCURRENCY
+// (default 10) calls of a path run at once; totalMB is the same for heapUsed plus V8's external memory (ArrayBuffers,
+// such as binary parameters and the driver's outgoing message buffers), sampled together. retainedMB is also given
+// after readFence, inside its run.
 // Each owner holds `size` memories (mixed Chinese and English text, 1536-d embeddings) and FACTS full text
 // forget facts with 1536-d embeddings. ANALYZE runs after every seed, outside the timed window, and
 // autovacuum is off. Each root loads its own production modules; the database and owners are shared, and
@@ -112,8 +114,13 @@ try {
         recent: ({ reads }, tx) => reads.recent.recent(tx, selection, { cursor: null, limit: 20 }),
         lexical: ({ candidates }, tx) => candidates.lexical.lexical(tx, selection, "note", 10),
         vector: ({ candidates }, tx) => candidates.vector.vector(tx, selection, Float32Array.from(unit(7)), "test", 50),
+        readFence: async ({ reads }, tx) => {
+          await reads.hydrate.hydrate(tx, selection, refs, "read");
+          return reads.fence.assertVisible(tx, selection, refs);
+        },
       };
-      const times = {}, retained = { base: [], head: [] }, visible = {}, peaks = { base: [], head: [] }, totals = { base: [], head: [] };
+      const peakPaths = ["vector", "readFence"];
+      const times = {}, visible = {}, retained = {}, peaks = {}, totals = {};
       for (let pair = 0; pair < pairs + 1; pair++) {
         const order = pair % 2 ? ["head", "base"] : ["base", "head"];
         for (const revision of order) {
@@ -126,29 +133,33 @@ try {
             (visible[`${path}:${revision}`] ??= new Set()).add(count);
             if (pair > 0) (times[`${path}:${revision}`] ??= []).push(ms);
           }
-          globalThis.gc();
-          const before = process.memoryUsage().heapUsed;
-          await ports[revision].run(owner, { readOnly: true }, async tx => {
-            await paths.hydrate(ports[revision], tx);
+          for (const path of ["hydrate", "readFence"]) {
             globalThis.gc();
-            if (pair > 0) retained[revision].push((process.memoryUsage().heapUsed - before) / 1048576);
-          });
-          globalThis.gc();
-          const floorStats = v8.getHeapStatistics();
-          const floor = floorStats.used_heap_size, floorTotal = floor + floorStats.external_memory;
-          let peak = floor, peakTotal = floorTotal;
-          const sample = () => {
-            const stats = v8.getHeapStatistics();
-            peak = Math.max(peak, stats.used_heap_size);
-            peakTotal = Math.max(peakTotal, stats.used_heap_size + stats.external_memory);
-          };
-          const sampler = setInterval(sample, 1);
-          await Promise.all(Array.from({ length: concurrency }, () =>
-            ports[revision].run(owner, { readOnly: true }, tx => paths.vector(ports[revision], tx))));
-          clearInterval(sampler);
-          sample();
-          if (pair > 0) peaks[revision].push((peak - floor) / 1048576);
-          if (pair > 0) totals[revision].push((peakTotal - floorTotal) / 1048576);
+            const before = process.memoryUsage().heapUsed;
+            await ports[revision].run(owner, { readOnly: true }, async tx => {
+              await paths[path](ports[revision], tx);
+              globalThis.gc();
+              if (pair > 0) (retained[`${path}:${revision}`] ??= []).push((process.memoryUsage().heapUsed - before) / 1048576);
+            });
+          }
+          for (const path of peakPaths) {
+            globalThis.gc();
+            const floorStats = v8.getHeapStatistics();
+            const floor = floorStats.used_heap_size, floorTotal = floor + floorStats.external_memory;
+            let peak = floor, peakTotal = floorTotal;
+            const sample = () => {
+              const stats = v8.getHeapStatistics();
+              peak = Math.max(peak, stats.used_heap_size);
+              peakTotal = Math.max(peakTotal, stats.used_heap_size + stats.external_memory);
+            };
+            const sampler = setInterval(sample, 1);
+            await Promise.all(Array.from({ length: concurrency }, () =>
+              ports[revision].run(owner, { readOnly: true }, tx => paths[path](ports[revision], tx))));
+            clearInterval(sampler);
+            sample();
+            if (pair > 0) (peaks[`${path}:${revision}`] ??= []).push((peak - floor) / 1048576);
+            if (pair > 0) (totals[`${path}:${revision}`] ??= []).push((peakTotal - floorTotal) / 1048576);
+          }
         }
       }
       for (const path of Object.keys(paths)) {
@@ -158,9 +169,13 @@ try {
         row.deltaMs = +(row.headMs - row.baseMs).toFixed(2);
         emit(row); results.push(row);
       }
-      emit({ kind: "retained", size, facts, path: "hydrate", baseMB: +median(retained.base).toFixed(1), headMB: +median(retained.head).toFixed(1) });
-      emit({ kind: "peak", size, facts, path: "vector", concurrency, baseMB: +median(peaks.base).toFixed(1), headMB: +median(peaks.head).toFixed(1),
-        baseTotalMB: +median(totals.base).toFixed(1), headTotalMB: +median(totals.head).toFixed(1) });
+      for (const path of ["hydrate", "readFence"]) {
+        emit({ kind: "retained", size, facts, path, baseMB: +median(retained[`${path}:base`]).toFixed(1), headMB: +median(retained[`${path}:head`]).toFixed(1) });
+      }
+      for (const path of peakPaths) {
+        emit({ kind: "peak", size, facts, path, concurrency, baseMB: +median(peaks[`${path}:base`]).toFixed(1), headMB: +median(peaks[`${path}:head`]).toFixed(1),
+          baseTotalMB: +median(totals[`${path}:base`]).toFixed(1), headTotalMB: +median(totals[`${path}:head`]).toFixed(1) });
+      }
     }
   }
   const worst = results.reduce((a, b) => (b.deltaMs > a.deltaMs ? b : a));

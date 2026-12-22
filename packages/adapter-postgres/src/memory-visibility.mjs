@@ -22,6 +22,7 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @typedef {Map<string, { frozen?: VisibilityFactsPromise, rows?: VisibilityFactsPromise }>} VisibilityFactsCache */
 /** @typedef {{ stored: StoredFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
+/** Read-only runs: owner → reader key → decoded fact. @typedef {Map<string, Map<string, PreparedVisibilityFact>>} SharedVisibilityFacts */
 /** @typedef {(row: any, owner: string) => PreparedVisibilityFact} VisibilityFactReader */
 /** @typedef {{ textOnly?: boolean, rawSpans?: boolean, source?: Pick<CaptureKey, "scope" | "client" | "sessionId">,
  * legacyOnly?: boolean, allowPendingLegacy?: boolean, limit?: number }} VisibilityFactOptions */
@@ -241,6 +242,9 @@ export function endpointEvidenceSql(currentness) {
   ].join(" || ");
 }
 
+// Every query whose rows reach a fact reader (these columns, the legacy row object in visibilityFactsSql,
+// and FACT_COLUMNS in suppression-read.mjs) must project a given fact the same way: a read-only run decodes
+// each fact id once and reuses it without comparing rows (see visibilityFactReader).
 const CORE_VISIBILITY_COLUMNS = `fact_id, action_id, incarnation, epoch::text, body,
   ${CREATED_AT_US}::text AS created_at_us, kind, origin, mode, slot`;
 
@@ -395,6 +399,19 @@ function sameFactProjection(row, previous) {
     sameJson(row.body, previous.body);
 }
 
+/**
+ * The decoded facts every reader of a read-only run shares. Such a run is one REPEATABLE READ READ ONLY
+ * transaction: all its statements see one snapshot, so a fact id names the same row for the whole run and its
+ * decode can be reused without comparing rows. Write runs read a new snapshot per statement and never get here.
+ * @param {Tx} tx @param {Run} run @param {string} owner
+ */
+function sharedVisibilityFacts(tx, run, owner) {
+  if (!tx.readOnly || !run.sharedVisibilityFacts) throw new CoreError("internal_error");
+  let facts = run.sharedVisibilityFacts.get(owner);
+  if (!facts) run.sharedVisibilityFacts.set(owner, facts = new Map());
+  return facts;
+}
+
 /** @param {Tx} tx @param {Run} run @param {typeof ROW_CHECKS} [mode] Row checks only (see decodeVisibilityFact).
  * @returns {VisibilityFactReader} */
 export function visibilityFactReader(tx, run, mode) {
@@ -402,19 +419,38 @@ export function visibilityFactReader(tx, run, mode) {
   const context = saveVisibilityContext(tx);
   /** @type {VisibilityFactReader} */
   const reader = (row, owner) => {
+    // Frozen and row-check decodes never share an entry, nor do save contexts with different keys.
     const key = JSON.stringify([owner, context?.keyId ?? null, row.legacy === true, row.fact_id, rows]);
-    const versions = run.preparedVisibilityFacts.get(key);
-    let value = versions?.find(previous => sameFactProjection(row, previous.row))?.value;
-    if (!value) {
-      value = rows ? prepareRowVisibilityFact(row, owner) : prepareVisibilityFact(row, owner);
-      const entry = { row, value };
-      if (versions) versions.unshift(entry);
-      else run.preparedVisibilityFacts.set(key, [entry]);
+    /** @type {PreparedVisibilityFact | undefined} */
+    let value;
+    if (tx.readOnly) {
+      const shared = sharedVisibilityFacts(tx, run, owner);
+      value = shared.get(key);
+      if (!value) shared.set(key, value = rows ? prepareRowVisibilityFact(row, owner) : prepareVisibilityFact(row, owner));
+    } else {
+      // Each statement of a write run may see newer rows: reuse a decode only for an identical row.
+      const versions = run.preparedVisibilityFacts.get(key);
+      value = versions?.find(previous => sameFactProjection(row, previous.row))?.value;
+      if (!value) {
+        value = rows ? prepareRowVisibilityFact(row, owner) : prepareVisibilityFact(row, owner);
+        const entry = { row, value };
+        if (versions) versions.unshift(entry);
+        else run.preparedVisibilityFacts.set(key, [entry]);
+      }
     }
     context?.trustedFacts.add(value.stored.fact);
     return value;
   };
   return rows ? rowReader(reader) : reader;
+}
+
+/**
+ * The row-check reader for a read path: in a read-only run it decodes through the run's shared facts, so the
+ * read and the fence checks of one request hold one decoded copy. Write runs get none and decode with ROW_CHECKS.
+ * @param {Tx} tx @param {Run} run
+ */
+export function sharedRowReader(tx, run) {
+  return tx.readOnly ? visibilityFactReader(tx, run, ROW_CHECKS) : undefined;
 }
 
 const filteredVisibilityFactsSql = visibilityFactsSql({
@@ -529,6 +565,9 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
       .then(({ rows: found }) => prepareVisibilityFacts(found, owner, reader));
     if (entry) entry[slot] = facts;
   }
+  // The last argument: any reader also marks incoming candidates as trusted copies (see visibilityForFacts).
+  // Only the write port calls blocks and blocksSession, and it copies candidates first; the read paths that
+  // pass a shared reader never call them. A read path that starts to must copy its candidates first.
   return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
     if (!ids.length) return new Set();
     const { rows } = await query(deniedMemorySourcesSql("$2::text[]"), [owner, ids]);
