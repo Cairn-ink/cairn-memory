@@ -171,7 +171,11 @@ export const recoveryProjection = `, (WITH candidates AS (${pending}),
       WHEN ${mixedProjection} THEN 'scan'
       ELSE 'ordinary' END)) FROM stamps s) AS alias_scopes`;
 
-/** @typedef {{pending: Set<string>, mixed: Set<string>, names: Set<string>}} OwnerState */
+/** `unwalked` holds pending scopes taken from a checkpoint at the last open or
+ * refresh. An older engine or plain SQL may have added client names or
+ * reserved sessions since that scan, so none of the loaded names count as
+ * walked for them until one full walk.
+ * @typedef {{pending: Set<string>, mixed: Set<string>, names: Set<string>, unwalked: Set<string>}} OwnerState */
 /** @typedef {Map<string, OwnerState>} RecoveryState */
 /** @typedef {{state:RecoveryState, owner:string, version?:number, sessions:Set<string>, addresses:Map<string,Set<string>>, clients:Set<string>}} Changes */
 /** @type {WeakMap<Connection, Changes>} */
@@ -221,7 +225,7 @@ export function aliasClue(db, scope, source, messageId = source.messageId) {
 
 /** @returns {OwnerState} */
 function emptyOwner() {
-  return {pending: new Set(), mixed: new Set(), names: new Set()};
+  return {pending: new Set(), mixed: new Set(), names: new Set(), unwalked: new Set()};
 }
 
 /** @param {RecoveryState} state @param {string} encoded
@@ -232,6 +236,9 @@ export function loadAliasScopes(state, encoded, visit) {
     state.set(owner, entry);
     if (mode !== "ordinary") entry.mixed.add(ns);
     if (mode !== "settled" && (mode !== "scan" || visit(owner, ns))) entry.pending.add(ns);
+    // A checkpoint only skips the walk at open. It never proves which client
+    // names or reserved sessions that walk saw.
+    if (mode === "pending") entry.unwalked.add(ns);
   }
 }
 
@@ -242,19 +249,23 @@ export function resolveClues({state, owner, sessions, addresses, clients}, visit
   if (!sessions.size && !entry.pending.size) return;
   const newClient = [...clients].some(name => !entry.names.has(name));
   /** @type {string[]} */
-  const complete = [];
+  const complete = [], walked = /** @type {string[]} */ ([]);
   for (const ns of entry.pending) {
     const wasMixed = entry.mixed.has(ns);
     if (!wasMixed && !sessions.has(ns)) continue;
-    if (!wasMixed || newClient || addresses.has(ns)) {
-      // A new client can resolve any prior address. For a known client
-      // only this transaction's session/message pairs need testing.
-      if (!visit(owner, ns, wasMixed && !newClient ? addresses.get(ns) : undefined)) complete.push(ns);
+    const full = newClient || entry.unwalked.has(ns);
+    if (!wasMixed || full || addresses.has(ns)) {
+      // A new client, or a scope not walked since open or refresh, can
+      // resolve any prior address. Otherwise a known client only needs this
+      // transaction's session/message pairs tested.
+      if (!visit(owner, ns, wasMixed && !full ? addresses.get(ns) : undefined)) complete.push(ns);
+      if (!wasMixed || full) walked.push(ns);
     }
   }
   // Publish only after COMMIT. A failed transaction must not consume a clue.
   return () => {
     state.set(owner, entry);
+    for (const ns of walked) entry.unwalked.delete(ns);
     for (const ns of complete) entry.pending.delete(ns);
     for (const ns of sessions) entry.mixed.add(ns);
     if (entry.names.size) for (const client of clients) entry.names.add(client);

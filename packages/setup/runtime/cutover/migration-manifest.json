@@ -1392,7 +1392,7 @@
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
     "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
-    "packages/adapter-sqlite/src/alias-removal.mjs": "d9acb378798629d401cc3fbcbf7c1640a8b1eb50495e43e2b6ec87f127416614",
+    "packages/adapter-sqlite/src/alias-removal.mjs": "f1148c486c0dcaa74764635ebb59129d86bcc0057e4911687c0363986e9f06e5",
     "packages/adapter-sqlite/src/context-lexical.mjs": "9c246fc46a8e579781406d4b5ef418dc901236bcc3adc11f5d419de946782830",
     "packages/adapter-sqlite/src/context-read-state.mjs": "8f3c659303722c965c496521f55e41573c7acfc075dd78c25ecb22e373e613fc",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "f723f990a4fdac8af850c84e067559ef6ffa1f66eafc8e899c05924d634864ba",
