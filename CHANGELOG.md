@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.7.8 — 2026-12-23
+
+- **Fixed: automatic memory works with Codex again.** Since Codex 0.168, Cairn no longer saved your conversations automatically. Since Codex 0.169, cloud mode also no longer brought related memories into your prompts. Both work again.
+- **If you already use Cairn with Codex, run setup again. Nothing is saved automatically until you do this.**
+  - Cloud: run `npx @cairn-ink/memory@latest setup`, then close Codex and open it again.
+  - Local storage: close Codex, wait two minutes, then run `npx @cairn-ink/memory@latest setup --local`. If it prints a `local-cutover --confirm` command, run that command too. If it says that the legacy daemon is still running, run `codex app-server daemon stop` and try again.
+- **Fixed: local storage checks the program that Codex really runs.** Codex runs conversations in a background program with its own copy. Setup checked only the `codex` command, so on the current local engine it could say that saving is on while nothing was saved.
+- **While an upgrade of local storage waits for your confirmation, conversations are not saved, in Claude Code either.** After you confirm, conversations that were already being saved catch up. Conversations that you started in the meantime do not. Setup and `status` now say so. They did not before.
+- A conversation that Cairn had saved before the update continues from the place where it was last saved. What was said while automatic memory was stopped is saved too: what you typed and what the AI replied. If you do not want that, start a new conversation after the update and do not continue the old one. In cloud mode, text from a time when you had paused Cairn yourself is still not saved. A conversation that you started while automatic memory was stopped is saved from the update onwards.
+- A few conversations that stopped with Codex 0.168.0 do not start saving again by themselves. Start a new conversation, and it is saved as usual.
+- Cloud setup for Codex offers the browser sign-in again. With these Codex versions, 0.7.7 could connect Codex only with a pasted access token, and without automatic memory.
+- Replies that Codex marks as hidden, blocked or replaced are not saved. What you typed is saved as usual.
+- Known limits:
+  - This version knows the conversation format of Codex up to 0.179.0, and of the test build 0.180.0-alpha.28. If a later Codex version changes the format, automatic memory stops again until Cairn is updated. In cloud mode, setup and `npx @cairn-ink/memory status` tell you when that happens.
+  - Local storage: Codex updates itself, and saving can stop after an update. If it stops, run `npx @cairn-ink/memory@latest setup --local` again.
+  - The first message after setup, or after Codex updates itself, may not be saved. The messages after it are.
+
 ## 0.7.7 — 2026-12-20
 
 - **Setup has a new opt-in option, `--handoff`. It lets Claude Code and Codex send one-off tasks to other assistants through Cairn and get their replies.** It is available only to accounts on the early-access list. Without `--handoff`, setup installs no handoff tool and no reply hooks.
