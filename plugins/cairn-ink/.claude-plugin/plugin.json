@@ -1,0 +1,19 @@
+{
+  "name": "cairn-ink",
+  "displayName": "Cairn.ink Memory",
+  "version": "0.1.0",
+  "description": "Save, find and forget your own memories in Cairn from any Claude app. Every memory keeps a source receipt.",
+  "author": {
+    "name": "Cairn.ink",
+    "url": "https://cairn.ink"
+  },
+  "homepage": "https://cairn.ink",
+  "repository": "https://github.com/Cairn-ink/cairn-memory",
+  "license": "Apache-2.0",
+  "privacyPolicyUrl": "https://cairn.ink/privacy",
+  "keywords": [
+    "memory",
+    "mcp",
+    "provenance"
+  ]
+}

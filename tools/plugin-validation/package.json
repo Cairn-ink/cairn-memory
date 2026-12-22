@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "validate": "claude plugin validate ../.. && claude plugin validate ../../plugins/cairn-memory --strict"
+    "validate": "claude plugin validate ../.. && claude plugin validate ../../plugins/cairn-memory --strict && claude plugin validate ../../plugins/cairn-ink --strict"
   },
   "devDependencies": {
     "@anthropic-ai/claude-code": "2.1.346"

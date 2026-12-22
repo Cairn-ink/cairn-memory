@@ -9,6 +9,8 @@ const files = [
   "plugins/cairn-memory/.claude-plugin/plugin.json",
   "plugins/cairn-memory/.mcp.json",
   "plugins/cairn-memory/hooks/hooks.json",
+  "plugins/cairn-ink/.claude-plugin/plugin.json",
+  "plugins/cairn-ink/.mcp.json",
   "schemas/capture-request.schema.json",
   "schemas/capture-response.schema.json",
   "schemas/recall-request.schema.json",
