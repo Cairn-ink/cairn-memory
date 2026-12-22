@@ -212,6 +212,12 @@ export async function captureBoundary(storage, boundary, purge, inspectStore) {
     config: { ...docsConfig, quantityLedger: { enabled: quantityLedger } },
     async call(stage, { input }) {
       assert.equal(stage, "extract");
+      if (committed) {
+        assert.deepEqual(input.messages.map(m => m.content), [survivorMessage.content]);
+        returned++;
+        const items = [candidate(survivorText, 0)];
+        return quantityLedger ? { items, quantities: [quantity(0, "bread", 3)] } : { items };
+      }
       assert.deepEqual(input.messages.map(({ content }) => content), messages.map(({ content }) => content));
       if (purge && !embedForget) {
         await forget(service, lost);
@@ -259,7 +265,7 @@ export async function captureBoundary(storage, boundary, purge, inspectStore) {
   }
   await enqueue(service, selection, messages);
   const result = await service.runCapture(scope, selection, { document: true });
-  assert.equal(returned, 1, JSON.stringify(result));
+  assert.equal(returned, purge && !sessionForget ? 2 : 1, JSON.stringify(result));
   assert.equal(committed, purge);
   if (sessionForget && purge && result.status === "failed") {
     assert.ok(["suppressed", "lineage_fenced"].includes(result.code), result.code);

@@ -205,11 +205,21 @@ async function requestFor(root, descriptor, client, receipt, context) {
 export const captureRequested = (enabled, receipt) => enabled ?? receipt?.enabled ?? true;
 export async function disableCapturePreference(root, descriptor, client) {
   const settings = await captureSettings(root);
-  if (!settings.clients[client]?.enabled) return;
+  if (settings.clients[client]?.enabled === false) return;
+  settings.clients[client] ??= { engineId: descriptor.migration.sourceEngineId, node: descriptor.node, noticed: false };
   settings.clients[client].enabled = false;
   await save(root, settings, descriptor.database.path);
 }
-export async function configureCapture(root, descriptor, selected, context, { enabled, uninstall = false, privacyShown = false } = {}) {
+// Persist the reset before retiring the old installation. Setup may be
+// interrupted after publishing its new descriptor, or select only one tool.
+export async function retireCapturePreferences(root, descriptor) {
+  const settings = await captureSettings(root);
+  if (!Object.keys(settings.clients).length) return;
+  for (const receipt of Object.values(settings.clients)) Object.assign(receipt, { fresh: true, noticed: false });
+  await save(root, settings, descriptor.database.path);
+}
+export async function configureCapture(root, descriptor, selected, context,
+  { enabled, uninstall = false, privacyShown = false } = {}) {
   if (!descriptor && !uninstall) fail();
   await directory(root);
   if (descriptor) {
@@ -222,6 +232,11 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (!receipt && uninstall) continue;
     if (!uninstall && captureRequested(enabled, receipt)) await clientConfigDirectory(client, context.env);
     receipt ??= settings.clients[client] = { enabled: true, noticed: false, engineId: descriptor.engine.id, node: descriptor.node };
+    if (!uninstall && receipt.fresh === true) {
+      receipt.engineId = descriptor.engine.id;
+      receipt.node = descriptor.node;
+      delete receipt.fresh;
+    }
     if (enabled !== undefined) receipt.enabled = enabled;
     // Uninstall disables without changing the user's retained setup preference.
     // Orphan recovery has no trusted store path. Disable retained hooks using

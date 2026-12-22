@@ -81,7 +81,7 @@ export async function reclaimAttempt(maintenance, { sourcePath, attemptId, targe
 
 function metadataOnly(directory, names) {
   const records = new Map();
-  const json = /^((?:maintenance|stale|claude|codex|capture-claude|capture-codex|activation|provider-consent|sqlite-v\d+-to-v\d+|card-vectors-\d+-\d+)\.json)(?:\.tmp-\d+-([a-f0-9-]{36}))?$/u;
+  const json = /^((?:maintenance|stale|claude|codex|capture-claude|capture-codex|activation|retired-marker|provider-consent|sqlite-v\d+-to-v\d+|card-vectors-\d+-\d+)\.json)(?:\.tmp-\d+-([a-f0-9-]{36}))?$/u;
   const lock = /^(card-vectors-\d+-\d+\.lock)(?:\.owner-[1-9]\d*-([a-f0-9-]{36}))?$/u;
   for (const name of names) {
     const match = json.exec(name) ?? lock.exec(name);
@@ -98,7 +98,9 @@ function metadataOnly(directory, names) {
 }
 
 export async function assertReclaimedMaintenance(directory) {
-  if (!metadataOnly(directory, await privateList(directory))) throw refuse('cutover_unsafe_artifact');
+  const names = await privateList(directory);
+  if (!metadataOnly(directory, names)) throw refuse('cutover_unsafe_artifact');
+  return names;
 }
 
 export async function reclaimMaintenance(root, directory) {

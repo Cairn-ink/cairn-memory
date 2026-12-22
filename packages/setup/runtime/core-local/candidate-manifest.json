@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-eeb6f07fa02fa70a9f47f08840d4a1a02f96aef69b79829192e4607c930f5410",
+  "engineId": "core-local-v1-cb954899436533b37e26153c9ed3765f266099672e76fc4630d11cd92dd16624",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3115196,
-    "sha256": "5b3782530c43576eaf6e96b41e4d8c32ee5a5a8d7049615829e52d1cd374113f"
+    "bytes": 3118267,
+    "sha256": "b3b184905d44e724d3cc2eef45325b6a1df6e9c6809db2d934783e9c6d6ffe40"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -161,7 +161,7 @@
     "packages/core/src/routing/text.mjs": "c59b4c9281121a3f6c9a2da49b3d597fe92fd48707337f9de68c30098e45843a",
     "packages/core/src/routing/visibility.mjs": "3755994ae09453fe0b967292763c12a4c2f861871ea1ec4c12b396f96460ec2b",
     "packages/core/src/service/capture-documents.mjs": "28d5088a7c4a55b230c5ccb3bb88dc6e8b2a0da4224fc8363781f7210d470d1b",
-    "packages/core/src/service/capture.mjs": "feadd3f8db3c65df0d3d34ec0fec571c30ceb0e33153f69d5299a204317fc76d",
+    "packages/core/src/service/capture.mjs": "50f829d9d181002c3dbfd05b709022763ba7052a96bf8766c61ce70740817891",
     "packages/core/src/service/context-read-assembly-evidence.mjs": "bce1d05766fbf5971884503e8be06ba721acea1c70e81d24d4287c59522a87a2",
     "packages/core/src/service/context-read-evidence.mjs": "6b16fa77026abada9eaaa8579dddeb048efabc11070d5826c5ca7cb84c0f9707",
     "packages/core/src/service/context-read-fetch.mjs": "54b8264c98fe57bf605da3fa8b0501c432f4b62dfcd7c084679d05e76ce70683",
@@ -211,13 +211,13 @@
     "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
     "packaging/core-local/capture-dispatch.mjs": "7cec9b1b447945d2d65f39e32a433b7edeed957f6e8ca9a3dd8ba1201647f0e9",
-    "packaging/core-local/capture-hook.mjs": "abbcef335586c15a2fbc23eb6566f7664638a7d410e9f41fa8242cf847509460",
+    "packaging/core-local/capture-hook.mjs": "50834c4db4112aa1a6b24cac4cef42f2d33e418da20fa24fe08658f3015a0430",
     "packaging/core-local/capture-input.mjs": "25ba8e79874da395a8cd2dadaa19939359adb9aebd226a0988c137f2a29308d7",
     "packaging/core-local/capture-lock.mjs": "3bb798d7cf56f49792a510136f982df675e7251fccbb24829125a6403386cba3",
     "packaging/core-local/capture-progress.mjs": "98a59af351ff091a312309c5aa4e823d1f1cebf93496ac948d1e5c9666b98c0e",
     "packaging/core-local/capture-slot.mjs": "6457af563aa8583557635ae9e225a4f32df4f91c38aabb0921231f9b9f8653fd",
     "packaging/core-local/capture-source.mjs": "5e43610e6e16cf27d3f4bbd7a8903c09a9f2965463ad3cb47c04b4e2360bb421",
-    "packaging/core-local/capture-start.mjs": "7f874af95769005ba60ef421e8419de72ae1b211ba3746ee201990ef7df99a52",
+    "packaging/core-local/capture-start.mjs": "6132612484f61b54be6cf90e23406bb0323d7a8ec0e7326c09c8ebcc2fc1b58d",
     "packaging/core-local/capture-state.mjs": "3f1b601054c2c47693d5f1ef94eb20843a4009070835a07f8d300959e6d8b813",
     "packaging/core-local/card-vector-sweep.mjs": "aa1502dc447e9651fe99f39cd1c56966a9be6a67d10148cdd3bf0c18325c3066",
     "packaging/core-local/cli.mjs": "1cb4629b114fe4bae5edea6c5fb40deace7332ae717ee7e863383afef7fd2977",
