@@ -6,14 +6,14 @@ import { mkdir, writeFile, readFile, appendFile, readdir } from 'node:fs/promise
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
-import { binaryIdentity, qualifyBinary } from '../runtime/integrations/codex/qualification.mjs';
-import { writeCredential } from '../runtime/integrations/codex/installed-state.mjs';
-import { cursorPath, readCursor } from '../runtime/integrations/codex/cursor.mjs';
-import { hostedTargetId } from '../runtime/integrations/client/transport-hosted.mjs';
-import { privateWrite } from '../runtime/integrations/client/private-state.mjs';
-import { policyPath } from '../runtime/integrations/client/automatic-policy.mjs';
+import { binaryIdentity, qualifyBinary } from '../../../packages/setup/runtime/integrations/codex/qualification.mjs';
+import { writeCredential } from '../../../packages/setup/runtime/integrations/codex/installed-state.mjs';
+import { cursorPath, readCursor } from '../../../packages/setup/runtime/integrations/codex/cursor.mjs';
+import { hostedTargetId } from '../../../packages/setup/runtime/integrations/client/transport-hosted.mjs';
+import { privateWrite } from '../../../packages/setup/runtime/integrations/client/private-state.mjs';
+import { policyPath } from '../../../packages/setup/runtime/integrations/client/automatic-policy.mjs';
 
-const fixtures = new URL('../../../integrations/codex/test/fixtures/', import.meta.url);
+const fixtures = new URL('./fixtures/', import.meta.url);
 const evidence = JSON.parse(await readFile(new URL('binary-0.178.0/format.json', fixtures)));
 const lines = (await readFile(new URL('answer-0.179.0-sequence.jsonl', fixtures), 'utf8')).trimEnd().split('\n');
 const session = JSON.parse(lines[0]).payload.id;
@@ -93,7 +93,7 @@ test('installed Codex recalls and sends visible replies once across restarts and
   const home = join(path, 'home'), root = join(home, '.cairn-memory');
   const config = join(home, 'installation.json'), transcript = join(path, 'session.jsonl');
   const codex = join(path, 'codex'), endpoint = 'https://example.invalid';
-  const runtime = fileURLToPath(new URL('../runtime/', import.meta.url));
+  const runtime = fileURLToPath(new URL('../../../packages/setup/runtime/', import.meta.url));
   await mkdir(root, { recursive: true, mode: 0o700 });
   await privateWrite(config, JSON.stringify({ version: 1, enabled: true, hostVersion: '0.179.0', codex,
     node: process.execPath, home, root, pairingRecord: null, usesClaude: false, endpoint, runtime,
@@ -105,7 +105,7 @@ test('installed Codex recalls and sends visible replies once across restarts and
   const hook = async event => {
     const input = { hook_event_name: event, session_id: session, cwd: home, transcript_path: transcript,
       ...(event === 'Stop' ? extras : { prompt: 'Synthetic question.' }) };
-    const entry = new URL('../runtime/integrations/codex/installed.mjs', import.meta.url).href;
+    const entry = new URL('../../../packages/setup/runtime/integrations/codex/installed.mjs', import.meta.url).href;
     const proc = spawnSync(process.execPath, ['--input-type=module','-e',child], {
       input: JSON.stringify({ entry, config, host, input }), encoding: 'utf8', timeout: 65000,
       env: { HOME: home, TMPDIR: process.env.TMPDIR },

@@ -89,6 +89,10 @@ async function prepared(binding, options, action) {
   return stateLock(
     cp.replace(/\.json$/, ".lock"),
     async () => {
+      // A launched worker reads what the hooks have released of its own file. Only a hook
+      // moves the session to another file, sets a boundary or moves the end forward.
+      const { launched } = options;
+      if (launched) launched.entered = true;
       let s = await readCursor(cp, { recover: options.reset });
       let prior = s ? structuredClone(s) : null;
       const save = async () => {
@@ -121,7 +125,7 @@ async function prepared(binding, options, action) {
       try {
         file = await openSource(path);
       } catch (error) {
-        if (s) {
+        if (s && !launched) {
           s.status = "source_unavailable";
           s.unconfirmedTail = true;
           await save();
@@ -131,7 +135,7 @@ async function prepared(binding, options, action) {
       try {
         const stat = await file.stat();
         const size = stat.size;
-        const end = options.byteEnd === undefined ? size : Math.min(options.byteEnd, size);
+        const end = Math.min(options.byteEnd ?? size, launched ? (s?.observedEnd ?? 0) : size, size);
         if (!Number.isSafeInteger(end) || end < 0) throw new Error("invalid_byte_end");
         const id = fileId(stat, path);
         let digest;
@@ -142,7 +146,9 @@ async function prepared(binding, options, action) {
             throw error;
         }
         if (!s) s = initialCursor(opaque, id, control.generation, control.arm);
+        if (launched && s.file !== id) return { status: "superseded", state: s };
         async function boundary(reason, newEpoch = false) {
+          if (launched) return { status: "superseded", state: s };
           const quotaRefusal = s.quotaRefusal;
           if (newEpoch) {
             s = initialCursor(opaque, id, control.generation, control.arm);
@@ -249,7 +255,8 @@ async function prepared(binding, options, action) {
           return await boundary("pause_boundary");
         if (s.pending && options.byteEnd !== undefined && options.byteEnd < s.pending.end)
           return { status: "pending", state: s };
-        s.observedEnd = Math.max(s.observedEnd, size);
+        // A hook releases the text up to the size that it sees. A shorter file lowers the end.
+        s.observedEnd = Math.max(end, Math.min(s.observedEnd, size));
         s.unconfirmedTail = true;
         let bytes, scanned, batches;
         if (s.pending) {
@@ -270,6 +277,8 @@ async function prepared(binding, options, action) {
             hash(s.pending.batches)
           )
             throw new Error("cursor_manifest_mismatch");
+          // Keep the end that this hook saw; its worker goes on from the frozen range.
+          if (!action) await save();
         } else {
           const start = s.offset;
           bytes = await readBytes(file, start, Math.min(end, start + WINDOW));
@@ -436,7 +445,7 @@ export async function runWorker(
   const started = now();
   const deadlineMs = Math.min(options.deadlineMs ?? Infinity, performance.now() + overallMs);
   let lastCapture;
-  const result = await prepared(binding, { ...options, deadlineMs, hosted: mode === 'hosted' }, async ({ s, save, batches, records, bytes, stat, digest }) => {
+  const readWindow = (byteEnd, launched) => prepared(binding, { ...options, byteEnd, launched, deadlineMs, hosted: mode === 'hosted' }, async ({ s, save, batches, records, bytes, stat, digest }) => {
     if (s.quotaRefusal && !s.quotaRefusal.latched) {
       try {
         const latch = await guard.refuse({ resetAt: s.quotaRefusal.resetAt });
@@ -664,6 +673,36 @@ export async function runWorker(
     await save();
     return { status: s.status, state: s };
   });
+  // Is there time for a full request, on both clocks?
+  const again = () => !options.signal?.aborted && now() - started + requestMs <= overallMs &&
+    performance.now() + requestMs <= deadlineMs;
+  const launchedWindow = async byteEnd => {
+    for (;;) {
+      const launched = {};
+      try { return await readWindow(byteEnd, launched); } catch (error) {
+        // Another worker of this session holds the cursor, for one window at a time.
+        if (launched.entered || error.message !== "state_busy") throw error;
+        if (again()) await new Promise(resolve => setTimeout(resolve, 50));
+        if (!again()) throw error;
+      }
+    }
+  };
+  let result;
+  if (options.byteEnd === undefined) result = await readWindow();
+  else {
+    // The hook froze one window. A turn with much tool output holds several, so a launched
+    // worker goes on to the end of the file that the last hook saw. Every window repeats
+    // the pause, source, binding and usage checks; all windows share one deadline.
+    result = await launchedWindow(options.byteEnd);
+    // "superseded" and "pending" are about this range alone. The next window looks under the
+    // lock for released text that is left. Each window must get something done.
+    for (let last; again() && ["idle", "excluded", "superseded", "pending"].includes(result.status);) {
+      const { offset, observedEnd, pending } = result.state, position = `${offset} ${pending === null}`;
+      if (offset >= observedEnd || position === last) break;
+      last = position;
+      result = await launchedWindow();
+    }
+  }
   // Publish only after capture work and its locks finish. A failed diagnostic
   // write cannot hold up dispatch of any remaining batches.
   if (lastCapture) await recordLastCapture(binding.root, lastCapture.at, lastCapture.count);

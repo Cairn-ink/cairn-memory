@@ -71,7 +71,10 @@ launcher supplies those responsibilities explicitly. The hook conversation ID is
 
 `prepareCapture(binding)` durably freezes a content-free pending manifest before
 launch. `runWorker(binding,{transport,guard,mode})` revalidates the supplied source
-and manifest under one cursor lock. A binding consists of the resolved private
+and manifest under the cursor lock and covers one bounded read window. A launched
+worker (`byteEnd`) goes on window by window, each under its own lock, to the file end
+that the last hook saw. All its windows share one 60-second deadline; what is left
+waits for another launched worker or the next hook. A binding consists of the resolved private
 root, opaque target/project IDs, authorized session ID and that invocation's
 source path. Bindings come from the launcher, never conversation content.
 Sources are supplied anew on each invocation; no old-session discovery/drain.
@@ -84,11 +87,13 @@ opaque identity, epochs/digests, finite coverage counters, pending byte/batch
 boundaries and event IDs. No path, raw session ID or source text is stored.
 Acknowledged and reason-skipped byte counts conserve the offset; truncation and
 unknown final tails remain visible. An authorized later hook may retry the same
-pending range. Loss of that source records `source_unavailable`; a new session
+pending range. Losing that source ends in `source_unavailable`; a new session
 cannot recover it. Replacement/truncation/mutation/path changes establish EOF
 with a gap. A changed project binding (including resume in another cwd) creates
 a new EOF epoch with `binding_changed`; old text is never sent under the new
 project. Pause-generation changes establish EOF and discard spanning lines.
+Only a hook, or a call without `byteEnd`, records these changes in the cursor. A
+launched worker that meets one stops without writing it.
 A frozen handoff whose binding differs from the current cursor returns
 `superseded` without changing that cursor. It cannot switch a resumed session
 back to its old cwd or skip the resumed project's first turn.
