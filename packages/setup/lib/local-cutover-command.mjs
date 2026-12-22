@@ -5,7 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { captureSkippedOverLimitRecords } from './local-capture.mjs';
+import { captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -310,7 +310,10 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
   writeCutoverState(current.state, context);
   if (current.state === 'paused') await writePausedRecovery(root, descriptor, context, current);
-  if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
+  if (current.state !== 'active') {
+    await noteUnsavedConversations(root, context).catch(() => {});
+    return current.state === 'paused' ? 2 : 0;
+  }
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
   if ((context.platform ?? process.platform) === 'linux' && daemonInjection(context.env ?? process.env)) {
@@ -338,6 +341,12 @@ async function optionalJSON(path) {
     if (error.code === 'ENOENT') return undefined;
     throw error;
   }
+}
+
+// A finished upgrade also leaves the previous engine's records disabled.
+async function noteUnfinishedUpgrade(root, context) {
+  const descriptor = await readDescriptor(root, { allowV2: true });
+  if ((await installedCutoverState(root, descriptor))?.state !== 'active') await noteUnsavedConversations(root, context);
 }
 
 export async function runInstalledCutover(action, context, { requestModel = false, reprepare = false } = {}) {
@@ -371,6 +380,8 @@ export async function runInstalledCutover(action, context, { requestModel = fals
         },
       }) });
     writeCutoverState(result.state, context);
+    if (result.state !== 'active') await noteUnsavedConversations(root, context).catch(() => {});
+    else if (action === 'confirm-activation') await checkUpgradedCodex(root, context).catch(() => {});
     return 0;
   } catch (error) {
     if (error.key === 'cutover_timeless_raw') {
@@ -391,6 +402,7 @@ export async function runInstalledCutover(action, context, { requestModel = fals
       const descriptor = await readDescriptor(root, { allowV2: true }).catch(() => null);
       await writePausedRecovery(root, descriptor, context);
     }
+    if (root) await noteUnfinishedUpgrade(root, context).catch(() => {});
     return 2;
   }
 }
