@@ -110,13 +110,6 @@ function memoryScratch(state) {
 export async function prepareCaptureRecord(input, options) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
-  // Keep the short-record fast path. JSON bytes bound the selected UTF-16
-  // units including block separators, so these records always fit.
-  if (!exceedsCaptureMessageLimit(length * REDACTION_GROWTH_FACTOR)) {
-    const selected = await prepareRawRecord(input, options);
-    return { ...selected, selectedUnitBound: length };
-  }
-
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
   const binding = { range: { start: range.start, end: range.end }, ...rest };
   if (!claude) {

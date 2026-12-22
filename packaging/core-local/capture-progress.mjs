@@ -7,6 +7,13 @@ import { MAX_REDACTED_MESSAGE_UNITS, RECORD_LIMIT, exceedsCaptureMessageLimit, o
   sourceSize, verifyCursorSource, anchor, sourceReason }
   from './capture-source.mjs';
 
+// A turn can hold hundreds of tool records, and the client waits for this hook. After 64
+// records or 32 messages, go on for at most this long; a later event continues.
+const CATCH_UP_MS = 5000;
+// Records without a message are committed in groups. The byte bound keeps a group's
+// second read well inside the read budget, so every run can move the cursor.
+const GROUP = { records: 256, bytes: 1048576 };
+
 function selectionAfter(client, cursor, selected) {
   if (client === 'codex') return {};
   const { ownSkillTurn } = selected.nextSelectionState;
@@ -34,24 +41,38 @@ export async function advanceCapture({ options, identity, context, opened, curso
   const projectId = namespace.projectId || null;
   if (cursor.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
   let selected, scan, scanEnd, advanced = false, cursorWriteFailed = false;
+  // Inspected records without a message, after the cursor and not yet committed to it.
+  let skipped = [];
+  const position = () => skipped.at(-1) ?? cursor;
   const save = async next => {
     validateCursor(next, identity, client);
     try { await writeCursor(identity, next); }
     catch (error) { cursorWriteFailed = true; throw error; }
     Object.assign(cursor, next);
   };
-  async function prove(binding, expected, end) {
+  async function prove(records, end) {
     const fresh = await openWorkerSource(context, operation, bytes);
     try {
       await verifyCursorSource(identity, fresh, cursor);
-      await verifyRawRecordSource({ ...binding, source: fresh.source }, producerOptions(identity, operation), expected);
+      for (const { binding, sourceIdentity } of records) {
+        await verifyRawRecordSource({ ...binding, source: fresh.source }, producerOptions(identity, operation), sourceIdentity);
+      }
       return await anchor(identity, fresh, end);
     } finally { await fresh.close(); }
+  }
+  async function commitSkipped() {
+    if (!skipped.length) return;
+    const { offset, selection } = skipped.at(-1);
+    const source = { ...cursor.source, anchor: await prove(skipped, offset) };
+    await save({ ...cursor, offset, source, selection });
+    skipped = [];
+    advanced = true;
   }
   try {
     const sourceEnd = await sourceSize(opened);
     let dispatched = 0;
-    for (let records = 0; records < 64 && dispatched < 32; records++) {
+    const reserve = operation.remaining() - CATCH_UP_MS;
+    for (let records = 0; (records < 64 && dispatched < 32) || operation.remaining() > reserve; records++) {
       operation.check();
       const pending = cursor.pending;
       if (pending?.state === 'blocked') return { status: 'blocked', reason: 'capture_refused' };
@@ -69,24 +90,35 @@ export async function advanceCapture({ options, identity, context, opened, curso
         try { next = await scan.next(); }
         catch (error) {
           if (error.code !== 'raw_source_incomplete') throw error;
-          if (scanEnd - cursor.offset > RECORD_LIMIT) fault('record_limit');
-          if (scanEnd < sourceEnd) return { status: 'waiting', reason: 'work_limit' };
+          if (scanEnd - position().offset > RECORD_LIMIT) fault('record_limit');
+          if (scanEnd < sourceEnd) break;
           throw error;
         }
-        if (next.done) return { status: advanced ? 'progress' : 'ready' };
+        if (next.done) {
+          await commitSkipped();
+          return { status: advanced ? 'progress' : 'ready' };
+        }
         range = next.value;
       }
-      if (range.start !== cursor.offset) fault('source_changed');
+      if (range.start !== position().offset) fault('source_changed');
       const binding = producerInput(options, identity, context, opened.source, range,
-        pending ? pending.projection.messageOrdinal : cursor.issuedOrdinal + 1, cursor.selection);
+        pending ? pending.projection.messageOrdinal : cursor.issuedOrdinal + 1, position().selection);
       selected = await prepareCaptureRecord(binding, producerOptions(identity, operation));
+      if (selected.disposition === 'excluded' && !pending) {
+        skipped.push({ binding, sourceIdentity: selected.sourceIdentity, offset: range.end,
+          selection: selectionAfter(client, position(), selected) });
+        selected = undefined;
+        if (skipped.length === GROUP.records || range.end - cursor.offset >= GROUP.bytes) await commitSkipped();
+        continue;
+      }
+      await commitSkipped();
       if (selected.disposition !== 'selected') {
         const overLimit = selected.disposition === 'over_limit';
         if (pending) {
           if (!overLimit || pending.projection.sourceIdentity !== selected.sourceIdentity) fault('source_changed');
           if (pending.state !== 'prepared') fault('record_limit');
         }
-        const source = { ...cursor.source, anchor: await prove(binding, selected.sourceIdentity, range.end) };
+        const source = { ...cursor.source, anchor: await prove([{ binding, sourceIdentity: selected.sourceIdentity }], range.end) };
         if (overLimit) {
           try { await noteRecordLimitSkip(identity, cursor, range.end); }
           catch { /* A diagnostics write failure must not stop capture. */ }
@@ -112,8 +144,8 @@ export async function advanceCapture({ options, identity, context, opened, curso
       await save({ ...cursor, issuedOrdinal: projection.messageOrdinal, pending: { projection,
         attempts: (pending?.attempts ?? 0) + 1, state: 'dispatched', lastAttemptAt: started, nextEligibleAt: started + 280000 } });
       // Source proof immediately before admission and again after completion.
-      const expected = message.metadata.sourceIdentity;
-      await prove(binding, expected, cursor.offset);
+      const record = [{ binding, sourceIdentity: message.metadata.sourceIdentity }];
+      await prove(record, cursor.offset);
       const result = await dispatch({ client, sessionId: identity.wireSessionId, eventId: projection.eventId }, input, !!pending);
       dispatched++;
       if (result.status !== 'done') {
@@ -125,15 +157,21 @@ export async function advanceCapture({ options, identity, context, opened, curso
         } else fault(result.reason ?? 'capture_refused');
         return { status: 'waiting', reason: result.status };
       }
-      const source = { ...cursor.source, anchor: await prove(binding, expected, range.end) };
+      const source = { ...cursor.source, anchor: await prove(record, range.end) };
       await save({ ...cursor, source, offset: range.end, pending: null, selection: selectionAfter(client, cursor, selected) });
       advanced = true;
       await message.close();
       selected = undefined;
-      if (pending?.attempts) return { status: 'progress' };
     }
+    await commitSkipped();
     return { status: 'waiting', reason: 'work_limit' };
-  } catch (error) {
+  } catch (failure) {
+    let error = failure;
+    // The records before a failing one are inspected; commit them first, so that a block
+    // names the failing record. Their own failure takes its place.
+    if (skipped.length && !cursorWriteFailed && !['cancelled', 'work_limit'].includes(sourceReason(error, bytes))) {
+      try { await commitSkipped(); } catch (earlier) { error = earlier; }
+    }
     // A failed cursor write may already have renamed the new cursor into place.
     if (cursorWriteFailed) return { status: 'blocked', reason: 'state_invalid' };
     const reason = sourceReason(error, bytes);
