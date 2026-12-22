@@ -19,11 +19,48 @@ const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
 const NEWEST = 'updated_at DESC, id COLLATE "C" DESC';
 
+const FLOAT32_MIN_NORMAL = 2 ** -126;
+const float32Bits = new Float32Array(1);
+const float32Word = new Uint32Array(float32Bits.buffer);
+
+/** Whether a double lies exactly halfway between two adjacent finite float32 values.
+ * @param {number} value @param {number} near Math.fround(value), finite and nonzero */
+function float32Tie(value, near) {
+  if (near === value) return false;
+  float32Bits[0] = near;
+  float32Word[0] += (value > near) === (near > 0) ? 1 : -1;
+  return value === (near + float32Bits[0]) / 2;
+}
+
+/**
+ * Text for one normalized vector element that PostgreSQL reads as exactly the float4 it reads from String(value),
+ * the text this element had before. The column is vector(1536), which keeps float4 only, so the shorter text
+ * changes nothing PostgreSQL computes. For a normal, non-tie value in float4 range both texts name the float4 nearest it:
+ * Math.fround(value) printed with 9 significant digits, which always round-trip a float4 and lie far from any
+ * float4 midpoint. Ties, subnormals, zeros of either sign and values outside the float4 range keep String(value).
+ * @param {number} value
+ */
+export function float4Text(value) {
+  const near = Math.fround(value);
+  if (!(Math.abs(value) >= FLOAT32_MIN_NORMAL) || !Number.isFinite(near) || float32Tie(value, near)) return String(value);
+  const text = near.toPrecision(9);
+  const exponent = text.indexOf("e");
+  let digits = exponent < 0 ? text : text.slice(0, exponent);
+  if (digits.includes(".")) {
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    if (digits[end - 1] === ".") end--;
+    digits = digits.slice(0, end);
+  }
+  return exponent < 0 ? digits : digits + text.slice(exponent);
+}
+
 /**
  * The vector_facts parameter: a JSON array with one { namespace, exempt_after_us, embedding } object per full text
- * fact that has an embedding, the embedding being the JSON text of its normalized vector (or null when it cannot be
- * normalized). The text is exactly JSON.stringify of that array; it is built from one fact at a time, so no string
- * per fact outlives this call. Returns null when no fact has an embedding.
+ * fact that has an embedding, the embedding being the text of its normalized vector (or null when it cannot be
+ * normalized). Each element is written by float4Text, so PostgreSQL reads the same float4 values it read from
+ * JSON.stringify of the normalized vector, from about two thirds of the text. It is built from one fact at a time,
+ * so no string per fact outlives this call. Returns null when no fact has an embedding.
  * @param {readonly { fact: import("../../core/src/index.mjs").SuppressionFact }[]} facts
  * @returns {string | null}
  */
@@ -38,7 +75,7 @@ export function factVectorsJson(facts) {
     parts.push(JSON.stringify({ namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
       exempt_after_us: fact.explicitSaveExemptAfterUs ?? null,
       embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
-        ? JSON.stringify(vector.map(x => x / norm)) : null }));
+        ? `[${vector.map(x => float4Text(x / norm)).join(",")}]` : null }));
   }
   return parts.length ? `[${parts.join(",")}]` : null;
 }
