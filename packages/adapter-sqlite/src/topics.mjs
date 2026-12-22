@@ -668,6 +668,13 @@ export function createTopicStore(port, index, visibility, now, options, legacyFi
 
     catalog,
 
+    indexRevision(tx, callerScope) {
+      return access(tx, callerScope, {}, (db, scope) => {
+        scopeKey(scope);
+        return index.start(db, tx);
+      });
+    },
+
     async regroupSnapshot(tx, scope) {
       const projection = await regroupSnapshot(tx, scope);
       // The caller may change the returned snapshot. Keep the stored proof private.

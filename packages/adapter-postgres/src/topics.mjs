@@ -19,7 +19,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { Run } from "./uow.mjs" */
 /** @import { Links } from "./document-card-rows.mjs" */
 /** @typedef {import("./driver.mjs").Connection["query"]} Query */
-/** @typedef {Pick<Required<TopicStore>, "pending" | "catalog" | "applyPlacement" | "markFailed" |
+/** @typedef {Pick<Required<TopicStore>, "pending" | "catalog" | "indexRevision" | "applyPlacement" | "markFailed" |
  * "list" | "members" | "forMemory" | "forMemories" | "dropMemory" | "prepareRegroupMasks"> & HostedTopicReads & TopicRegroupStore} MemoryPlacement */
 /** @typedef {TopicStore & MemoryPlacement} Placement */
 /** @typedef {PlacementProposal["items"][number] | CardPlacementProposal["items"][number]} PlacementItem */
@@ -1181,6 +1181,11 @@ export function createPostgresTopicStore({
         const { items, nextCursor } = page.slice(rows);
         return { items: items.map(toTopic), nextCursor, exhausted: nextCursor === null, indexRevision: page.indexRevision };
       });
+    },
+
+    async indexRevision(tx, scope) {
+      const owner = personalOwner(tx, scope);
+      return runOperation(tx, (query, run) => readIndexRevision(query, owner, run));
     },
 
     async regroupSnapshot(tx, scope) {

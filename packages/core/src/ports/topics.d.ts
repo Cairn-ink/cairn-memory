@@ -129,6 +129,12 @@ export interface TopicStore {
     exhausted: boolean;
     indexRevision: number;
   }>;
+  /** The number catalog returns as indexRevision in the same transaction, for the same scopes and with the
+   * same scope errors. Reads no topics, memories, cards, or facts, evaluates no visibility, and says nothing
+   * about hidden content. Use catalog when topics or ownerMarked are needed.
+   * MemoryStore.indexRevision is not a substitute. A store can keep a separate topic counter that only this
+   * number includes. */
+  indexRevision?(tx: Tx, scope: Scope): Promise<Revision>;
   /**
    * Replaces memberships atomically and records unfiled outcomes at the guarded revision.
    * A stale index fails with topic_index_moved. A stale memory revision fails with revision_conflict.

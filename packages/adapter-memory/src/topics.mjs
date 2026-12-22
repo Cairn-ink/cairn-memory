@@ -721,6 +721,13 @@ export function createTopicStore(port, flags, newId, now, matchFacts, {
       });
     },
 
+    async indexRevision(tx, scope) {
+      return port.read(tx, scope, (getState) => {
+        writeNamespace(scope);
+        return getState().indexRevision;
+      });
+    },
+
     async regroupSnapshot(tx, scope) {
       return port.read(tx, scope, async getState =>
         (await regroupSnapshot(tx, getState(), { owner: tx.owner, namespace: writeNamespace(scope) })).snapshot);
