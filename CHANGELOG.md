@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **New: a directory edition of the plugin, `cairn-ink`, in `plugins/cairn-ink`.** It holds only the Cairn connector and the Cairn skill and runs no code on your computer, so it can be listed in the Claude directory. Automatic memory stays in the full `cairn-memory` plugin, which is unchanged.
 - **The new local engine can now include mid-size linked document cards in full instead of showing an excerpt.** This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
 
 ## 0.7.7 — 2026-12-20
