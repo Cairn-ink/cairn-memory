@@ -33,7 +33,10 @@ plaintext in the same local store used by `cairn-local`, without a key or model
 calls. Both tools share the 200,000,000-byte Raw cap.
 
 Turn capture off with `setup --local --no-capture` or
-`config --local-capture off`; turn it back on with `config --local-capture on`.
+`config --local-capture off`. Before upgrading, you can turn it back on with
+`config --local-capture on`. On an upgraded installation, capture that is off
+stays off, even if you rerun setup. A fresh installation after a configuration
+purge remembers your off choice and supports `on` until you upgrade it.
 Add `--client claude` or `--client codex` to select one tool. Off keeps data and
 removes owned hooks. Setup remembers an explicit off preference. A notice appears
 once per client installation. Codex users must approve new entries in `/hooks`.
@@ -87,9 +90,11 @@ limit, marked partial, instead of dropping them.
 **Search catches up after saving.** Each turn is saved to the local store as soon as it ends. From installer 0.6.8, Raw search indexes newly saved conversations first, so a new save is usually searchable within about 10 seconds (a long turn can take about half a minute, and a turn with very many messages up to about two minutes). Raw search builds its full index in the background while Cairn is running: allow about 15 minutes per 1,000 saved messages on a typical computer and up to about 20 minutes on a slower one; larger stores take less time per message (for 10,000, about 1.5 hours, or about 3 hours on a slower computer). After upgrading from 0.6.7, this first full indexing pass runs once more, so Raw search reports partial coverage for about as long as a first build. After each new saved message it re-checks the whole index (about 5 minutes per 1,000 saved messages), so while saves keep arriving the full pass may not finish until saving pauses; new saves are still indexed first. Times depend on how your conversations are shaped; many long turns take longer. Until a build or re-check finishes, Raw search still returns results but reports partial coverage. Until the first full pass has finished, conversations it hasn't reached yet may be missing from results. The coverage report marks such results as partial, but assistants using the memory tool see only the results, so an empty answer then doesn't mean nothing was saved. Memories, and conversations the index already covers, are not affected and stay searchable as before.
 
 With `--no-capture`, setup prints only the off capture status, without the
-default-on notice or Codex hook-approval prompt. After `--no-capture` or
-`config --local-capture off` completes, status reports capture as off on every platform.
-If turning it off was interrupted, status asks you to run the off command again.
+default-on notice or Codex hook-approval prompt. Before upgrading, `status`
+reports capture as off after `--no-capture` or `config --local-capture off`
+completes and asks you to retry an interrupted disable. After upgrading, check
+the off command’s output for each tool. If Cairn cannot verify the hooks and
+capture records, it refuses the command. Capture may still be running.
 
 User-owned hardlinked transcript files are accepted, as on Linux.
 
@@ -135,8 +140,10 @@ Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的�
 對話文字，以明文存進 `cairn-local` 使用的同一份資料庫，不需要金鑰，也不
 呼叫模型。兩個工具共用 200,000,000-byte 的 Raw 上限。
 
-用 `setup --local --no-capture` 或 `config --local-capture off` 關閉，
-`config --local-capture on` 重新開啟。可加 `--client claude` 或
+用 `setup --local --no-capture` 或 `config --local-capture off` 關閉擷取。
+升級前可用 `config --local-capture on` 重新開啟。升級後，已關閉的擷取即使重跑
+setup 也無法重新開啟。清除設定後全新安裝仍會記住關閉偏好，新安裝在升級前
+可以用 `on` 重新開啟。可加 `--client claude` 或
 `--client codex` 只設定一個工具。關閉會移除擷取 hooks、保留資料，重跑 setup
 也會記住關閉偏好。每個工具的安裝提示只顯示一次。Codex 請到 `/hooks` 核准
 新增項目。格式驗證失敗或還在等待時，仍會安裝 hooks，擷取則等待驗證。
@@ -181,9 +188,10 @@ npx @cairn-ink/memory raw delete <conversation-id> --yes
 **保存後，搜尋需要時間追上。** 每一輪對話結束時就會存進本機資料庫。從安裝器 0.6.8 起，Raw 搜尋會優先為新保存的對話建索引，新保存的內容通常約 10 秒內就搜得到（很長的一輪可能要半分鐘左右，訊息非常多的一輪最多約兩分鐘）。Raw 搜尋會在 Cairn 執行時於背景建立完整索引：一般電腦每 1,000 則已保存訊息約需 15 分鐘，較慢的電腦最多約 20 分鐘；資料越多，每則花的時間越少（10,000 則在一般電腦約 1.5 小時，較慢的電腦約 3 小時）。從 0.6.7 升級後，這第一輪完整建索引會再跑一次，所以會有一段和首次建立差不多長的時間，Raw 搜尋回報 partial（部分涵蓋）。每保存一則新訊息，它會重新檢查整個索引（每 1,000 則約 5 分鐘），所以持續有新的保存時，完整索引可能要等保存停下來才跑得完；新保存的內容仍會優先建索引。實際時間取決於你的對話型態；長的回合越多，花的時間越久。建立或重新檢查完成之前，Raw 搜尋仍會回傳結果，但會回報 partial（部分涵蓋）。第一輪完整建索引完成之前，還沒處理到的對話可能不會出現在結果裡。涵蓋報告會把這類結果標為 partial，但透過記憶工具使用的助理只看得到結果本身，所以這段期間的空結果不代表沒有保存。Memories 與索引已涵蓋的對話不受影響，照常可以搜尋。
 
 使用 `--no-capture` 時，設定只會顯示擷取已關閉，不再顯示預設開啟通知或
-Codex 的 hooks 核准提示。執行 `--no-capture` 或 `config --local-capture off`
-完成之後，所有平台的 status 都會顯示擷取已關閉。
-若關閉作業中斷，status 會提示再次執行關閉指令。
+Codex 的 hooks 核准提示。升級前，執行 `--no-capture` 或
+`config --local-capture off` 完成後，`status` 會顯示擷取已關閉。若作業中斷，
+會提示再次執行關閉指令。升級後，請查看關閉指令對各工具顯示的結果。
+若無法驗證 hooks 與擷取紀錄，Cairn 會拒絕執行，擷取可能仍在進行。
 
 和 Linux 一樣，使用者擁有的對話檔案可以是硬連結。
 
@@ -348,27 +356,53 @@ embeddings；有金鑰時，回想和其他模型功能仍會把記憶文字傳�
 無關項目與檔案內容不會印出。
 
 When both tools share the database, `storage_busy` is a retryable transient
-result: retry the operation; it does not mean memory is empty. `status` reports
-registration, engine, Node and per-client capture on/off/blocked state, reason and Raw cap through read-only engine status; it does not test a live connection. `--verbose` adds private paths, owner, engine ID and retained
-failed installations. Uninstall disables capture, removes hooks and detaches
+result. Retry the operation. Before upgrading, `status` reports registration,
+engine, Node and per-client capture state, reason and Raw cap through read-only
+engine status. It does not test a live connection. `--verbose` adds private paths,
+owner, engine ID and retained failed installations. After upgrading, `status`
+reports the upgrade state and available diagnostics. Uninstall disables capture, removes hooks and detaches
 selected registrations. **Memory data is kept**, along with any retained capture
 identity and its pinned runtime. On Linux, an uninstall that removes the engine
 first asks the store's running shared servers to stop. The stop request is best
 effort, and uninstall proceeds regardless of the outcome.
 `--client claude|codex` limits registration or detachment, not conflict
 detection.
-`uninstall --local --purge-config` also removes the descriptor and `.npmrc`,
-never data; it cannot be combined with `--client`. A pending setup must be
-uninstalled without `--client`.
+After detaching all tools, `uninstall --local --purge-config` removes the
+descriptor, `.npmrc` and any legacy upgrade record. On an upgraded installation,
+it also removes the upgrade records, including card-embedding consent, and the
+retired marker at the old database path. A request already in flight may finish.
+Cairn lists the kept store (including Raw), its `-wal` and `-shm` files if present,
+each upgrade backup under `backups/` and any `.retained-capture-<attempt>`
+directory. Backups can contain plaintext you later deleted or forgot. The
+private directory keeps capture identities, keys, cursors and usage records.
+Each purge can leave another copy. A private `purged.json` records the kept paths.
+Until you reinstall, `status` and `uninstall --local` list them again.
+The next `setup --local` starts fresh and refuses the kept store as `--db`.
+The next upgrade with a provider key asks again for card-embedding consent.
+If interrupted, rerun `uninstall --local --yes --purge-config` to finish.
+Omit `--client` when purging or uninstalling a pending setup.
 
 兩個工具共用資料庫時，`storage_busy` 是暫時忙碌，請重試該操作，不能當成
-沒有記憶。`status` 顯示註冊、引擎與 Node 狀態，也會透過唯讀引擎 status 顯示各工具擷取狀態、原因與 Raw 上限，不測試實際連線；`--verbose` 會多顯示私有路徑、owner、引擎 ID 與保留的失敗安裝。
+沒有記憶。升級前，`status` 顯示註冊、引擎與 Node 狀態，也會透過唯讀引擎
+status 顯示各工具擷取狀態、原因與 Raw 上限，不測試實際連線。`--verbose`
+會多顯示私有路徑、owner、引擎 ID 與保留的失敗安裝。升級後，`status`
+會顯示升級狀態與可用的診斷資訊。
 解除安裝會關閉擷取、移除 hooks，並解除所選工具的連接。**記憶資料會保留**，
 留存的擷取身分和綁定引擎也會保留。在 Linux 上，解除安裝時如果要移除引擎，
 會先請這個資料庫還在執行的共用伺服器停止。無論伺服器是否停下來，解除安裝都會繼續。
 `--client claude|codex` 只限制註冊或解除的工具，衝突仍檢查兩邊。
-`uninstall --local --purge-config` 會加刪安裝紀錄與 `.npmrc`，不刪資料，
-不能搭配 `--client`。尚未完成的安裝若要移除，不能只選單一工具。
+`uninstall --local --purge-config` 會在解除所有工具的連接後，刪除安裝紀錄、
+`.npmrc` 和舊版升級紀錄。若已升級，還會刪除切換紀錄（含卡片 embedding
+同意紀錄）及舊資料庫路徑上的停用標記。已送出的請求仍可能完成。
+Cairn 會列出保留的資料庫（含 Raw 對話）、現有的 `-wal` 與 `-shm` 檔案、
+`backups/` 下的每份升級備份，以及保留的 `.retained-capture-<attempt>` 目錄。
+備份可能含有後來刪除或忘記的明文內容。私有目錄會保留擷取身分、金鑰、
+讀取位置及用量紀錄，每次清除設定都可能多留一份。私有檔案 `purged.json`
+會記錄保留的路徑。重新安裝前，`status` 和 `uninstall --local` 也會列出這些路徑。
+下次執行 `setup --local` 會全新安裝，不能用 `--db` 指定保留的資料庫。
+下次帶著供應商金鑰升級時，會重新詢問是否同意卡片 embedding。
+若清除中斷，請再次執行 `uninstall --local --yes --purge-config` 完成清除。
+清除設定或移除尚未完成的安裝時，不能搭配 `--client`。
 
 ### Local options / 本機選項
 
@@ -378,10 +412,10 @@ uninstalled without `--client`.
 | `--db ABS` | `setup --local` only, with no descriptor. Requires an absolute path; supports an external database. Default: `~/.cairn-memory/data/memory.sqlite`, under the selected root's `data/`. |
 | `--project ID` | `setup --local` only, with no descriptor or an `uninstalled` descriptor. Active/pending installations reject changes. |
 | `--yes` | Confirms `uninstall --local` without a prompt; required for non-interactive uninstall. |
-| `--purge-config` | With `uninstall --local`, removes the descriptor and `.npmrc` after detachment, keeping data. Cannot be used with `--client`. |
+| `--purge-config` | With `uninstall --local`, removes the descriptor, `.npmrc`, upgrade records, embedding consent and the retired path marker after detachment. Keeps data. Cannot be used with `--client`. |
 | `--dry-run` | With local setup, shows the plan without changing settings, starting the engine or resuming a pending operation. |
 | Hosted setup options | `--endpoint`, `--reauthorize`, `--manual-token`, `--no-browser`, `--no-clipboard`, `--codex-daily-cap`, `--codex-capture-exec` are rejected with `local_option_invalid`. |
-| `--no-capture` / `config --local-capture off\|on` | Setup opt-out / change local capture; off keeps data. |
+| `--no-capture` / `config --local-capture off\|on` | Turn off local capture and keep data. Only installations that have yet to upgrade support `on`. |
 | Hosted controls | `disable`, `pause`, `resume`, `prompt-recall-on`, `prompt-recall-off` and other `config` options are rejected on local-only installations with `local_control_unsupported`. |
 
 | 選項 | 本機模式行為 |
@@ -390,10 +424,10 @@ uninstalled without `--client`.
 | `--db ABS` | 只用於 `setup --local`，且不能已有安裝紀錄；須為絕對路徑，可用外部資料庫。預設為所選根目錄下的 `data/memory.sqlite`，一般是 `~/.cairn-memory/data/memory.sqlite`。 |
 | `--project ID` | 只用於 `setup --local`，沒有安裝紀錄或紀錄為 `uninstalled` 時才接受；安裝中或使用中不能改。 |
 | `--yes` | 略過 `uninstall --local` 的確認問題，非互動移除時必須指定。 |
-| `--purge-config` | 搭配 `uninstall --local`，解除連接後加刪安裝紀錄與 `.npmrc`，保留資料，不能搭配 `--client`。 |
+| `--purge-config` | 搭配 `uninstall --local`，解除連接後刪除安裝紀錄、`.npmrc`、升級紀錄、embedding 同意紀錄與舊路徑的停用標記，保留資料，不能搭配 `--client`。 |
 | `--dry-run` | 本機安裝預演，不改設定、不啟動引擎，也不接續尚未完成的操作。 |
 | 雲端安裝選項 | `--endpoint`、`--reauthorize`、`--manual-token`、`--no-browser`、`--no-clipboard`、`--codex-daily-cap`、`--codex-capture-exec` 會回報 `local_option_invalid`。 |
-| `--no-capture` / `config --local-capture off\|on` | 安裝時關閉／切換本機擷取；關閉保留資料。 |
+| `--no-capture` / `config --local-capture off\|on` | 關閉本機擷取並保留資料。只有升級前可用 `on` 開啟。 |
 | 雲端控制 | 本機模式使用 `disable`、`pause`、`resume`、`prompt-recall-on`、`prompt-recall-off` 與其他 `config` 選項會回報 `local_control_unsupported`。 |
 
 If `claude mcp` or `codex mcp` lacks the required subcommands, setup prints a

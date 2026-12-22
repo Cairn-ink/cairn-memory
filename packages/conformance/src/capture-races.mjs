@@ -41,6 +41,9 @@ export async function checkRace(name, { storage: base, owner, change, sessionKey
   const timed = name.startsWith("t");
   const partial = ["f1", "f2", "f6", "f-doc", "receipt"].includes(name);
   const prior = name === "f1";
+  const expectRetry = !leaseProofs && ["f1", "f2", "f3", "f3-forgotten", "f6", "f8", "f9-id"].includes(name);
+  /** @type {unknown[]} */
+  const requests = [];
   let active = false, changed = false, modelCalls = 0, preparations = 0, checks = 0, forgetAtAmend = 0;
   /** @type {string[]} */
   const reasons = [];
@@ -270,9 +273,16 @@ export async function checkRace(name, { storage: base, owner, change, sessionKey
     diagnostics: event => { if (active) reasons.push(event.reason); },
     tokens: { countTokens: () => 1 }, gate: { async assertOpen() {} },
     model: { model: "fixture", countTokens: () => 1, contextWindow: 32768,
-      async call() {
+      async call(_stage, request) {
         if (!active) return { items: [extract(sibling)] };
         modelCalls++;
+        requests.push(/** @type {{ messages: unknown[] }} */ (request.input).messages);
+        if (changed && modelCalls > 1 && !timed) {
+          const input = /** @type {{ messages: { content: string }[] }} */ (request.input);
+          equal(input.messages.map(m => m.content), [name.startsWith("amend") ? update : plan.content],
+            "only the intact message can be retried");
+          return { items: [extract(clean)] };
+        }
         if (timed && name !== "t2" && modelCalls === 1) throw new CoreError("model_timeout");
         if (name === "f5") return { items: [extract(sibling)] };
         if (name === "zero-survivor") {
@@ -280,7 +290,7 @@ export async function checkRace(name, { storage: base, owner, change, sessionKey
           await intervene();
           return { items: [extract(clean)] };
         }
-        return { items: [extract(clean), extract(name === "t2" ? fact : sibling, [1]), extract(mixed, [0, 1])] };
+        return { items: [extract(expectRetry ? "The earlier hatch schedule." : clean), extract(name === "t2" ? fact : sibling, [1]), extract(mixed, [0, 1])] };
       },
       async detectChanges() {
         return { changes: [{ card_id: parentCardId, quote: update, new_value: name === "amend-text-forget" ? rewritten : update }] };
@@ -390,6 +400,10 @@ export async function checkRace(name, { storage: base, owner, change, sessionKey
     return;
   }
   check(changed, "intervention ran");
+  if (expectRetry) {
+    equal(requests, [messages.map(({ content, role }, index) => ({ index, role, content })),
+      [{ index: 0, role: plan.role, content: plan.content }]], "retry the intact turn exactly once");
+  }
   if (name.startsWith("amend")) {
     // A refused amendment leaves the committed capture done and writes nothing.
     equal(result.status, "done", "capture stays done " + JSON.stringify(result));

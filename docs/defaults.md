@@ -3,9 +3,11 @@
 Since installer 0.6.6, `setup --local` installs automatic plaintext conversation Raw
 capture by default, without a key or model calls. Each selected client gets one
 notice. Both clients share the 200,000,000-byte cap and the MCP database/namespace.
-Use `setup --local --no-capture` or `config --local-capture off`; enable with
-`config --local-capture on` (optionally `--client claude|codex`). Off removes hooks
-and keeps data. Status is read-only and shows on/off/blocked with the reason.
+Use `setup --local --no-capture` or `config --local-capture off` to remove hooks
+and keep data. Before upgrading, `config --local-capture on` re-enables capture
+(optionally `--client claude|codex`) and read-only status shows on/off/blocked
+with the reason. After upgrading, capture that is off stays off. Check the off
+command’s output for each client.
 Codex requires approval in `/hooks`; if its format is unqualified, capture waits
 for qualification with its hooks installed. After a Codex update, capture resumes
 once background qualification passes; rerun setup if it stays pending or failed.
@@ -174,7 +176,7 @@ For the confirmed 0.7.3 engine, see [keys and embeddings in installer 0.7.3](#ke
 | Local embedding model | Uses an explicitly installed local embedding pack | Off; no model is downloaded automatically | Local model disk and CPU; no embedding API charge | Use the complete `--context-embedder local` group, or supply a local `contextRead.embedder` and policy. `--no-context-semantic` disables semantic reads; see [the local model guide](local-embedder-bge-m3.md). |
 | Memory decision review | Holds selected inferred decisions for explicit review | Off | Local review metadata; existing capture model work | Core `decisionReview:'required-v1'`; omit to disable new review holds. There is no MCP startup flag. |
 | Attested content-safety layout | Enables the separately versioned content-safety schema and suppression facts | Off for new stores unless explicitly selected; installed protections remain enforced | Local schema/fact metadata; no provider call | Core `contentSafety:'s2h-v1'` for supported new stores; existing stores use the explicit offline safety migration. There is no default-on migration CLI flag. |
-| Automatic transcript hooks | Submits selected conversation messages without an explicit MCP capture call | Off in the standalone MCP server | When separately installed: Raw disk plus configured capture model calls | No MCP flag installs hooks. Installer `setup --local` installs Raw-only hooks by default; use `--no-capture` or `config --local-capture off\|on`. Standalone engine setup remains separate. |
+| Automatic transcript hooks | Submits selected conversation messages without an explicit MCP capture call | Off in the standalone MCP server | When separately installed: Raw disk plus configured capture model calls | No MCP flag installs hooks. Installer `setup --local` installs Raw-only hooks by default; use `--no-capture` or `config --local-capture off`. Only before upgrading can you use `config --local-capture on`. Standalone engine setup remains separate. |
 
 Embedded `contextRead` and the read-only path accept
 `representation:'memory-compact-v1'` (unadvertised, direct engine API only) with

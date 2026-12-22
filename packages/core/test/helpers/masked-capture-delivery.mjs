@@ -26,7 +26,10 @@ function spy(storage, scope, { items = [item(note, 0)], before, onEmbed, cards =
     gate: { async assertOpen(owner, phase) { await before?.(phase, calls.length, batches.length); } },
     tokens: { countTokens: () => 1 },
     model: noModel ? null : { model: "fixture", contextWindow: 32768, countTokens: () => 1,
-      async call(...args) { calls.push(serialize(args)); return { items }; } },
+      async call(...args) {
+        calls.push(serialize(args));
+        return { items: typeof items === "function" ? items(args[1]) : items };
+      } },
     embedder: { model: "fixture", dimensions: 1536, async embed(...args) {
       batches.push(serialize(args));
       await onEmbed?.(batches.length);
@@ -114,32 +117,48 @@ export async function checkCaptureDelivery(t, make) {
     });
   }
 
-  for (const document of [false, true]) await t.test("a new mask after embedding, document " + document, async t => {
-    const { storage, scope, dump } = await make(t);
-    const setup = openService(storage);
-    const key = { client: "desk", sessionId: "garden", eventId: "report" };
-    const turn = message("source", orchard);
-    const mask = async () => {
-      await forget(setup, scope);
-      await enqueue(setup, scope, { client: "mcp", sessionId: "mcp-save:parent", eventId: "alias" },
-        [message(turn.id, contact)]);
-    };
-    const parent = { client: key.client, sessionId: "mcp-save:parent" };
-    await setup.importRawMessages(scope, [{ ...parent, messages: [turn] }]);
-    await enqueue(setup, scope, { ...parent, eventId: "original" }, [turn]);
-    const { service, batches } = spy(storage, scope, { cards: document,
-      onEmbed: n => n === (document ? 2 : 1) ? mask() : undefined });
-    await enqueue(service, scope, key, [turn]);
-    const done = await service.runCapture(scope, key, { document });
-    assert.equal(batches.length, document ? 2 : 1);
-    const row = (await dump()).find(row => row.text === note);
-    assert.ok(row);
-    const raw = await storage.uow.run(scope.owner, { readOnly: true }, tx => storage.capture.load(tx, { scope, ...key }));
-    assert.equal(raw.messages[0].content, orchard);
-    suppressed(done, row.id, note);
-    if (document) assert.deepEqual(done.result.cards, []);
-    suppressed(await service.runCapture(scope, key), row.id, note);
-  });
+  for (const lateFact of [false, true]) for (const document of [false, true]) {
+    await t.test(`a new mask after embedding, document ${document}, late fact ${lateFact}`, async t => {
+      const { storage, scope, dump } = await make(t);
+      const setup = openService(storage);
+      const key = { client: "desk", sessionId: "garden", eventId: "report" };
+      const turn = message("source", orchard);
+      if (!lateFact) await forget(setup, scope);
+      const mask = async () => {
+        if (lateFact) await forget(setup, scope);
+        await enqueue(setup, scope, { client: "mcp", sessionId: "mcp-save:parent", eventId: "alias" },
+          [message(turn.id, contact)]);
+      };
+      const parent = { client: key.client, sessionId: "mcp-save:parent" };
+      await setup.importRawMessages(scope, [{ ...parent, messages: [turn] }]);
+      await enqueue(setup, scope, { ...parent, eventId: "original" }, [turn]);
+      const { service, batches } = spy(storage, scope, { cards: document,
+        onEmbed: n => n === (document ? 2 : 1) ? mask() : undefined });
+      await enqueue(service, scope, key, [turn]);
+      const done = await service.runCapture(scope, key, { document });
+      assert.equal(batches.length, document ? 2 : 1);
+      const row = (await dump()).find(row => row.text === note);
+      const raw = await storage.uow.run(scope.owner, { readOnly: true }, tx => storage.capture.load(tx, { scope, ...key }));
+      assert.equal(raw.messages[0].content, orchard);
+      if (!lateFact) {
+        assert.ok(row);
+        suppressed(done, row.id, note);
+        if (document) assert.deepEqual(done.result.cards, []);
+        suppressed(await service.runCapture(scope, key), row.id, note);
+        return;
+      }
+      assert.equal(row, undefined);
+      function discarded(output) {
+        assert.equal(output.status, "done");
+        assert.deepEqual(output.result.memories, []);
+        assert.equal(output.result.duplicateCount, 0);
+        exclude(output, note, contact, "outcome", "azurite@");
+      }
+      discarded(done);
+      if (document) assert.deepEqual(done.result.cards, []);
+      discarded(await service.runCapture(scope, key));
+    });
+  }
 
   for (const same of [false, true]) await t.test("project fork, same session " + same, async t => {
     const { storage, scope } = await make(t);
@@ -191,7 +210,7 @@ export async function checkCaptureDelivery(t, make) {
     const key = { client: "desk", sessionId: "mcp-save:notice", eventId: "notice" };
     let changed = false;
     const { service, batches, calls } = spy(storage, scope, {
-      items: [item(note, 0, 1), item(other, 1)],
+      items: ({ input }) => input.messages.length === 1 ? [item(other, 0)] : [item(note, 0, 1), item(other, 1)],
       async before(stage, requests) {
         if (!changed && requests && stage === phase) {
           changed = true;
@@ -202,7 +221,8 @@ export async function checkCaptureDelivery(t, make) {
     await enqueue(service, scope, key, [message("source", orchard), message("second", "The library opens at dusk.")]);
     const done = await service.runCapture(scope, key);
     assert.ok(changed);
-    assert.equal(calls.length, 1);
+    assert.equal(calls.length, 2);
+    exclude(calls[1], orchard, contact);
     exclude([batches, done], note, contact);
     assert.ok(serialize(batches).includes(other.toLowerCase()));
     assert.equal(done.result.memories.length, 1);

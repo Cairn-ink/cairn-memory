@@ -263,11 +263,11 @@ test('9: setup with the key and Enter records v1 again', supported, async t => {
   assert.equal(readJSON(consent).version, 1);
 });
 
-test('confirmed upgraded purge refusal names withdrawal and preserves the record and other files', supported, async t => {
+test('unconfirmed upgraded purge preserves consent and unsafe engine paths block confirmed purge', supported, async t => {
   const { f } = await upgrade(t);
   const before = snapshot(f);
-  const output = message(operator(f, purge, { code: 2 }));
-  assert.match(output, /npx @cairn-ink\/memory setup --local --withdraw-card-embeddings/u);
+  const output = message(operator(f, purge.filter(arg => arg !== '--yes'), { code: 2 }));
+  assert.doesNotMatch(output, /--withdraw-card-embeddings/u);
   assert.doesNotMatch(output, /\bissues?\b/iu);
   assert.deepEqual(snapshot(f), before);
   mkdirSync(join(f.root, 'engine', 'unsafe-fixture-directory'), { mode: 0o755 });

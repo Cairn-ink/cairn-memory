@@ -213,8 +213,19 @@ test("a source withheld after embedding is excluded even when the extracted memo
   const suppression = { ...scope, kind: "text", mode: "exact", origin: "forget", actionId: "forget",
     text: { digests: [await coreDigest(note.content, null)] } };
   f.hooks.eligible = messages => messages.map((_, position) => position);
+  const extract = f.hooks.model;
+  f.hooks.model = (stage, request) => {
+    if (request.input.messages.length === 2) return extract(stage, request);
+    assert.deepEqual(request.input.messages.map(m => m.content), [other.content]);
+    return { items: [], quantities: [] };
+  };
   f.hooks.embed = texts => { if (texts.some(text => text.includes(note.content))) f.seedFact(suppression); };
   assert.equal((await f.run()).status, "done");
+  const requests = f.calls.filter(([method]) => method === "model.call").map(call => call[2].input.messages);
+  const input = ({ content, role }, index) => ({ index, role, content });
+  assert.deepEqual(requests, [[note, other].map(input), [other].map(input)]);
+  assert.deepEqual(f.committed(scope.owner).rows, []);
+  assert.deepEqual(f.archived(scope.owner), [other]);
   assert.deepEqual(f.puts.map(({ card }) => card.sourceMessage.messageId), [other.id]);
   assert.deepEqual(f.ledgerRows, []);
 });

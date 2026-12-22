@@ -22,14 +22,9 @@ import { wrapLine } from '../../packages/setup/lib/output.mjs';
 import { qualifyExplicitCorrection } from './local-cutover-correct.qualification.mjs';
 
 const repo = fileURLToPath(new URL('../../', import.meta.url));
-const scratch = mkdtempSync(join(tmpdir(), 'cairn-installed-upgrade-'));
 const node = process.execPath;
 const npm = realpathSync(join(dirname(node), 'npm'));
-const cache = directory(join(scratch, 'npm-cache'));
-const userconfig = join(scratch, 'empty-user.npmrc'), globalconfig = join(scratch, 'empty-global.npmrc');
-for (const path of [userconfig, globalconfig]) writeFileSync(path, '', { mode: 0o600 });
-const env = { HOME: scratch, TMPDIR: scratch, PATH: dirname(node) + ':/usr/bin:/bin', LANG: 'C.UTF-8',
-  npm_config_userconfig: userconfig, npm_config_globalconfig: globalconfig, npm_config_cache: cache };
+let scratch, cache, userconfig, globalconfig, env;
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 const cacheMarker = 'Synthetic private cache marker for installer upgrade qualification.';
 const program = 'bin/memory.mjs';
@@ -534,7 +529,14 @@ async function qualify(baseline, candidate, filed) {
 }
 
 export async function withUpgradeInstallers(work) {
+  scratch = mkdtempSync(join(realpathSync(tmpdir()), 'cairn-installed-upgrade-'));
   try {
+    cache = directory(join(scratch, 'npm-cache'));
+    userconfig = join(scratch, 'empty-user.npmrc');
+    globalconfig = join(scratch, 'empty-global.npmrc');
+    for (const path of [userconfig, globalconfig]) writeFileSync(path, '', { mode: 0o600 });
+    env = { HOME: scratch, TMPDIR: scratch, PATH: dirname(node) + ':/usr/bin:/bin', LANG: 'C.UTF-8',
+      npm_config_userconfig: userconfig, npm_config_globalconfig: globalconfig, npm_config_cache: cache };
     assert.equal(readdirSync(cache).length, 0);
     const baseline = install('@cairn-ink/memory@0.6.11', 'baseline');
     const candidate = install(join(repo, 'packages/setup'), 'candidate');

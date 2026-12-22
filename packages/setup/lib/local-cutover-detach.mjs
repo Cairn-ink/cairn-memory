@@ -1,7 +1,8 @@
+import { readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SetupError } from './errors.mjs';
 import { captureTargetFor, cutoverId } from './local-cutover-journal.mjs';
-import { boundedJSON, parseStrictJSON } from './local-descriptor.mjs';
+import { boundedJSON, ownedDirectory, parseStrictJSON } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
 const recovery = () => new SetupError('local_recovery_required', 2);
@@ -15,7 +16,19 @@ const command = (node, executable, directory, event) => [
 async function activeCaptureRecord(root, maintenance, descriptor, client) {
   const journal = await boundedJSON(join(maintenance, 'capture-' + client + '.json'), 8 * 1024 * 1024, { privateFile: true })
     .catch(error => { if (error.code !== 'ENOENT') throw error; });
-  if (!journal) return;
+  // Hooks consult binding.json directly. A lost journal is not proof that
+  // capture is disabled, nor may one journal authorize another generation.
+  const home = join(root, 'capture', client);
+  if (await ownedDirectory(join(root, 'capture'), { missing: true }) &&
+      await ownedDirectory(home, { missing: true })) {
+    const generations = (await readdir(home)).filter(name => name.startsWith('core-'));
+    if (generations.some(name => name !== 'core-' + journal?.generation)) throw recovery();
+    if (!journal) {
+      const legacy = await boundedJSON(join(home, 'installation.json'), 65536, { privateFile: true });
+      if (legacy?.phase !== 'disabled' || legacy.request?.installationDirectory !== home) throw recovery();
+    }
+  }
+  if (journal === undefined) return;
   const { cutover } = descriptor.migration;
   if (journal.version !== 'capture-activation-v1' || journal.client !== client ||
       journal.attempt !== cutover.attemptId || !cutoverId(journal.generation) ||
