@@ -5,7 +5,7 @@ import {
   cachedMaskVerdict, collectMaskedReads, createMaskReaders, createReceiptMaskKey, hasOwnerMaskedFacts, maskDigest, maskedOutcome,
   maskedTextReader, sourceDisposition,
 } from "./masked-read.mjs";
-import { decodeJson, readEntry, readReceipts } from "./memory-rows.mjs";
+import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { exactScope } from "./placement-visibility.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { hasRawFence } from "./raw-lineage.mjs";
@@ -80,8 +80,8 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
   }
 
   /** @param {Connection} db @param {Scope} scope @param {boolean} originalOnly @param {RegroupMaskCache} [cache] */
-  function sources(db, scope, originalOnly, cache) {
-    const policy = scopedSuppression(db, scope, hashSession);
+  function sources(db, scope, originalOnly, cache, physical = false) {
+    const policy = scopedSuppression(db, scope, hashSession, undefined, physical);
     const regroupText = cache?.receiptText;
     const visibleMemory = memoryVisibility(db, scope, policy, { regroupText });
     const visibleCitation = memoryVisibility(db, scope, policy, { allowCorrectedReceipts: true, regroupText });
@@ -258,7 +258,7 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
     },
     /** @param {Connection} db @param {Scope} scope @template {boolean} [O=false] @param {O} originalOnly */
     vectorSourceReader(db, scope, originalOnly = /** @type {O} */ (false)) {
-      const { withheld, memoryState } = sources(db, scope, originalOnly);
+      const { withheld, memoryState } = sources(db, scope, originalOnly, undefined, originalOnly);
       /** @param {Pick<CardWrite, "sourceMessage" | "sentences" | "sourceMemories">} card @param {MaskCheck[]} checks */
       const sourceWithheld = (card, checks) =>
         (card.sourceMessage !== null && withheld(card.sourceMessage, checks) === true) ||
@@ -345,10 +345,11 @@ export function createCardVisibility(hashSession, receiptReadSafety, memoryVisib
       };
     },
 
-    /** @param {Connection} db @param {Scope} scope @param {string} id */
-    recordReceiptWithdrawals(db, scope, id) {
+    /** @param {Connection} db @param {Scope} scope @param {string} id
+     * @param {import("./memory-rows.mjs").StoredReceipt[]} receipts */
+    recordReceiptWithdrawals(db, scope, id, receipts) {
       const keep = db.prepare("INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
-      for (const receipt of readReceipts(db, scope, id)) {
+      for (const receipt of receipts) {
         const row = rawRow(db, scope, receipt);
         // Remember the qualifying address before its receipt is removed.
         if (row && exactReceiptTurn(db, scope, id, receipt, row)) {

@@ -78,7 +78,7 @@ async function fixture(t) {
   return { get storage() { return storage; }, read, write, service, memory, archive, card, withdraw, reopen, path };
 }
 
-async function assertCountOnly(storage, ref, visible) {
+async function assertCountOnly(storage, ref, visible, stale = 1) {
   const api = createMemoryService({ profile: "keyless-local", storage, clock: assemblyClock(),
     contextReadCounter: { count: fixtureCount }, contextReadFormat: formatAssembly });
   const found = await api.findCandidates(set, query);
@@ -94,10 +94,10 @@ async function assertCountOnly(storage, ref, visible) {
   assert.deepEqual(context.assembly.items, []);
   assert.doesNotMatch(JSON.stringify(context), hidden);
   assert.equal(context.diagnostics.candidates.count, 0);
-  // Known count-only follow-up for 0.7.6. One stale posting still counts.
+  // Only a previously published posting can remain stale.
   for (const coverage of [found.coverage, context.diagnostics.candidates.coverage]) {
-    assert.equal(coverage.byType.card.eligible, visible + 1);
-    assert.equal(coverage.byType.card.indexed, visible + 1);
+    assert.equal(coverage.byType.card.eligible, visible + stale);
+    assert.equal(coverage.byType.card.indexed, visible + stale);
   }
 }
 
@@ -144,26 +144,26 @@ test("both read span ports withhold aliases while later forget still selects the
 });
 
 for (const action of ["forget", "erase"]) {
-  test(`recovering a client in another namespace after ${action} hides the alias but leaves its count`, async t => {
+  test(`a missing client after ${action} cannot expose the alias`, async t => {
     const f = await fixture(t);
     await f.card(hiddenId, body, alias);
+    const ref = (await f.service.findCandidates(set, query)).items[0].ref;
     await f.withdraw(action);
     assert.equal((await f.write(tx => f.storage.raw.deleteConversation(tx, scope, original))).rawDeleted, 1);
     // Simulate a store with only the exact denial and no surviving desktop name.
     editFixture(f.path, db => {
       assert.equal(db.prepare("DELETE FROM cairn_legacy_denials WHERE fingerprint = ?")
         .run(forgottenMemoryMarker(original)).changes, 1);
+      db.exec("DELETE FROM cairn_legacy_denials WHERE fingerprint GLOB 'alias-*'");
       assert.deepEqual(db.prepare("SELECT fingerprint FROM cairn_legacy_denials WHERE fingerprint LIKE 'forgotten-memory:%'")
         .all().map(row => row.fingerprint), [forgottenSharerReceiptDenial(original)]);
     });
-    const api = await f.reopen(false);
-    const warm = await api.findCandidates(set, query);
-    assert.deepEqual(warm.items.map(item => item.ref.id), [hiddenId]);
-    assert.equal(warm.coverage.byType.card.indexed, 1);
+    await f.reopen(false);
+    await assertCountOnly(f.storage, ref, 0, 0);
     await f.card("other", "Independent field note", { ...original, sessionId: "different" },
       { owner: scope.owner, namespace: "other" });
-    await assertCountOnly(f.storage, warm.items[0].ref, 0);
+    await assertCountOnly(f.storage, ref, 0, 0);
     await f.reopen(false);
-    await assertCountOnly(f.storage, warm.items[0].ref, 0);
+    await assertCountOnly(f.storage, ref, 0, 0);
   });
 }

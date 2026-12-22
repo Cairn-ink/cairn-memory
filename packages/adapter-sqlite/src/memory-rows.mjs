@@ -1,3 +1,4 @@
+import { aliasClue, erasedKeys, isServingWriter, mixed, mixedProjection, replacementPrefix } from "./alias-removal.mjs";
 import { insertMemoryRow, receiptWriter, visibilityStatement } from "./port-scope.mjs";
 export { LIVE_SCOPE, MEMORY_COLUMNS } from "./port-scope.mjs";
 import { randomUUID } from "node:crypto";
@@ -84,6 +85,7 @@ export function insertMemory(db, scope, { body, textHash, legacyHash, sourceTime
   if (!Number.isSafeInteger(createdAtMs) || createdAtMs > nowMs) invalidInput();
   const textVersions = [{ revision: 1, factEpoch: String(readSuppressionEpoch(db, scope.owner) ?? 0n) }];
   const id = randomUUID();
+  aliasClue(db, scope, body.source);
   const inserted = insertMemoryRow(db,
     ...scopeKey(scope), id, createdAtMs, time.updatedAtUs, textHash, legacyHash, JSON.stringify({ ...body, textVersions }));
   if (typeof inserted?.id !== "string") throw new CoreError("internal_error");
@@ -187,13 +189,23 @@ export function attestedReceiptScrubber(db) {
 
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {string} text */
 export function suppressReceiptSources(db, scope, id, text) {
-  const rows = db.prepare(`SELECT body, legacy_receipt_key FROM cairn_receipts
-    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?`).all(...scopeKey(scope), id);
+  const prefix = replacementPrefix(id);
+  const reserved = mixed(db, scope) ? "1" : isServingWriter(db) ? mixedProjection : "0";
+  const rows = db.prepare(`SELECT body, legacy_receipt_key, NULL AS prior, (${reserved}) AS reserved FROM cairn_receipts s
+    WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?
+    UNION ALL SELECT NULL, NULL, fingerprint, NULL FROM cairn_legacy_denials
+    WHERE owner_id = ? AND namespace_key = ? AND fingerprint GLOB ?`)
+    .all(...scopeKey(scope), id, ...scopeKey(scope), prefix + "*");
   const insert = db.prepare(`INSERT INTO cairn_legacy_denials VALUES (?, ?, ?) ON CONFLICT DO NOTHING`);
-  for (const { body, legacy_receipt_key } of rows) {
+  const erase = db.prepare(`INSERT OR IGNORE INTO cairn_legacy_denials SELECT ?, ?, value FROM json_each(?)`);
+  for (const { body, legacy_receipt_key, prior, reserved:reservedScope } of rows) {
+    if (typeof prior === "string") {
+      insert.run(...scopeKey(scope), prior.slice(prefix.length));
+      continue;
+    }
     const receipt = /** @type {import("./receipt-identity.mjs").StoredReceipt} */ (decodeJson(body));
     const key = receipt.receiptKey ?? legacy_receipt_key;
-    insert.run(...scopeKey(scope), forgottenSharerReceiptDenial(receipt));
+    erase.run(...scopeKey(scope), JSON.stringify(erasedKeys(receipt, !!reservedScope)));
     const marker = forgottenMemoryMarker(receipt);
     if (marker) insert.run(...scopeKey(scope), marker);
     if (typeof key === "string") insert.run(...scopeKey(scope), receiptIdentityDenial(key));
@@ -223,6 +235,7 @@ export function attachReceipts(db, scope, id, receipts, nowMs, checkReplay = fal
     const sourceKey = JSON.stringify([receipt.client, receipt.sessionId, receipt.messageId]);
     const stored = insert(...keys, ordinal + 1, sourceKey, JSON.stringify(storedReceipt));
     if (stored.changes) {
+      aliasClue(db, scope, receipt);
       const receiptId = randomUUID();
       insertInspect(...keys, ++ordinal, receiptId, excerpt ?? null, createdAtUs);
       receiptIds.push(receiptId);

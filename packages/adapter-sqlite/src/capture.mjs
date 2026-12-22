@@ -1,3 +1,5 @@
+import { explicitSaveAlias } from "@cairn-ink/core/routing";
+import { aliasClue } from "./alias-removal.mjs";
 import { CoreError, isErrorCode } from "@cairn-ink/core";
 import { finishCapture, validateFinishItems } from "./capture-finish.mjs";
 import { addressReceipt } from "./context-raw-read.mjs";
@@ -223,11 +225,12 @@ function insertClaim(db, key, status, expires, positions, proofs) {
 /** @param {Connection} db @param {CaptureKey} key @param {SessionHasher} hashSession */
 function sourcePolicy(db, key, hashSession) {
   const { scope, client } = key;
-  const facts = readFacts(db, scope);
+  const { facts, aliasRemoved } = explicitSaveAlias(key) ? scopedSuppression(db, scope, hashSession)
+    : { facts: readFacts(db, scope), aliasRemoved: () => false };
   const policy = rawFactPolicy(scope, key, facts, hashSession);
   return {
     blockedSession: blocksRawSession(scope, client, policy.sessionKeyHash, facts),
-    blocks: (/** @type {SourcePosition} */ position) => policy.refusesSource(position, true),
+    blocks: (/** @type {SourcePosition} */ position) => aliasRemoved({ ...key, messageId: position.id }) || policy.refusesSource(position, true),
   };
 }
 
@@ -412,6 +415,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         assertUnpaused(db, tx.owner);
         requireMigratedSources(db, tx, key, batch, true);
         controls?.assertOpenAdmission(db, key);
+        for (const { id } of batch) aliasClue(db, key.scope, key, id);
         insertClaim(db, key, "pending", null, null, null);
         db.prepare(`INSERT INTO cairn_capture_outbox (${identityColumns}, messages) VALUES (?, ?, ?, ?)`)
           .run(...claimIdentity(key), JSON.stringify(batch));
@@ -468,6 +472,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
         const batch = typeof row?.messages === "string" ? decodeJson(row.messages) : copied;
         requireMigratedSources(db, tx, key, batch, true);
         controls?.assertOpenAdmission(db, key);
+        for (const { id } of batch) aliasClue(db, key.scope, key, id);
         const positions = JSON.stringify(batch.map(({ id, role, occurredAtMs }) => ({ id, role, occurredAtMs })));
         const proofs = JSON.stringify(lineage.proofs(tx.owner, key.client, batch));
         const expires = BigInt(nowMs) + BigInt(leaseMs);

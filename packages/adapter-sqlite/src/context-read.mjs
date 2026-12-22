@@ -27,6 +27,13 @@ import { scopedSuppression } from "./suppressions.mjs";
 
 const RECEIPT_LIMIT = 16;
 
+// Internal only. The public coverage shape remains unchanged.
+const coverageReasons = new WeakMap();
+/** @param {object} coverage */
+export function receiptCoverageReason(coverage) {
+  return coverageReasons.get(coverage);
+}
+
 /** @param {Connection} db @param {Scope} scope @param {string} id @param {ContextReadIntent} intent
  * @param {Policy} policy @param {ReceiptReadSafety} receiptReadSafety
  * @param {import("./masked-read.mjs").MaskRead} maskedRead @returns {ContextEvidenceRow | null}
@@ -66,20 +73,28 @@ function receiptEvidence(db, scope, id, project, policy, receiptReadSafety, curr
   /** @type {EvidenceReceipt[]} */
   const receipts = [];
   let examined = 0;
+  let capped = false;
+  let alias = false;
   for (const row of rows) {
     examined++;
     const safe = row.excerpt === null && current
       ? addressReceipt(db, scope, id, policy, receiptReadSafety, row, undefined, undefined, maskedRead) : project(row)?.receipt;
-    if (!safe) continue;
-    if (receipts.length === RECEIPT_LIMIT) break;
+    if (!safe) {
+      alias ||= policy.aliasRemoved(decodeJson(row.body));
+      continue;
+    }
+    if (receipts.length === RECEIPT_LIMIT) { capped = true; break; }
     const archived = includeRaw && row.excerpt !== null ? readRawRow(db, scope, safe, safe.messageId) : undefined;
     receipts.push(archived && exactReceiptTurn(db, scope, id, safe, archived)
       ? withRawEvidence(scope, safe, archived) : safe);
   }
   const exhausted = examined > RECEIPT_LIMIT;
   const withheld = examined - receipts.length;
-  return { receipts, receiptCoverage: { status: exhausted || withheld ? "budget_exhausted" : "complete",
-    included: receipts.length, omitted: exhausted ? null : withheld } };
+  const receiptCoverage = /** @type {const} */ ({ status: exhausted || withheld ? "budget_exhausted" : "complete",
+    included: receipts.length, omitted: exhausted ? null : withheld });
+  coverageReasons.set(receiptCoverage, capped ? "limit" : !examined ? "missing" : alias ? "alias" :
+    withheld ? "source-protection" : "complete");
+  return { receipts, receiptCoverage };
 }
 
 /**

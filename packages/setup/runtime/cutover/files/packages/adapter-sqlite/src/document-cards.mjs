@@ -1,3 +1,4 @@
+import { aliasClue } from "./alias-removal.mjs";
 import { collectCardEmbeddingBacklog, documentCardVisible, usableCardEmbedding,
   validateCardEmbeddingTarget } from "../../core/src/routing/index.mjs";
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
@@ -123,8 +124,10 @@ function replaceSources(db, scope, { id, sourceMessage, sentences }) {
   const keys = [...scopeKey(scope), id];
   db.prepare(`DELETE FROM cairn_document_card_sources WHERE ${cardWhere}`).run(...keys);
   const add = db.prepare("INSERT INTO cairn_document_card_sources VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  if (sourceMessage) aliasClue(db, scope, sourceMessage);
   if (sourceMessage) add.run(...keys, 0, ...sourceKeys(sourceMessage), null, null);
   for (const [i, { start, end, source }] of sentences.entries()) {
+    aliasClue(db, scope, source);
     add.run(...keys, i + 1, ...sourceKeys(source), start, end);
   }
 }
@@ -496,6 +499,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
         const source = copyCardSource(sourceMessage);
         if (typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(date) ||
             typeof sentence !== "string" || typeof quote !== "string") invalidInput();
+        aliasClue(db, scope, source);
         db.prepare(`INSERT INTO cairn_document_card_amendments VALUES (?, ?, ?, ?,
           (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM cairn_document_card_amendments WHERE ${cardWhere}),
           ?, ?, ?, ?, ?, ?, 'active', NULL)`).run(...keys, amendmentId, ...keys, date, ...sourceKeys(source), sentence, quote);

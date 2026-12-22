@@ -1,3 +1,4 @@
+import { observeAliases, reservedSessionKey } from "./alias-removal.mjs";
 // port is scoped to accidental misuse in first-party adapter code.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { realpathSync, statSync } from "node:fs";
@@ -11,10 +12,12 @@ import { isNativeSqliteError, toSqliteError } from "./errors.mjs";
 import { assertMigrationComplete, assertServingFilename } from "./migrate/guard.mjs";
 import { sqlitePortScope } from "./port-scope.mjs";
 import { attachReadMemo } from "./read-memo.mjs";
+import { sha256 } from "./storage-values.mjs";
 import { vectorCacheEpoch } from "./retrieval-snapshot.mjs";
 
 /** @import { OwnerId, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @typedef {{ db: DatabaseSync, pauseLock: boolean, failure?: CoreError, transactionEnded?: boolean, executing?: boolean,
+ * aliases?: import("./alias-removal.mjs").Changes,
  * memo?: import("./read-memo.mjs").ReadMemo,
  * statements?: import("./port-scope.mjs").WriterStatements,
  * arrivalRefusal?: (db: PortConnection) => void }} LiveRun */
@@ -131,9 +134,9 @@ export function openSqliteUnitOfWork(filename) {
   return { uow, port, close };
 }
 
-/** @param {string} filename */
-export function openAdapterUnitOfWork(filename) {
-  return openUnitOfWork(filename, false);
+/** @param {string} filename @param {(db: PortConnection, changes:import("./alias-removal.mjs").Changes) => void | (()=>void)} [beforeCommit] */
+export function openAdapterUnitOfWork(filename, beforeCommit) {
+  return openUnitOfWork(filename, false, beforeCommit);
 }
 
 /** @param {string} filename */
@@ -149,8 +152,8 @@ export function scheduleVectorWarmup(work) {
   });
 }
 
-/** @param {string} filename @param {boolean} migration */
-function openUnitOfWork(filename, migration) {
+/** @param {string} filename @param {boolean} migration @param {(db: PortConnection, changes:import("./alias-removal.mjs").Changes) => void | (()=>void)} [beforeCommit] */
+function openUnitOfWork(filename, migration, beforeCommit) {
   if (typeof filename !== "string" || !filename || filename === ":memory:") throw new CoreError("invalid_input");
   if (runContext.getStore()) throw new CoreError("internal_error");
 
@@ -170,6 +173,10 @@ function openUnitOfWork(filename, migration) {
     const uri = pathToFileURL(path);
     uri.searchParams.set("mode", "rw");
     openingWriter = new DatabaseSync(uri.href);
+    if (beforeCommit) openingWriter.function("cairn_reserved", { deterministic: true, directOnly: true },
+      reservedSessionKey);
+    if (beforeCommit) openingWriter.function("cairn_alias_stamp", { deterministic: true, directOnly: true },
+      (fences, denials) => sha256(JSON.stringify([fences, denials])));
     if (migration) openingWriter.exec("PRAGMA main.secure_delete = ON");
     if (!migration) assertMigrationComplete(openingWriter);
     if (openingWriter.prepare("PRAGMA main.journal_mode = WAL").get()?.journal_mode !== "wal") {
@@ -187,6 +194,8 @@ function openUnitOfWork(filename, migration) {
     }
     throw toSqliteError(error);
   }
+  /** @type {import("./alias-removal.mjs").RecoveryState} */
+  const aliasState = new Map();
   const writer = openingWriter;
   const reader = openingReader;
   const writerLock = new Mutex();
@@ -247,6 +256,7 @@ function openUnitOfWork(filename, migration) {
       if (unusable) throw new CoreError("internal_error");
       const tx = Object.freeze({ owner, readOnly, __adapter: undefined });
       const run = /** @type {LiveRun} */ ({ db, pauseLock, memo: readOnly ? new Map() : undefined });
+      if (beforeCommit && !readOnly) run.aliases = {state:aliasState, owner, clients:new Set(), sessions:new Set(), addresses:new Map()};
       let callbackFailed = false;
       const protectArrival = migratedRaw && pauseLock && !readOnly;
       /** @type {bigint | null} */
@@ -296,7 +306,7 @@ function openUnitOfWork(filename, migration) {
         }
         if (run.failure) throw run.failure;
         if (run.transactionEnded || !db.isTransaction) throw new CoreError("internal_error");
-        commit(db, vectorEpoch);
+        commit(db, vectorEpoch, run.aliases);
         return result;
       } catch (error) {
         const refusal = protectArrival && db.isTransaction && !run.transactionEnded && run.arrivalRefusal;
@@ -306,9 +316,15 @@ function openUnitOfWork(filename, migration) {
             // under the original writer lock, before the error reaches core.
             db.exec("ROLLBACK TO capture_arrival");
             const scope = sqlitePortScope(db, operation => operation());
+            if (run.aliases) {
+              run.aliases.addresses.clear();
+              run.aliases.clients.clear();
+              run.aliases.sessions.clear();
+              observeAliases(scope.connection, run.aliases);
+            }
             try { refusal(scope.connection); }
             finally { scope.revoke(); }
-            commit(db, vectorEpoch);
+            commit(db, vectorEpoch, run.aliases);
           } else if (db.isTransaction) db.exec("ROLLBACK");
         } catch (cleanupError) {
           unusable = true;
@@ -327,9 +343,15 @@ function openUnitOfWork(filename, migration) {
   /**
    * Observe real visibility changes, including writes made through the storage
    * port, without cooling the cache for unrelated sidecar maintenance.
-   * @param {DatabaseSync} db @param {bigint | null} before
+   * @param {DatabaseSync} db @param {bigint | null} before @param {LiveRun["aliases"]} aliases
    */
-  function commit(db, before) {
+  function commit(db, before, aliases) {
+    let publishAliases;
+    if (aliases && beforeCommit) {
+      const scope = sqlitePortScope(db, operation => operation());
+      try { publishAliases = beforeCommit(scope.connection, aliases); }
+      finally { scope.revoke(); }
+    }
     const after = before === null ? null : vectorCacheEpoch(db);
     let publish;
     if (after !== null && after !== before && prepareVectorChange) {
@@ -338,6 +360,7 @@ function openUnitOfWork(filename, migration) {
       finally { scope.revoke(); }
     }
     db.exec("COMMIT");
+    publishAliases?.();
     publish?.();
   }
 
@@ -395,6 +418,7 @@ function openUnitOfWork(filename, migration) {
           if (!run.db.isTransaction) run.transactionEnded = true;
         }
       }, tx.readOnly ? readerCache : undefined, tx.readOnly ? undefined : (run.statements ??= {}));
+      if (run.aliases) observeAliases(scope.connection, run.aliases);
       const detachMemo = run.memo && attachReadMemo(scope.connection, run.memo);
       let result;
       try {

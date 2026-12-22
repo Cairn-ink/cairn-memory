@@ -84,9 +84,9 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
 }
 
 /** A retired title keeps only its digest for canonical-title collision checks.
- * @param {PlacementVisibility} visibility
+ * @param {PlacementVisibility} visibility @param {SessionHasher} hashSession
  */
-export function createTitleScrubber(visibility) {
+export function createTitleScrubber(visibility, hashSession) {
   /** @param {Connection} db @param {Scope} scope */
   return (db, scope) => {
     const keys = scopeKey(scope);
@@ -95,7 +95,7 @@ export function createTitleScrubber(visibility) {
       ON t.owner_id = s.owner_id AND t.namespace_key = s.namespace_key AND t.id = s.topic_id
       WHERE s.owner_id = ? AND s.namespace_key = ? AND t.title IS NOT NULL`).all(...keys);
     if (!sources.length) return;
-    const visible = visibility(db, scope, undefined, { maskedRead: false });
+    const visible = visibility(db, scope, scopedSuppression(db, scope, hashSession, undefined, true), { maskedRead: false });
     const retired = new Set();
     for (const { topic_id, memory_id, revision } of sources) {
       const row = visible(String(memory_id));

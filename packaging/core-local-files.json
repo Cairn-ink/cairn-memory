@@ -1,6 +1,7 @@
 [
   "licenses/tiktoken-LICENSE",
   "packages/adapter-sqlite/src/adapter.mjs",
+  "packages/adapter-sqlite/src/alias-removal.mjs",
   "packages/adapter-sqlite/src/capture-finish.mjs",
   "packages/adapter-sqlite/src/capture.mjs",
   "packages/adapter-sqlite/src/context-lexical.mjs",

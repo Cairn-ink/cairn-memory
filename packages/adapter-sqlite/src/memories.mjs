@@ -1,6 +1,7 @@
+import { aliasClue, replacementKeys } from "./alias-removal.mjs";
 import { compareSortKey, compareUtf8, CoreError } from "@cairn-ink/core";
 import { eraseContextDocuments } from "./context-lexical.mjs";
-import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses, suppressReceiptSources } from "./memory-rows.mjs";
+import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, readReceipts, receiptSourceAddresses, suppressReceiptSources } from "./memory-rows.mjs";
 import { clearProceduralTag, deleteProceduralTag } from "./procedural-tags.mjs";
 import { readMaskedProjection } from "./masked-read.mjs";
 import { recordTextReplacement, scopedSuppression } from "./suppressions.mjs";
@@ -278,9 +279,12 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
           WHERE ${LIVE_SCOPE} AND id = ?`)
           .run(revision, updatedAtUs, textHash, legacyHash,
             JSON.stringify({ ...body, textVersions, withdrawnRawSpans }), ...scopeKey(scope), id);
+        aliasClue(db, scope, body.source);
         clearProceduralTag(db, scope, id);
         if (evidence !== null) {
-          recordReceiptWithdrawals?.(db, scope, id);
+          const prior = readReceipts(db, scope, id);
+          replacementKeys(db, scope, id, prior);
+          recordReceiptWithdrawals?.(db, scope, id, prior);
           clearReceipts(db, scope, id);
           attachReceipts(db, scope, id, evidence, nowMs);
         }

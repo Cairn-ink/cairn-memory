@@ -35,6 +35,21 @@ export const MEMORY_COLUMNS =
 
 export const LIVE_SCOPE = "owner_id = ? AND namespace_key = ? AND deleted = 0";
 
+/** @param {string} snapshot */
+function factsSQL(snapshot) {
+  return `WITH scoped AS (
+      SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
+      FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
+      ORDER BY length(epoch), epoch)
+    SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body, snapshot_version,
+      EXISTS (SELECT 1 FROM cairn_suppression_facts WHERE owner_id = ?
+        AND json_extract(body, '$.kind') = 'text'
+        AND json_type(body, '$.text.maskedSpans') = 'integer'
+        AND json_extract(body, '$.text.maskedSpans') > 0) AS owner_marked
+    FROM (${snapshot}) LEFT JOIN scoped ON true
+    ORDER BY length(epoch), epoch`;
+}
+
 const receiptSQL = {
   fence: `SELECT 1 FROM cairn_raw_fences WHERE owner_id = ? AND namespace_key = ? AND session_hash = ?`,
   anchors: `SELECT DISTINCT namespace_key, session_hash FROM cairn_raw_anchors
@@ -49,18 +64,10 @@ const receiptSQL = {
     FROM cairn_capture_claims JOIN cairn_capture_outbox USING (owner_id, client_key, event_key)
     WHERE owner_id = ? AND namespace_key = ? AND client_key = ? AND session_key = ? AND status = 'done'
     LIMIT CAST(? AS INTEGER)`,
-  facts: `WITH scoped AS (
-      SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body
-      FROM cairn_suppression_facts WHERE owner_id = ? AND namespace_key = ?
-      ORDER BY length(epoch), epoch)
-    SELECT fact_id, incarnation, epoch, created_at_ms, action_id, body,
-      EXISTS (SELECT 1 FROM cairn_suppression_facts WHERE owner_id = ?
-        AND json_extract(body, '$.kind') = 'text'
-        AND json_type(body, '$.text.maskedSpans') = 'integer'
-        AND json_extract(body, '$.text.maskedSpans') > 0) AS owner_marked
-    FROM (SELECT 1) LEFT JOIN scoped ON true
-    ORDER BY length(epoch), epoch`,
-  denials: "SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?",
+  facts: factsSQL("SELECT NULL AS snapshot_version"),
+  writerFacts: factsSQL("SELECT data_version AS snapshot_version FROM pragma_data_version"),
+  denials: `SELECT fingerprint FROM cairn_legacy_denials WHERE owner_id = ? AND namespace_key = ?
+    UNION ALL SELECT 'alias-fence-v1:' || session_hash FROM cairn_raw_fences WHERE owner_id = ? AND namespace_key = ?`,
   select: `SELECT COALESCE(MAX(ordinal), 0) AS last FROM cairn_receipts
     WHERE owner_id = ? AND namespace_key = ? AND memory_id = ?`,
   insert: `INSERT INTO cairn_receipts (owner_id, namespace_key, memory_id, ordinal, source_key, body)
@@ -78,7 +85,7 @@ const scopedReceipts = new WeakMap();
 
 // The same transaction can change either policy. Rebind both scope keys
 // and step SQLite every time. Only the prepared statement can survive.
-/** @param {Pick<DatabaseSync, "prepare">} db @param {"facts" | "denials"} key
+/** @param {Pick<DatabaseSync, "prepare">} db @param {"facts" | "writerFacts" | "denials"} key
  * @param {...Param} args */
 export function receiptPolicyRows(db, key, ...args) {
   const call = scopedReceipts.get(db);

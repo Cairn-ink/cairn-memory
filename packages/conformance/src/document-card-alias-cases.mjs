@@ -121,12 +121,13 @@ function sentenceCase(client, cited, action, topLevel = false, legacy = "") {
         check(olderStore, "Missing older store fixture");
         await olderStore(legacy, client);
         const unknown = legacy === "SQLite limitation, unknown client" || legacy === "other owner only";
-        await verify(storage.name !== "postgres" && unknown);
+        await verify(storage.name !== "postgres" && storage.name !== "sqlite" && unknown);
         if (action === "re-forget") {
           const initial = await observeRaw(storage, scope);
           const refs = initial.listed.map(row => row.ref);
+          const protectedAlias = storage.name === "sqlite";
           for (const [name, rows] of Object.entries(initial)) {
-            check(rows.length === 1 && rows[0].client === cited && rows[0].content === body, `Expected surviving MCP Raw via ${name}`);
+            check(protectedAlias ? !rows.length : rows.length === 1 && rows[0].client === cited && rows[0].content === body, `Unexpected Raw via ${name}`);
           }
           // The erased memory has no live ID. Re-save exactly its text, then
           // forget the new ID without reconstructing the old receipt.
@@ -135,10 +136,10 @@ function sentenceCase(client, cited, action, topLevel = false, legacy = "") {
               eventId: crypto.randomUUID(), occurredAtMs: null },
           });
           check(saved.status === "saved", `Re-save failed: ${saved.status}`);
-          await verify(true);
+          await verify(!protectedAlias);
           const before = await observeRaw(storage, scope, refs);
           for (const [name, rows] of Object.entries(before)) {
-            check(rows.some(row => row.client === cited && row.content === body), `Re-save hid MCP Raw via ${name}`);
+            check(protectedAlias ? !rows.length : rows.some(row => row.client === cited && row.content === body), `Unexpected Raw after re-save via ${name}`);
           }
           const result = await service.forget(scope, saved.item.id, source, { expectedRevision: saved.item.revision });
           equal(result.status, "forgotten", "Re-forgot the identical text");

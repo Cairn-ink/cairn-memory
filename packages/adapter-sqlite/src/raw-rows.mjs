@@ -1,3 +1,4 @@
+import { aliasClue } from "./alias-removal.mjs";
 import { visibilityStatement } from "./port-scope.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { memoRead } from "./read-memo.mjs";
@@ -86,6 +87,9 @@ export function rawWriter(db, scope, session) {
     (owner_id, namespace_key, client_key, session_key, message_key, role, content, occurred_at_ms)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
   const keys = rawSessionKey(scope, session);
-  return (/** @type {CaptureMessage} */ { id, role, content, occurredAtMs }) =>
-    stmt.run(...keys, JSON.stringify(id), role, JSON.stringify(content), occurredAtMs).changes !== 0;
+  return (/** @type {CaptureMessage} */ { id, role, content, occurredAtMs }) => {
+    const added = stmt.run(...keys, JSON.stringify(id), role, JSON.stringify(content), occurredAtMs).changes !== 0;
+    if (added) aliasClue(db, scope, session, id);
+    return added;
+  };
 }

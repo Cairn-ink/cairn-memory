@@ -74,7 +74,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const lineage = createRawLineage(sessionHashKey, hashSessionKey, migratedRaw);
   const receiptReadSafety = createReceiptReadSafety(hashSessionKey, lineage, migratedRaw);
   const visibility = createPlacementVisibility(hashSessionKey, receiptReadSafety, migratedRaw);
-  const scrubTitles = createTitleScrubber(visibility);
+  const scrubTitles = createTitleScrubber(visibility, hashSessionKey);
   const cardVisibility = createCardVisibility(hashSessionKey, receiptReadSafety, visibility, migratedRaw, captureControls);
   // Privacy operations continue to cover disk-resident cards when the port is disabled.
   const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement, supportsCardVectors,
