@@ -83,6 +83,8 @@ export async function migrationDatabase(t, { migrate = true } = {}) {
       const client = await pool.connect();
       return {
         query: (sql, values) => client.query(sql, values),
+        // node-postgres binds a Uint8Array value in binary format with its bytes unchanged.
+        binaryParameters: true,
         release: (destroy) => client.release(destroy),
       };
     },
