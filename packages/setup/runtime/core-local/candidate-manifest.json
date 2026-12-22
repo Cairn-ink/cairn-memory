@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-ba934953cc29545d405b6edcf7aea641b6881006916827102e64906d4bae6d9d",
+  "engineId": "core-local-v1-ad25d0150c9d9ddc3b5ea948e8b2ce6ea615c56e1a42695e3eb1eb442668d8ca",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3115378,
-    "sha256": "027d8a6fe2dfe05fa2e1dfd37d700f73b2ee7b77116f7156f9a6af6a58b1af87"
+    "bytes": 3115657,
+    "sha256": "0a59dd9b8631525f561a3f212110fa07131a62155aa4aa22db93449eaf6f4fc9"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -211,13 +211,13 @@
     "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
     "packaging/core-local/capture-dispatch.mjs": "7cec9b1b447945d2d65f39e32a433b7edeed957f6e8ca9a3dd8ba1201647f0e9",
-    "packaging/core-local/capture-hook.mjs": "700bcaaea93dabbae10e7b4538902be71371b8f872daf661ad471fb79e3d1b70",
+    "packaging/core-local/capture-hook.mjs": "50834c4db4112aa1a6b24cac4cef42f2d33e418da20fa24fe08658f3015a0430",
     "packaging/core-local/capture-input.mjs": "25ba8e79874da395a8cd2dadaa19939359adb9aebd226a0988c137f2a29308d7",
     "packaging/core-local/capture-lock.mjs": "3bb798d7cf56f49792a510136f982df675e7251fccbb24829125a6403386cba3",
     "packaging/core-local/capture-progress.mjs": "98a59af351ff091a312309c5aa4e823d1f1cebf93496ac948d1e5c9666b98c0e",
     "packaging/core-local/capture-slot.mjs": "6457af563aa8583557635ae9e225a4f32df4f91c38aabb0921231f9b9f8653fd",
     "packaging/core-local/capture-source.mjs": "5e43610e6e16cf27d3f4bbd7a8903c09a9f2965463ad3cb47c04b4e2360bb421",
-    "packaging/core-local/capture-start.mjs": "bbd80ff01632e8b10e237b62c5cafe53e0ea4d2673cd8e0e5385c5d099f9d729",
+    "packaging/core-local/capture-start.mjs": "6132612484f61b54be6cf90e23406bb0323d7a8ec0e7326c09c8ebcc2fc1b58d",
     "packaging/core-local/capture-state.mjs": "3f1b601054c2c47693d5f1ef94eb20843a4009070835a07f8d300959e6d8b813",
     "packaging/core-local/card-vector-sweep.mjs": "aa1502dc447e9651fe99f39cd1c56966a9be6a67d10148cdd3bf0c18325c3066",
     "packaging/core-local/cli.mjs": "1cb4629b114fe4bae5edea6c5fb40deace7332ae717ee7e863383afef7fd2977",
