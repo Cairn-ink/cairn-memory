@@ -1,0 +1,43 @@
+name: codex hook facts
+on:
+  push:
+    branches: [ci/codex-hook-facts]
+permissions:
+  contents: read
+concurrency:
+  group: codex-hook-facts-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  facts:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: installer-v0.7.7, path: cairn, sparse-checkout: integrations }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: run
+        run: |
+          npm install -g @openai/codex@0.179.0 | tail -1
+          root=$(npm root -g); native=$(find "$root/@openai" -type f \( -name codex -o -name codex.exe \) -path '*vendor*' | head -1)
+          py=python3
+          if [ "$RUNNER_OS" = Windows ]; then native=$(cygpath -m "$native"); py=$(cygpath -m "$(command -v python)"); python -m pip install -q pywinpty; export PROBE_BASE=$(cygpath -m "$RUNNER_TEMP"); else py=$(command -v python3); export PROBE_BASE=$RUNNER_TEMP; fi
+          echo "native ${native#"$root"} shell $SHELL"
+          node probe/fingerprint.mjs cairn "$native" || true
+          node probe/run.mjs "$native" exec || true
+          node probe/run.mjs "$native" screen "$py" || true
+          if [ "$RUNNER_OS" = macOS ]; then
+            mkdir -p "$RUNNER_TEMP/link"; ln -s "$native" "$RUNNER_TEMP/link/codex"; echo "through a link:"; node probe/run.mjs "$RUNNER_TEMP/link/codex" exec || true
+            file=$(find "$RUNNER_TEMP/codex-probe-exec/home/.codex/sessions" -name '*.jsonl' | head -1); node probe/fingerprint.mjs cairn "$native" "$file" || true
+            codesign -dv "$native" 2>&1 | grep -E '^(Identifier|TeamIdentifier|CDHash)' || true; sw_vers -productVersion
+          fi
