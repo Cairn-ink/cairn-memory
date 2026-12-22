@@ -11,7 +11,7 @@ import { withCaptureBinding } from './capture-binding.mjs';
 import { dispatchCapture } from './capture-dispatch.mjs';
 import { fault, hookSelection } from './capture-input.mjs';
 import { loadIdentity, bindRoot, readSession, initializeSession } from './capture-state.mjs';
-import { markSessionStart, hasSessionStart, readSessionStartAttempt, sessionStartSource, writeSessionStartAttempt } from './capture-start.mjs';
+import { markSessionStart, readSessionStart } from './capture-start.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource } from './capture-source.mjs';
 import { advanceCapture } from './capture-progress.mjs';
 
@@ -76,10 +76,12 @@ async function capture(binding, legacy, input, operation) {
     const runtime = await openBoundAdapter(binding, operation);
     try { runtime.check(identity.wireSessionId); }
     catch (error) {
-      if (claudeStart && error.code === 'storage_busy') {
+      // The read-only SQLite probe can also surface SQLITE_BUSY directly.
+      if (claudeStart && (error.code === 'storage_busy' ||
+          error.code === 'ERR_SQLITE_ERROR' && (error.errcode & 0xff) === 5)) {
         try {
           const present = await sourcePresent(binding, context.sourcePath, true);
-          await writeSessionStartAttempt(identity, sessionStartSource(identity, context), present ? 'present' : 'fresh');
+          await markSessionStart(identity, context, { sessionStart: true, present, busy: true });
         } catch { /* A failed permission probe grants no capture authority. */ }
       }
       throw error;
@@ -90,29 +92,28 @@ async function capture(binding, legacy, input, operation) {
       return { status: 'blocked', reason: 'capture_refused' };
     }
     operation.check();
-    const present = await sourcePresent(binding, context.sourcePath, claudeStart);
+    const present = await sourcePresent(binding, context.sourcePath, client === 'claude-code');
     context.pluginRoot = client === 'claude-code' ? binding.supportPath : null;
     context.formatAuthority = client === 'codex' ? await codexFormat(binding.supportPath, context, operation.signal) : null;
     await bindRoot(options, identity, initialize, operation);
     return await captureLock(identity.lockPath, async () => {
       runtime.check(identity.wireSessionId);
       operation.check();
+      // A missing source must not consume a cursor's one-time block retry.
+      if (!present && !initialize && await privateRead(identity.cursorPath, { missing: true }) !== undefined) {
+        return { status: 'blocked', reason: 'ENOENT' };
+      }
       let cursor = await readSession(identity, client);
       if (!present) {
-        if (!cursor) await markSessionStart(identity, context);
+        if (!cursor) await markSessionStart(identity, context, { sessionStart: claudeStart, present });
         return { status: 'ready' };
       }
       let fromStart = false;
       if (!initialize && !cursor) {
         if (client !== 'claude-code') fault('state_invalid');
-        fromStart = await hasSessionStart(identity, context);
-        if (!fromStart) {
-          const attempt = await readSessionStartAttempt(identity, context);
-          if (attempt === 'fresh') {
-            await markSessionStart(identity, context, { recovery: true });
-            fromStart = true;
-          } else if (attempt !== 'present') fault('state_invalid');
-        }
+        const start = await readSessionStart(identity, context);
+        if (!start) fault('state_invalid');
+        fromStart = start === 'zero';
       }
       const bytes = sourceBudget(operation), opened = await openWorkerSource(context, operation, bytes);
       try {
@@ -120,7 +121,10 @@ async function capture(binding, legacy, input, operation) {
         if (cursor) await verifyCursorSource(identity, opened, cursor);
         else {
           const size = await sourceSize(opened);
-          if (!fromStart && !await completeBoundary(opened, size)) return { status: 'waiting', reason: 'partial_record' };
+          if (!fromStart && !await completeBoundary(opened, size)) {
+            if (claudeStart) await markSessionStart(identity, context, { sessionStart: true, present });
+            return { status: 'waiting', reason: 'partial_record' };
+          }
           const offset = fromStart ? 0 : size;
           cursor = { version: 'local-raw-cursor-v1', sessionKey: identity.sessionKey, wireSessionId: identity.wireSessionId,
             authorityCommitment: identity.authorityCommitment, epoch: 0, offset, issuedOrdinal: 0,

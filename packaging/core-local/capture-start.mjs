@@ -1,54 +1,42 @@
 import { join } from 'node:path';
-import { privateDirectory, privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
+import { privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
 import { keyed } from './capture-state.mjs';
-import { fault } from './capture-input.mjs';
 
-const markerPath = identity => join(identity.stateRoot,'starts',identity.sessionKey+'.json');
-const attemptPath = identity => join(identity.stateRoot,'starts',identity.sessionKey+'.attempt.json');
-export const sessionStartSource = (identity,context) => keyed(identity.key,'start-source',context.sourcePath).digest('hex');
-const markerBinding = (identity,source) => JSON.stringify({ version:'local-raw-start-v1',authority:identity.authorityCommitment,source });
-const binding = (identity,context) => markerBinding(identity,sessionStartSource(identity,context));
-const attemptVersion = 'local-raw-start-attempt-v1';
-function attemptKind(text,identity,source) {
+export const zeroStartSources = Object.freeze(['startup', 'clear']);
+const markerVersion = 'local-raw-start-v2';
+const attemptVersion = 'local-raw-start-attempt-v2';
+const markerPath = identity => join(identity.stateRoot, 'starts', identity.sessionKey + '.json');
+const attemptPath = identity => join(identity.stateRoot, 'starts', identity.sessionKey + '.attempt.json');
+const sessionStartSource = (identity, context) => keyed(identity.key, 'start-source', context.sourcePath).digest('hex');
+
+function decision(text, identity, source, version) {
   if (text === undefined) return undefined;
-  let attempt;
-  try { attempt = JSON.parse(text); } catch { return undefined; }
-  if (Object.keys(attempt).length !== 4 ||
-      attempt.version !== attemptVersion || attempt.authority !== identity.authorityCommitment ||
-      attempt.source !== source || !['fresh','present'].includes(attempt.kind)) return undefined;
-  return attempt.kind;
+  let record;
+  try { record = JSON.parse(text); } catch { return undefined; }
+  if (record?.authority !== identity.authorityCommitment || record.source !== source) return undefined;
+  // Old attempts could occupy the marker slot. Neither v1 format attests to
+  // the native start source, even when the file was reported as fresh.
+  if (record.version === 'local-raw-start-v1' || record.version === 'local-raw-start-attempt-v1') return 'eof';
+  if (record.version === version && Object.keys(record).length === 4 &&
+      ['zero', 'eof'].includes(record.kind)) return record.kind;
 }
-export async function markSessionStart(identity,context,{ recovery = false } = {}) {
-  await privateDirectory(join(identity.stateRoot,'starts'));
-  const path = markerPath(identity), source = sessionStartSource(identity,context);
-  const marker = markerBinding(identity,source);
-  if (!recovery) {
-    await privateWrite(path,marker);
-    return;
-  }
-  let previous = await privateRead(path,{missing:true});
-  if (previous === undefined) {
-    await privateWrite(path,marker,{ exclusive:true });
-    previous = await privateRead(path,{missing:true});
-  }
-  if (previous === marker) return;
-  if (!attemptKind(previous,identity,source)) fault('state_invalid');
-  // The worker holds the session lock while converting a validated legacy
-  // attempt. Any late legacy attempt writer can only link into an empty slot.
-  await privateWrite(path,marker);
-  if (!await hasSessionStart(identity,context)) fault('state_invalid');
+
+export async function readSessionStart(identity, context) {
+  const source = sessionStartSource(identity, context);
+  const marker = decision(await privateRead(markerPath(identity), { missing: true }), identity, source, markerVersion);
+  const attempt = decision(await privateRead(attemptPath(identity), { missing: true }), identity, source, attemptVersion);
+  // Either slot may have been written first. A stricter decision always wins.
+  return marker === 'eof' || attempt === 'eof' ? 'eof' : marker ?? attempt;
 }
-export async function hasSessionStart(identity,context) {
-  const text = await privateRead(markerPath(identity),{missing:true});
-  return text !== undefined && text === binding(identity,context);
-}
-export async function writeSessionStartAttempt(identity,source,kind) {
-  const legacy = await privateRead(markerPath(identity),{missing:true});
-  if (legacy === markerBinding(identity,source) || attemptKind(legacy,identity,source)) return;
-  await privateWrite(attemptPath(identity),JSON.stringify({ version:attemptVersion,authority:identity.authorityCommitment,source,kind }),
-    { exclusive:true });
-}
-export async function readSessionStartAttempt(identity,context) {
-  const text = await privateRead(attemptPath(identity),{missing:true}) ?? await privateRead(markerPath(identity),{missing:true});
-  return attemptKind(text,identity,sessionStartSource(identity,context));
+
+// Both paths run under the installation lock. A busy permission probe can
+// record an attempt, but only a successful probe may initialize a cursor.
+export async function markSessionStart(identity, context, { sessionStart, present, busy = false }) {
+  const previous = await readSessionStart(identity, context);
+  const kind = sessionStart && !present && zeroStartSources.includes(context.source) ? 'zero' : 'eof';
+  if (previous && (!sessionStart || previous === 'eof' || previous === kind)) return;
+  await privateWrite(busy ? attemptPath(identity) : markerPath(identity), JSON.stringify({
+    version: busy ? attemptVersion : markerVersion, authority: identity.authorityCommitment,
+    source: sessionStartSource(identity, context), kind,
+  }));
 }
