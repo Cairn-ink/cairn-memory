@@ -8,7 +8,7 @@ import { golden, installCandidate, withStdio } from './fixtures/local-host-wire-
 
 const owner = 'synthetic-owner';
 const mixed = { query: 'west dome', types: ['card', 'memory'], intent: 'current', semantic: false, deadlineMs: 5000 };
-const optIn = ['--context-read-linked-cards', 'on'];
+const optIn = ['--context-read-linked-cards', 'on', '--context-read-document-cards', 'excerpt'];
 const fetchTool = 'fetch_memory_candidate_evidence';
 const readTool = 'read_memory_context';
 const title = 'Observing log';

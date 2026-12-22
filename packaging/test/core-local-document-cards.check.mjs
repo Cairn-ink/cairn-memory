@@ -36,7 +36,7 @@ async function delivered(bin, argv, directory) {
   });
 }
 
-test('B1 explicit excerpt matches the default bytes', async t => {
+test('B1 explicit whole matches the default bytes', async t => {
   const database = join(createTestWorkspace(t).path, 'store.sqlite');
   await prepare(database);
   t.mock.method(localClock, 'nowMs', () => 100);
@@ -44,11 +44,11 @@ test('B1 explicit excerpt matches the default bytes', async t => {
     const runtime = await open(database, mode);
     try {
       const { assembly } = await runtime.service.readContext(set, input);
-      assert.equal(assembly.items[1].excerpt, 'Card excerpt.');
+      assert.ok(assembly.items[1].body === full);
       return JSON.stringify(assembly);
     } finally { await runtime.close(); }
   }
-  assert.equal(await pack(), await pack('excerpt'));
+  assert.equal(await pack(), await pack('whole'));
 });
 
 test('B2 documented args deliver the entire document over stdio', async t => {
@@ -63,25 +63,25 @@ test('B2 documented args deliver the entire document over stdio', async t => {
   assert.ok(item.body === full);
 });
 
-test('B3 default and excerpt share one managed worker', { skip: process.platform !== 'linux' }, async t => {
+test('B3 default and whole share one managed worker', { skip: process.platform !== 'linux' }, async t => {
   const workspace = createTestWorkspace(t);
   const output = join(workspace.path, 'out');
   const built = buildCoreLocalCandidate(output);
   const { database, bin, descriptors } = await activeStore(workspace, built, output, prepare);
   const options = { allowLinkedCards: true, allowContextReadOrder: true };
   const vector = argv => daemonVector(argv, { ...options, allowContextReadDocumentCards: true });
-  assert.deepEqual(vector(excerpt(database)), daemonVector(args(database), options));
-  assert.equal(vector(whole(database)).configuration.contextReadDocumentCards, 'whole');
+  assert.deepEqual(vector(whole(database)), daemonVector(args(database), options));
+  assert.equal(vector(excerpt(database)).configuration.contextReadDocumentCards, 'excerpt');
   const read = argv => delivered(bin, argv, workspace.path);
-  assert.equal((await read(args(database))).excerpt, 'Card excerpt.');
+  assert.ok((await read(args(database))).body === full);
   const [first] = await descriptors();
-  assert.equal((await read(excerpt(database))).excerpt, 'Card excerpt.');
-  assert.deepEqual((await descriptors()).map(d => d.incarnation), [first.incarnation]);
   const item = await read(whole(database));
   assert.equal(item.excerpt, undefined);
   assert.ok(item.body === full);
+  assert.deepEqual((await descriptors()).map(d => d.incarnation), [first.incarnation]);
+  assert.equal((await read(excerpt(database))).excerpt, 'Card excerpt.');
   const workers = await descriptors();
-  assert.deepEqual(workers.map(d => d.identity.configuration.contextReadDocumentCards ?? 'excerpt').sort(), ['excerpt', 'whole']);
+  assert.deepEqual(workers.map(d => d.identity.configuration.contextReadDocumentCards ?? 'whole').sort(), ['excerpt', 'whole']);
   assert.equal(new Set(workers.map(d => d.owner.pid)).size, 2);
 });
 
