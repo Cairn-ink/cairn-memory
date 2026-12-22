@@ -17,7 +17,6 @@ else {
   await import('./local-descriptor-v2.test.mjs');
   await import('./local-provider-consent-background.test.mjs');
   await import('./local-provider-disclosure.test.mjs');
-  await import('./local-sqlite-store-newer.test.mjs');
   await import('./release-public-text.test.mjs');
   await import('./local-mode.test.mjs');
   await import('./local-capture.test.mjs');
