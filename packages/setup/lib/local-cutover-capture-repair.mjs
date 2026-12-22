@@ -206,8 +206,10 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
     if (report || offerCapture) {
       const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
       const advice = [];
+      // Once a line waits, the lines after it wait too. Their order stays the same.
+      const write = line => advice.length ? advice.push(line) : context.write(line);
       outcomes.push({ client, advice, offerCapture, requested: outcome.status !== 'disabled', failed: outcome.failed,
-        ...showCapture(client, outcome, { ...context, advice }, skippedOverLimitRecords) });
+        ...showCapture(client, outcome, { ...context, write, advice }, skippedOverLimitRecords) });
     }
   }
   return outcomes;
