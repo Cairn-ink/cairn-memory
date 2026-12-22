@@ -417,6 +417,47 @@ test('a branched conversation skips text typed while the current engine was remo
   assert.equal(rows.filter(text => text === 'earlier turn').length, 1);
 });
 
+for (const stage of ['binding', 'hooks']) test('an engine change keeps every turn when killed after the ' + stage + ' write', linux, t => {
+  const f = fixture(t);
+  if (!f) return;
+  operator(f, setup);
+  const c = conversation(f);
+  c.start();
+  c.turn('before the change');
+  // A damaged engine is replaced under a new name. The hook command and the binding both change.
+  const engines = join(f.root, 'engine'), before = c.command('Stop');
+  const modules = join(engines, readdirSync(engines).find(name => name.startsWith('core-local-v1-')), 'app/node_modules');
+  appendFileSync(join(modules, readdirSync(modules, { recursive: true }).find(name => name.endsWith('LICENSE'))), '\nchanged\n');
+  const { marker, preload } = afterWrite(f, stage === 'hooks' ? native(f, 'claude') : bindings(f, 'claude')[0], true);
+  const result = run(f, setup, preload);
+  assert.equal(result.signal, 'SIGKILL', result.stdout + result.stderr);
+  assert.ok(existsSync(marker));
+  c.turn('during the change');
+  removeStale(f);
+  operator(f, setup);
+  assert.notEqual(c.command('Stop'), before);
+  assert.equal(readJSON(bindings(f, 'claude')[0]).phase, 'armed');
+  c.turn('after the change');
+  assert.deepEqual(stored(f), ['before the change', 'during the change', 'after the change']);
+});
+
+for (const [name, first, next] of [['setup', disable, setup], ['config', off, setup], ['repeated', off, disable]]) {
+  test('a choice made after a purge does not block setup: ' + name, linux, t => {
+    const f = fixture(t);
+    if (!f) return;
+    operator(f, setup);
+    operator(f, [...detach, '--purge-config']);
+    for (const args of [first, next, setup]) operator(f, args);
+    assert.equal(readJSON(settings(f)).clients.claude.enabled, false);
+    stopped(f, 'claude');
+    operator(f, enable);
+    const c = conversation(f);
+    c.start();
+    c.turn('after the request');
+    assert.deepEqual(stored(f), ['after the request']);
+  });
+}
+
 for (const current of [true, false]) test('live repair and deletion on ' + (current ? 'current' : 'previous') + ' engine', linux, t => {
   const f = fixture(t);
   if (!f) return;

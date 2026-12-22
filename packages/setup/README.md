@@ -42,7 +42,8 @@ A tool already saving keeps saving. A new or returning tool waits for you to
 turn saving on. If an upgrade is waiting for confirmation, Cairn tells you
 when saving is not off yet and remembers your choice. Saving will be off
 when the upgrade finishes. Text you type while saving is off is not saved
-later. Neither is a message that was not saved yet when you turned saving off.
+later. A message that is being saved when you turn saving off is finished. Any
+other message not saved by then is not saved later.
 With the previous engine, a conversation you branch is read from its beginning,
 including text typed while saving was off.
 If you chose off on first install, request saving with `setup --local --capture`
@@ -167,7 +168,7 @@ Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的�
 只要你關閉過其中一個工具的對話儲存，安裝程式就不會自行替另一個工具開啟。
 原本正在儲存的工具會繼續儲存。新加入或重新連接的工具會等你開啟。
 升級正在等待確認時，若還不能關閉，Cairn 會告訴你並記下選擇，升級完成後就會關閉。
-關閉期間輸入的文字，和關閉當下還沒存完的訊息，之後都不會補存。
+關閉期間輸入的文字，之後不會補存。關閉當下正在存的那一則會存完，其他還沒存的也不會補存。
 舊引擎例外：從一個對話分支出去時會從頭讀起，包括關閉期間打的字。
 第一次安裝時若選擇關閉，請執行 `setup --local --capture`，不要加 `--client`，
 或在提示時回答 `y`。其他情況，升級前可用 `config --local-capture on` 重新開啟。
@@ -322,7 +323,7 @@ find capture blocked, or encounter a failed upgrade. You can also stay on the
 previous engine if the first install was interrupted or failed, or if Codex
 is still awaiting format verification. If the first install fails and you uninstall,
 a reinstall without either capture flag or a `y` answer keeps the previous
-engine. If you opted out, saving stays off even after a failed attempt to enable it.
+engine. If you opted out, a failed attempt to turn saving on leaves it off for that tool.
 If the previous engine can see `OPENAI_API_KEY`, it may send memory and search
 text to OpenAI regardless of recorded consent. `recall_memory` may also send
 the text it selects.
@@ -393,7 +394,7 @@ Node 路徑變動時，重跑 `setup --local`，已關閉的擷取會維持關�
 需要手動註冊、擷取受阻或升級失敗，就會繼續使用舊引擎。第一次安裝中斷或失敗，
 或 Codex 仍在等待格式驗證時，也可能繼續使用舊引擎。第一次安裝失敗後，若移除再重裝，
 且未指定 `--capture` 或 `--no-capture`，也未回答 `y`，會繼續使用舊引擎。若曾選擇關閉對話儲存，
-即使之後嘗試開啟但未成功，重裝時仍會維持關閉。
+之後有工具沒有開啟成功，那個工具重裝時仍會維持關閉。
 只要舊引擎看得到 `OPENAI_API_KEY`，無論有沒有記錄同意，都可能把記憶和搜尋文字
 傳給 OpenAI。`recall_memory` 也可能送出它挑選的文字。
 

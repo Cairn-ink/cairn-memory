@@ -112,7 +112,8 @@ A tool already saving keeps saving. A new or returning tool waits for you to
 turn saving on. If an upgrade is waiting for confirmation, Cairn tells you
 when saving is not off yet and remembers your choice. Saving will be off
 when the upgrade finishes. Text you type while saving is off is not saved
-later. Neither is a message that was not saved yet when you turned saving off.
+later. A message that is being saved when you turn saving off is finished. Any
+other message not saved by then is not saved later.
 With the previous engine, a conversation you branch is read from its beginning,
 including text typed while saving was off. In Claude Code, reopen the conversation to resume saving. Codex resumes at the next prompt.
 If you chose off on first install, request saving with `setup --local --capture`
@@ -131,7 +132,7 @@ find capture blocked, or encounter a failed upgrade. You can also stay on the
 previous engine if the first install was interrupted or failed, or if Codex
 is still awaiting format verification. If the first install fails and you uninstall,
 a reinstall without either capture flag or a `y` answer keeps the previous
-engine. If you opted out, saving stays off even after a failed attempt to enable it.
+engine. If you opted out, a failed attempt to turn saving on leaves it off for that tool.
 If the previous engine can see `OPENAI_API_KEY`, it may send memory and search
 text to OpenAI regardless of recorded consent. `recall_memory` may also send
 the text it selects.

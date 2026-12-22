@@ -9,7 +9,7 @@ const { values } = parseArgs({ options: {
   state: { type: 'string' }, tools: { type: 'string' }, list: { type: 'boolean' },
   installer: { type: 'string' }, out: { type: 'string' }, minutes: { type: 'string' },
 } });
-if (values.state !== undefined && !/^(?:[1-9]|1[0-3])$/.test(values.state)) throw Error('Expected --state 1 through 13');
+if (values.state !== undefined && !/^(?:[1-9]|1[0-4])$/.test(values.state)) throw Error('Expected --state 1 through 14');
 if (values.tools !== undefined && !/^[12]$/.test(values.tools)) throw Error('Expected --tools 1 or 2');
 const minutes = values.minutes === undefined ? Infinity : Number(values.minutes);
 if (!(minutes > 0)) throw Error('Expected positive --minutes');
@@ -22,8 +22,7 @@ function fingerprint(root) {
   function visit(relative) {
     const entries = readdirSync(join(root, relative), { withFileTypes: true });
     for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      if (/held|sealed|untouched|withheld|a89/i.test(entry.name) || entry.name === 'node_modules' ||
-          /^\.env(?:\.|$)|^\.npmrc$/.test(entry.name)) continue;
+      if (entry.name === 'node_modules' || /^\.env(?:\.|$)|^\.npmrc$/.test(entry.name)) continue;
       const path = join(relative, entry.name);
       // The model is supplied by this runner, never loaded from --installer.
       if (path === 'packages/setup/test/capture-decision-model.mjs') continue;

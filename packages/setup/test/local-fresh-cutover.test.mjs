@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ import { readProviderConsentVersion } from '../lib/local-cutover-release.mjs';
 import { readDescriptor, vectorArguments, withLocalLock, writeDescriptor } from '../lib/local-descriptor.mjs';
 import { launcherPath, launcherSource } from '../lib/local-launcher.mjs';
 import { message } from '../lib/messages.mjs';
-import { wrapLine } from '../lib/output.mjs';
+import { shellArgument, wrapLine } from '../lib/output.mjs';
 import { engineCacheComplete, skipMissingEngineCache } from './engine-cache.mjs';
 import { assertFixtureClients, fixtureBinaryGuard } from './fixture-clients.mjs';
 import { claude, codex, confirm, installer as sourceInstaller, launch, linux, operator as runInstaller, prepare, providerFixture, readJSON, setup, tool } from './local-cutover-fix-support.mjs';
@@ -24,7 +24,7 @@ const operator = (f, args, options) => runInstaller(f, args, { entry: installer,
 const enableCapture = [...setup, LOCAL_CAPTURE_FLAG];
 const detach = ['uninstall', '--local', '--yes'];
 const current = f => readDescriptor(f.root, { allowV2: true });
-const screen = (key, lang = 'en') => message(lang, key).split('\n').flatMap(wrapLine).join('\n');
+const screen = (key, lang = 'en', params) => message(lang, key, params).split('\n').flatMap(wrapLine).join('\n');
 const active = async f => {
   const descriptor = await current(f);
   assert.equal(descriptor.version, 'cairn-local-installation-v2');
@@ -642,13 +642,19 @@ test('failed first opt-in retries preparation and arms current capture', linux, 
   const f = fixture(t, { blocked: true });
   if (!f) return;
   operator(f, [...setup, '--no-capture']);
+  const initial = choices(f);
   operator(f, enableCapture, { code: 2 });
+  checkDecisions(f, initial, tools);
   const native = join(f.home, '.claude/settings.json');
   assert.equal(readFileSync(native, 'utf8'), '{');
   assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
   writeFileSync(native, '{}');
-  assertPlainOff(f, [native]);
-  operator(f, enableCapture);
+  const command = plainRetry(f, [native]);
+  const before = choices(f);
+  operator(f, command);
+  checkDecisions(f, before, tools);
+  checkTool(f, 'claude', true, { binding: 'armed' });
+  checkWaiting(f, 'codex');
   const d = await active(f);
   const journal = readJSON(join(f.root, '.cutover-' + d.migration.cutover.id, 'capture-claude.json'));
   assert.equal(journal.stage, 'capture-armed');
@@ -747,11 +753,14 @@ test('deferred #7 an unowned wrapper blocks opt-out without exposing its content
   const d = await active(f);
   unlinkSync(join(f.root, '.cutover-' + d.migration.cutover.id, 'launcher.json'));
   writeFileSync(launcherPath(f.root), privateText);
+  const before = choices(f);
   const result = launch(f, installer, [...setup, '--no-capture']);
   assert.equal(result.status, 2);
   assertPrivate(result);
   assert.equal(readFileSync(launcherPath(f.root), 'utf8'), privateText);
-  assert.match(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli\.mjs/u);
+  checkDecisions(f, before, tools);
+  checkTool(f, 'claude', false, { binding: 'staged' });
+  checkTool(f, 'codex', false);
 });
 
 test('deferred #9 fallback after a memory write at consent does not echo memory text', linux, async t => {
@@ -812,18 +821,28 @@ test('first opt-in retry with an opened store requires confirmation and hands of
     env: { NODE_OPTIONS: '--max-old-space-size=4096' } });
   assert.equal(write.status, 0, write.stderr);
   assert.equal(JSON.parse(JSON.parse(write.stdout).result.content[0].text).ok, true);
+  const initial = choices(f);
   operator(f, enableCapture, { code: 2 });
+  checkDecisions(f, initial, tools);
   const native = join(f.home, '.claude/settings.json');
   writeFileSync(native, '{}');
-  assertPlainOff(f, [native]);
-  const output = operator(f, enableCapture, { code: 2 });
+  const command = plainRetry(f, [native]);
+  const before = choices(f);
+  const output = operator(f, command, { code: 2 });
+  const prepared = checkDecisions(f, before, tools);
   assert.ok(output.includes(screen('local_capture_prepared')), output);
   assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'prepared');
   assert.equal(readFileSync(native, 'utf8'), '{}');
-  assert.match(operator(f, setup), /Local cutover verified/u);
+  const instruction = output.replace(/\s+/gu, ' ').match(/npx @cairn-ink\/memory setup --local/u);
+  assert.ok(instruction, output);
+  const verified = operator(f, instruction[0].split(' ').slice(2));
+  assert.match(verified, /Local cutover verified/u);
   assert.equal(readFileSync(native, 'utf8'), '{}');
-  operator(f, confirm);
+  operator(f, confirmCommand(verified));
   await active(f);
+  checkDecisions(f, prepared);
+  checkTool(f, 'claude', true, { binding: 'armed' });
+  checkWaiting(f, 'codex');
   assert.match(readFileSync(native, 'utf8'), /capture-cli\.mjs/u);
 });
 
@@ -952,8 +971,13 @@ test('uninstall retains a pending first opt-out before npm installed an engine',
   mkdirSync(cache, { mode: 0o700 });
   operator(f, [...setup, '--no-capture'], { code: 1, env: { CAIRN_SETUP_NPM_CACHE: cache } });
   assert.equal((await readDescriptor(f.root)).operation.currentOnly, true);
-  assert.ok(!existsSync(join(f.root, 'capture-settings.json')));
+  const first = checkDecisions(f, {}, tools);
+  for (const client of tools) {
+    checkTool(f, client, false);
+    assert.equal(first[client].currentOnly, true);
+  }
   operator(f, detach);
+  assert.deepEqual(choices(f), first);
   assert.equal((await readDescriptor(f.root)).state, 'uninstalled');
   const saved = readJSON(join(f.root, 'capture-settings.json')).clients.claude;
   assert.equal(saved.currentOnly, true);
@@ -963,8 +987,12 @@ test('uninstall retains a pending first opt-out before npm installed an engine',
   const refusal = operator(f, ['config', '--local-capture', 'on'], { code: 2 });
   assert.ok(refusal.includes(screen('local_capture_use_setup')));
   await assertCaptureOff(f);
-  operator(f, enableCapture);
+  checkDecisions(f, first);
+  operator(f, printedCommand(refusal, enableCapture));
   await assertClaudeSaving(f);
+  checkDecisions(f, first, tools);
+  checkTool(f, 'claude', true, { binding: 'armed' });
+  checkWaiting(f, 'codex');
 });
 
 test('scoped enable after first opt-out requires unscoped setup', linux, async t => {
@@ -988,15 +1016,58 @@ test('active repair refuses enable after disabling saving', linux, async t => {
   assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli/u);
 });
 
-test('enable on an older off preference gives the config command instead of only preparing an upgrade', linux, async t => {
+function conversation(f) {
+  const session = randomUUID(), transcript = join(f.home, '.claude/projects', session + '.jsonl');
+  const command = event => readJSON(nativeFile(f, 'claude')).hooks[event][0].hooks[0].command;
+  const fire = (event, source, saved = command(event)) => {
+    const input = JSON.stringify({ hook_event_name: event, session_id: session, transcript_path: transcript, source });
+    const result = launch(f, '-c', [saved], { node: '/bin/sh', input });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const say = text => appendFileSync(transcript, JSON.stringify({ type: 'user', uuid: randomUUID(), promptSource: 'typed',
+    timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n', { mode: 0o600 });
+  writeFileSync(transcript, '', { mode: 0o600 });
+  fire('SessionStart', 'startup');
+  return { say, fire, stop: command('Stop') };
+}
+
+function storedTurns(f, previous = false) {
+  const path = previous ? readJSON(join(f.root, 'installation.json')).database.path : readJSON(bindingFile(f, 'claude')).database;
+  const db = new DatabaseSync(path, { readOnly: true });
+  try {
+    if (previous) return db.prepare('SELECT CAST(sealed AS TEXT) AS body FROM raw_parts JOIN raw_messages ' +
+      'USING(conversation_id,message_id) WHERE saved=1 ORDER BY ordinal').all().map(row => row.body);
+    return db.prepare('SELECT content FROM cairn_raw_messages ORDER BY occurred_at_ms').all().map(row => JSON.parse(row.content));
+  } finally { db.close(); }
+}
+
+test('enable on an older off preference resumes saving without starting an upgrade', linux, async t => {
   const f = fixture(t);
   if (!f) return;
   operator(f, [...setup, '--client', 'claude']);
-  operator(f, [...setup, '--no-capture']);
-  const output = operator(f, enableCapture, { code: 2 });
-  assert.ok(output.includes(screen('local_capture_legacy_off')), output);
-  assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, false);
+  const before = choices(f);
+  const chat = conversation(f);
+  chat.say('Synthetic first turn');
+  chat.fire('Stop');
+  assert.deepEqual(storedTurns(f, true), ['Synthetic first turn']);
+  operator(f, disableSetup);
+  const off = checkDecisions(f, before, tools);
+  checkTool(f, 'claude', false, { legacy: 'disabled' });
+  checkTool(f, 'codex', false);
+  chat.say('Synthetic private turn');
+  const output = operator(f, enableCapture);
+  assert.ok(output.includes(screen('local_capture_status', 'en', { client: 'Claude Code', state: 'on', reason: 'on' })), output);
+  chat.fire('Stop');
+  assert.deepEqual(storedTurns(f, true), ['Synthetic first turn']);
+  chat.fire('SessionStart', 'resume');
+  chat.say('Synthetic later turn');
+  chat.fire('Stop');
+  assert.deepEqual(storedTurns(f, true), ['Synthetic first turn', 'Synthetic later turn']);
+  checkDecisions(f, off, tools);
+  checkTool(f, 'claude', true, { legacy: 'active' });
+  checkWaiting(f, 'codex');
   assert.ok(!(await current(f)).migration);
+  assert.ok(!readdirSync(f.root).some(name => name.startsWith('.cutover-')));
 });
 
 test('enable refuses a verified preparation without confirming or changing preferences', linux, async t => {
@@ -1021,7 +1092,8 @@ test('plain retry honors config off committed just before exclusive setup lock o
   writeFileSync(native, '{}');
   const settings = join(f.root, 'capture-settings.json');
   assert.equal(readJSON(settings).clients.claude.enabled, true);
-  const before = readFileSync(join(f.root, 'installation.json'));
+  const before = readJSON(join(f.root, 'installation.json'));
+  const prior = choices(f);
   const preload = join(f.parent, 'off-before-lock.mjs'), marker = join(f.parent, 'off-result');
   writeFileSync(preload, `
     import fs from 'node:fs/promises';
@@ -1034,22 +1106,41 @@ test('plain retry honors config off committed just before exclusive setup lock o
         const result = spawnSync(process.execPath, [${JSON.stringify(installer)}, 'config', '--local-capture', 'off', '--lang', 'en'],
           { encoding: 'utf8', timeout: 30000 });
         writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ code: result.status, output: result.stdout,
-          enabled: JSON.parse(readFileSync(${JSON.stringify(settings)})).clients.claude.enabled }), { flag: 'wx' });
+          clients: JSON.parse(readFileSync(${JSON.stringify(settings)})).clients }), { flag: 'wx' });
       }
       return open(path, flags, ...args);
     };
     syncBuiltinESMExports();`);
-  const output = operator(f, setup, { preload, code: 2 });
+  const output = operator(f, setup, { preload });
   const result = readJSON(marker);
   assert.equal(result.code, 0);
   assert.match(result.output, /local capture: off/u);
-  assert.equal(result.enabled, false);
   assert.ok(output.includes(screen('local_capture_use_setup')), output);
-  assert.deepEqual(readFileSync(join(f.root, 'installation.json')), before);
-  assert.equal(readJSON(settings).clients.claude.enabled, false);
+  const after = await readDescriptor(f.root);
+  assert.equal(new Date(after.updatedAt).toISOString(), after.updatedAt);
+  assert.deepEqual(readFileSync(join(f.root, 'installation.json'), 'utf8'),
+    JSON.stringify({ ...before, updatedAt: after.updatedAt }, null, 2) + '\n');
+  assert.deepEqual(claude(f).args, vectorArguments(f.root, after.clients.claude.vector));
+  assert.deepEqual(checkDecisions(f, prior, tools), result.clients);
+  for (const client of tools) checkTool(f, client, false);
   assert.equal(readFileSync(native, 'utf8'), '{}');
   assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
 });
+
+function plainRetry(f, files, kept = 'claude', off = []) {
+  const before = choices(f);
+  const output = operator(f, setup);
+  const command = keptCommand(output, kept);
+  assert.doesNotMatch(output, /local capture: on|Next:|local-cutover --confirm/u);
+  const after = checkDecisions(f, before);
+  for (const client of tools) {
+    assert.equal(after[client].currentOnly, true);
+    if (off.includes(client)) checkTool(f, client, false);
+    else checkWaiting(f, client);
+  }
+  for (const file of files) assert.equal(readFileSync(file, 'utf8'), '{}');
+  return command;
+}
 
 function assertPlainOff(f, files) {
   const output = operator(f, setup);
@@ -1078,12 +1169,17 @@ for (const returning of ['claude', 'codex']) test('plain retry keeps both tools 
     assert.ok(!existsSync(join(f.root, 'capture', client, 'installation.json')));
   }
   for (const file of native) writeFileSync(file, '{}');
+  const optedIn = choices(f);
   operator(f, ['config', '--local-capture', 'off', '--client', returning]);
+  const off = checkDecisions(f, optedIn, [returning]);
   operator(f, [...detach, '--client', returning]);
   assert.equal(readJSON(settings).clients[returning].enabled, false);
-  assertPlainOff(f, native);
+  checkDecisions(f, off);
+  const command = plainRetry(f, native, returning === 'claude' ? 'codex' : 'claude', [returning]);
   assert.ok(!existsSync((await readDescriptor(f.root)).database.path));
-  operator(f, enableCapture);
+  operator(f, command);
+  checkDecisions(f, off, tools);
+  for (const client of tools) checkTool(f, client, true, { binding: 'armed' });
   await assertClaudeSaving(f);
   assert.equal(readJSON(settings).clients.codex.enabled, true);
   assert.match(readFileSync(native[1], 'utf8'), /capture-cli\.mjs/u);
@@ -1148,14 +1244,15 @@ test('explicit capture fails when config turns saving off before the second root
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
     import { spawnSync } from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
+    import { readFileSync, writeFileSync } from 'node:fs';
     const open = fs.open;
     let count = 0;
     fs.open = (path, flags, ...args) => {
       if (path === ${JSON.stringify(join(f.root, '.setup.lock'))} && flags === 'wx' && ++count === 2) {
+        const before = JSON.parse(readFileSync(${JSON.stringify(settingsFile(f))})).clients;
         const result = spawnSync(process.execPath, [${JSON.stringify(installer)}, 'config', '--local-capture', 'off', '--lang', 'en'],
           { encoding: 'utf8', timeout: 30000 });
-        writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ code: result.status, output: result.stdout }), { flag: 'wx' });
+        writeFileSync(${JSON.stringify(marker)}, JSON.stringify({ code: result.status, output: result.stdout, before }), { flag: 'wx' });
       }
       return open(path, flags, ...args);
     };
@@ -1164,24 +1261,55 @@ test('explicit capture fails when config turns saving off before the second root
   assert.equal(readJSON(marker).code, 0);
   assert.match(readJSON(marker).output, /local capture: off/u);
   assert.ok(output.endsWith(screen('local_capture_legacy_off') + '\n'), output);
-  assert.doesNotMatch(output, /Next:|setup --local --capture/u);
+  const disclosure = screen('local_capture_setup_notice', 'en', { client: 'Claude Code' });
+  assert.ok(output.includes(disclosure), output);
+  assert.doesNotMatch(output.replace(disclosure, ''), /Next:|setup --local --capture/u);
+  const off = checkDecisions(f, readJSON(marker).before, tools);
+  checkTool(f, 'claude', false, { legacy: 'disabled' });
+  checkTool(f, 'codex', false);
   assert.equal(readJSON(join(f.root, 'capture-settings.json')).clients.claude.enabled, false);
   assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'disabled');
   assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli|local-setup-cli/u);
-  assert.match(operator(f, ['config', '--local-capture', 'on']), /local capture: on/u);
+  const command = printedCommand(output, ['config', '--local-capture', 'on']);
+  assert.match(operator(f, command), /local capture: on/u);
+  checkDecisions(f, off, tools);
+  checkTool(f, 'claude', true, { legacy: 'active' });
+  checkWaiting(f, 'codex');
 });
 
+async function returningCommand(f, client, original) {
+  const output = operator(f, setup);
+  const descriptor = await active(f);
+  assert.equal(descriptor.state, 'installed');
+  assert.equal(descriptor.operation, null);
+  for (const [name, registration] of [['claude', claude(f)], ['codex', await codex(f)]]) {
+    assert.deepEqual([...registration.args], vectorArguments(f.root, descriptor.clients[name].vector));
+    checkTool(f, name, true, name === client ? { binding: 'staged', retry: true } : { binding: 'armed' });
+  }
+  assert.equal(choices(f)[client].decision, original.decision);
+  assert.equal(choices(f)[client].enabled, original.enabled);
+  assert.doesNotMatch(output, /Conversation saving is off\.|\/hooks|Restart your/u);
+  return keptCommand(output, client);
+}
+
+function resumeBoth(f, command) {
+  const before = choices(f);
+  operator(f, command);
+  checkDecisions(f, before, tools);
+  for (const client of tools) checkTool(f, client, true, { binding: 'armed' });
+}
+
 test('an active first opt-in cannot restart a detached binding on plain setup', linux, async t => {
-  const f = fixture(t);
+  const f = fixture(t, { both: true });
   if (!f) return;
-  operator(f, [...setup, '--no-capture']);
+  operator(f, disableSetup);
   operator(f, enableCapture);
   await assertClaudeSaving(f);
-  operator(f, detach);
-  const output = operator(f, setup, { code: 2 });
-  assert.ok(output.includes(screen('local_capture_use_setup')), output);
-  assert.doesNotMatch(readFileSync(join(f.home, '.claude/settings.json'), 'utf8'), /capture-cli|local-setup-cli/u);
-  operator(f, enableCapture);
+  const before = choices(f);
+  operator(f, [...detach, '--client', 'claude']);
+  const command = await returningCommand(f, 'claude', before.claude);
+  checkDecisions(f, before);
+  resumeBoth(f, command);
   await assertClaudeSaving(f);
 });
 
@@ -1226,6 +1354,64 @@ function bindingFile(f, client) {
   assert.equal(generations.length, 1);
   return join(directory, generations[0], 'binding.json');
 }
+const tools = ['claude', 'codex'];
+const choices = f => readJSON(settingsFile(f)).clients;
+const toolName = client => client === 'claude' ? 'Claude Code' : 'Codex';
+
+function checkDecisions(f, before, changed = []) {
+  const after = choices(f);
+  assert.deepEqual(Object.keys(after).sort(), tools);
+  for (const client of tools) {
+    const token = after[client].decision;
+    if (changed.includes(client)) {
+      assert.match(token, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+      assert.notEqual(token, before[client]?.decision, client);
+    } else assert.equal(token, before[client]?.decision, client);
+  }
+  return after;
+}
+
+// An affirmative preference can coexist with an unpublished binding.
+function checkTool(f, client, enabled, { retry, binding, legacy = binding && 'disabled',
+  hooks = binding === 'armed' ? 'current' : legacy === 'active' ? 'previous' : undefined } = {}) {
+  const entry = choices(f)[client];
+  assert.equal(entry.enabled, enabled, client);
+  assert.equal(entry.retry, retry, client);
+  const dir = join(f.root, 'capture', client);
+  const record = join(dir, 'installation.json');
+  assert.equal(existsSync(record) ? readJSON(record).phase : undefined, legacy, client);
+  const generations = existsSync(dir) ? readdirSync(dir).filter(name => name.startsWith('core-')) : [];
+  assert.deepEqual(generations.map(name => readJSON(join(dir, name, 'binding.json')).phase), binding ? [binding] : [], client);
+  const path = nativeFile(f, client);
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : '';
+  assert.equal(/capture-cli\.mjs/u.test(text), hooks === 'current', client);
+  assert.equal(/local-setup-cli/u.test(text), hooks === 'previous', client);
+}
+
+// An explicit on without --client also answers for a tool that was never
+// connected. It waits for its own request and does not count as off.
+const checkWaiting = (f, client) => checkTool(f, client, true, { retry: true });
+
+function printedCommand(output, args) {
+  const commands = output.split('\n').filter(line => line.startsWith('npx '));
+  assert.deepEqual(commands, ['npx @cairn-ink/memory ' + args.join(' ')], output);
+  return commands[0].split(' ').slice(2);
+}
+
+function confirmCommand(output) {
+  const commands = output.split('\n').filter(line => line.startsWith('npx '));
+  assert.deepEqual(commands, ['npx @cairn-ink/memory local-cutover --confirm', 'npx @cairn-ink/memory local-cutover --abort']);
+  return commands[0].split(' ').slice(2);
+}
+
+function keptCommand(output, client) {
+  const command = printedCommand(output, enableCapture);
+  const notice = screen('local_saving_kept', 'en', { client: toolName(client) });
+  assert.ok(output.endsWith(notice + '\nnpx @cairn-ink/memory ' + command.join(' ') + '\n'), output);
+  assert.equal(output.split('setup --local ' + LOCAL_CAPTURE_FLAG).length, 2, output);
+  return command;
+}
+
 function checkSaving(f, client, enabled) {
   assert.equal(readJSON(settingsFile(f)).clients[client].enabled, enabled);
   assert.equal(readJSON(bindingFile(f, client)).phase, enabled ? 'armed' : 'staged');
@@ -1237,25 +1423,21 @@ for (const client of ['claude', 'codex']) test('returning with malformed hooks c
   if (!f) return;
   operator(f, disableSetup);
   operator(f, enableCapture);
+  const original = choices(f);
   operator(f, [...detach, '--client', client]);
-  const refusal = operator(f, setup, { code: 2 });
+  const offered = await returningCommand(f, client, original[client]);
+  checkDecisions(f, original);
   const path = nativeFile(f, client), before = readFileSync(path);
   writeFileSync(path, '{');
-  operator(f, enableCapture, { code: 2 });
+  operator(f, offered, { code: 2 });
   assert.ok((await current(f)).clients[client]);
   assert.equal(readJSON(settingsFile(f)).clients[client].enabled, true);
   assert.equal(readJSON(bindingFile(f, client)).phase, 'staged');
   writeFileSync(path, before);
-  const output = operator(f, setup);
-  checkSaving(f, client, false);
-  checkSaving(f, client === 'claude' ? 'codex' : 'claude', true);
-  for (const text of [refusal, output]) {
-    assert.match(text, client === 'claude' ? /Claude Code/u : /Codex/u);
-    assert.doesNotMatch(text, /Conversation saving is off\.|\/hooks|Restart your/u);
-    assert.equal(text.split('setup --local ' + LOCAL_CAPTURE_FLAG).length, 2, text);
-  }
-  operator(f, enableCapture);
-  checkSaving(f, client, true);
+  const failed = choices(f);
+  const command = await returningCommand(f, client, original[client]);
+  checkDecisions(f, failed);
+  resumeBoth(f, command);
 });
 
 test('one disabled client gets one next step while its peer stays armed', linux, t => {
@@ -1271,6 +1453,19 @@ test('one disabled client gets one next step while its peer stays armed', linux,
   assert.equal(output.replace(/\s+/gu, ' ').split('save individual memories').length, 2);
 });
 
+function removeReportedLock(f, args) {
+  const lock = join(f.root, '.setup.lock');
+  const before = readFileSync(lock);
+  const output = operator(f, args, { code: 2 });
+  assert.ok(output.includes(screen('local_lock_stale')), output);
+  const commands = output.split('\n').filter(line => line.startsWith('rm ') || line.startsWith('npx '));
+  assert.deepEqual(commands, ['rm -- ' + shellArgument(lock)]);
+  assert.deepEqual(readFileSync(lock), before);
+  const removed = launch(f, '-c', [commands[0]], { node: '/bin/sh', env: { PATH: '/usr/bin:/bin' } });
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.ok(!existsSync(lock));
+}
+
 for (const optOut of [true, false]) for (const args of [disableSetup, disableConfig]) {
   for (const stage of ['preference', 'binding', 'native']) for (const kill of [false, true]) {
     test('interrupted disable ' + [args[0], optOut, stage, kill ? 'kill' : 'error'].join(' '), linux, t => {
@@ -1282,6 +1477,8 @@ for (const optOut of [true, false]) for (const args of [disableSetup, disableCon
       const paths = { preference: settingsFile(f), binding: bindingFile(f, 'claude'), native: nativeFile(f, 'claude') };
       const snapshot = () => Object.values(paths).map(path => readFileSync(path));
       const before = snapshot();
+      const chat = kill && conversation(f);
+      const prior = kill && choices(f);
       const preload = join(f.parent, 'interrupt.mjs'), marker = join(f.parent, 'reached');
       writeFileSync(preload, `
         import fs from 'node:fs/promises';
@@ -1310,7 +1507,22 @@ for (const optOut of [true, false]) for (const args of [disableSetup, disableCon
       }
       assert.equal(readJSON(paths.preference).clients.claude.enabled, false);
       assert.equal(readJSON(paths.binding).phase, stage === 'preference' || stage === 'binding' && !kill ? 'armed' : 'staged');
-      operator(f, setup);
+      if (kill) {
+        const off = checkDecisions(f, prior, tools);
+        checkTool(f, 'claude', false, { binding: stage === 'preference' ? 'armed' : 'staged',
+          hooks: stage === 'native' ? 'none' : 'current' });
+        checkTool(f, 'codex', false, both ? { binding: 'armed' } : {});
+        chat.say('Synthetic interrupted turn');
+        chat.fire('Stop', undefined, chat.stop);
+        assert.deepEqual(storedTurns(f), []);
+        removeReportedLock(f, setup);
+        operator(f, setup);
+        chat.fire('Stop', undefined, chat.stop);
+        assert.deepEqual(storedTurns(f), []);
+        checkDecisions(f, off);
+        checkTool(f, 'claude', false, { binding: 'staged' });
+        checkTool(f, 'codex', false, both ? { binding: 'staged' } : {});
+      } else operator(f, setup);
       checkSaving(f, 'claude', false);
       if (both) checkSaving(f, 'codex', false);
     });
@@ -1326,13 +1538,51 @@ function homeSnapshot(f) {
   });
 }
 
-function alreadyOff(f, scope = []) {
-  const before = homeSnapshot(f);
-  assert.match(operator(f, [...disableSetup, ...scope]), /Local cutover verified/u);
-  assert.deepEqual(homeSnapshot(f), before);
-  const output = operator(f, [...disableConfig, ...scope], { code: 2 });
-  assert.ok(output.includes(screen('local_cutover_pending')), output);
-  assert.deepEqual(homeSnapshot(f), before);
+// Replacing the settings file and creating/removing the setup lock touch
+// the parent directory's mtime. Keep its inode and mode and every other row.
+function pendingHome(f, includeSettings = false) {
+  return homeSnapshot(f).filter(([name]) => includeSettings || join(f.home, name) !== settingsFile(f))
+    .map(row => {
+      if (join(f.home, row[0]) === f.root) row[3] = null;
+      return row;
+    });
+}
+
+function checkPendingHome(f, before, includeSettings = false) {
+  const after = pendingHome(f, includeSettings);
+  assert.equal(after.length, before.length);
+  for (const [index, row] of before.entries()) assert.deepEqual(after[index], row, row[0]);
+}
+
+function pendingOff(f, args, { code = 0, lang = 'en', scope } = {}) {
+  const before = pendingHome(f);
+  const expected = existsSync(settingsFile(f)) ? readJSON(settingsFile(f)) : { version: 1, clients: {} };
+  const descriptor = readJSON(join(f.root, 'installation.json'));
+  const covered = scope ? [scope] : tools;
+  const result = launch(f, installer, [...args, ...(scope ? ['--client', scope] : []), '--lang', lang]);
+  assert.equal(result.status, code, result.stdout + result.stderr);
+  checkPendingHome(f, before);
+  const after = checkDecisions(f, expected.clients, covered);
+  for (const name of covered) {
+    const receipt = expected.clients[name] ??= { enabled: true, noticed: false,
+      engineId: descriptor.migration.sourceEngineId, node: descriptor.node,
+      ...(!descriptor.clients[name] && { placeholder: true }) };
+    receipt.enabled = false;
+    receipt.decision = after[name].decision;
+    delete receipt.retry;
+  }
+  assert.equal(lstatSync(settingsFile(f)).mode & 0o777, 0o600);
+  assert.equal(readFileSync(settingsFile(f), 'utf8'), JSON.stringify(expected, null, 2) + '\n');
+  return result.stdout;
+}
+
+function alreadyOff(f, scope) {
+  const output = pendingOff(f, disableSetup, { scope });
+  assert.ok(output.includes('Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.'), output);
+  const command = confirmCommand(output);
+  const status = pendingOff(f, disableConfig, { scope });
+  assert.equal(status, screen('local_capture_status', 'en', { client: toolName(scope ?? 'claude'), state: 'off', reason: 'off' }) + '\n');
+  return command;
 }
 
 const legacyEntry = fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url));
@@ -1347,10 +1597,13 @@ for (const initial of [false, true]) test('pending upgrade with saving never on,
   assert.equal(write.status, 0, write.stderr);
   assert.equal(JSON.parse(JSON.parse(write.stdout).result.content[0].text).ok, true);
   assert.match(operator(f, prepare), /Local cutover verified/u);
-  alreadyOff(f);
-  operator(f, confirm);
+  const command = alreadyOff(f);
+  const off = choices(f);
+  operator(f, command);
   operator(f, setup);
   await active(f);
+  checkDecisions(f, off);
+  for (const client of tools) checkTool(f, client, false);
   const receipt = readJSON(settingsFile(f)).clients.claude;
   assert.equal(receipt.enabled, false);
   assert.equal(Boolean(receipt.currentOnly), initial);
@@ -1364,23 +1617,27 @@ for (const bothOn of [false, true]) test('pending upgrade scopes disable to one 
   operator(f, setup, { entry: legacyEntry });
   if (!bothOn) operator(f, [...disableConfig, '--client', 'codex']);
   assert.match(operator(f, setup), /Local cutover verified/u);
-  if (!bothOn) alreadyOff(f, ['--client', 'codex']);
-  const before = homeSnapshot(f);
+  if (!bothOn) alreadyOff(f, 'codex');
   let commands;
   for (const args of [disableSetup, disableConfig]) {
-    const output = operator(f, [...args, '--client', 'claude'], { code: 2 });
+    const output = pendingOff(f, args, { scope: 'claude', code: 2 });
     commands = output.split('\n').filter(line => line.startsWith('npx '));
     assert.deepEqual(commands, ['npx @cairn-ink/memory local-cutover --abort',
       'npx @cairn-ink/memory setup --local --no-capture --client claude']);
-    assert.deepEqual(homeSnapshot(f), before);
   }
-  for (const command of commands) {
-    const result = launch(f, installer, command.split(' ').slice(2));
-    assert.equal(result.status, 0, result.stdout + result.stderr);
-  }
-  assert.match(operator(f, setup), /Local cutover verified/u);
-  operator(f, confirm);
+  const recorded = choices(f);
+  operator(f, commands[0].split(' ').slice(2));
+  checkDecisions(f, recorded);
+  checkTool(f, 'claude', false, { legacy: 'disabled' });
+  operator(f, commands[1].split(' ').slice(2));
+  const off = checkDecisions(f, recorded, ['claude']);
+  const verified = operator(f, setup);
+  assert.match(verified, /Local cutover verified/u);
+  operator(f, confirmCommand(verified));
   await active(f);
+  checkDecisions(f, off);
+  checkTool(f, 'claude', false, { legacy: 'disabled' });
+  checkTool(f, 'codex', bothOn, bothOn ? { binding: 'armed' } : { legacy: 'disabled' });
   const { clients } = readJSON(settingsFile(f));
   assert.equal(clients.claude.enabled, false);
   assert.doesNotMatch(readFileSync(nativeFile(f, 'claude'), 'utf8'), /capture-cli|local-setup-cli/u);
@@ -1399,14 +1656,23 @@ test('pending upgrade checks the saved record and the preference independently',
   const { maintenance } = await installedCutoverState(f.root, await current(f));
   const saved = join(maintenance, 'claude.json');
   const settings = readFileSync(settingsFile(f));
-  const refusal = () => assert.ok(operator(f, disableSetup, { code: 2 }).includes(screen('local_disable_abort')));
   unlinkSync(settingsFile(f));
-  refusal();
-  writeFileSync(settingsFile(f), settings, { mode: 0o600 });
+  const refusal = pendingOff(f, disableSetup, { code: 2 });
+  assert.ok(refusal.includes(screen('local_disable_abort')), refusal);
+  assert.deepEqual(refusal.split('\n').filter(line => line.startsWith('npx ')),
+    ['npx @cairn-ink/memory local-cutover --abort', 'npx @cairn-ink/memory setup --local --no-capture']);
   unlinkSync(saved);
-  refusal();
   writeFileSync(settingsFile(f), '{');
+  const invalid = pendingHome(f, true);
   operator(f, disableSetup, { code: 2 });
+  checkPendingHome(f, invalid, true);
+  assert.equal(readFileSync(settingsFile(f), 'utf8'), '{');
+  writeFileSync(settingsFile(f), settings, { mode: 0o600 });
+  assert.equal(choices(f).claude.enabled, true);
+  const output = pendingOff(f, disableSetup);
+  assert.match(output, /Local cutover verified/u);
+  checkTool(f, 'claude', false, { legacy: 'disabled', hooks: 'previous' });
+  checkTool(f, 'codex', false);
 });
 
 for (const optOut of [true, false]) for (const started of [false, true]) {
@@ -1425,7 +1691,8 @@ for (const optOut of [true, false]) for (const started of [false, true]) {
       operator(f, [...setup, '--client', 'claude']);
       assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
     }
-    assert.match(operator(f, setup), /Local cutover verified/u);
+    const verified = operator(f, setup);
+    assert.match(verified, /Local cutover verified/u);
     const state = () => current(f).then(d => installedCutoverState(f.root, d));
     assert.equal((await state()).state, 'verified');
     if (started) {
@@ -1439,29 +1706,31 @@ for (const optOut of [true, false]) for (const started of [false, true]) {
           if (path.endsWith('/activation.json') && JSON.parse(readFileSync(path)).phase === 'sealed')
             process.kill(process.pid, 'SIGKILL');
         }, () => main(process.argv.slice(2)));`);
-      const result = launch(f, entry, confirm);
+      const result = launch(f, entry, confirmCommand(verified));
       assert.equal(result.signal, 'SIGKILL', result.stdout + result.stderr);
       assert.equal((await state()).receipt.phase, 'sealed');
+      removeReportedLock(f, disableSetup);
     }
-    const snapshot = () => [join(f.root, 'installation.json'), settingsFile(f), nativeFile(f, 'claude'),
-      join(f.root, 'capture/claude/installation.json')].map(path => existsSync(path) && readFileSync(path));
-    const before = snapshot();
     let commands;
     for (const args of [disableSetup, disableConfig]) for (const lang of ['en', 'zh']) {
-      const result = launch(f, installer, [...args, '--lang', lang]);
-      assert.equal(result.status, 2, result.stdout);
-      assert.deepEqual(snapshot(), before);
-      commands = result.stdout.split('\n').filter(line => line.startsWith('npx '));
+      const output = pendingOff(f, args, { code: 2, lang });
+      commands = output.split('\n').filter(line => line.startsWith('npx '));
       assert.deepEqual(commands, (started ? [confirm, disableConfig] : [['local-cutover', '--abort'], disableSetup])
         .map(parts => 'npx @cairn-ink/memory ' + parts.join(' ')));
-      assert.ok(result.stdout.includes(screen(started ? 'local_disable_finish' : 'local_disable_abort', lang)));
+      assert.ok(output.includes(screen(started ? 'local_disable_finish' : 'local_disable_abort', lang)));
     }
-    for (const command of commands) {
-      const result = launch(f, installer, command.split(' ').slice(2));
-      assert.equal(result.status, 0, command + '\n' + result.stdout + result.stderr);
-    }
+    const recorded = choices(f);
+    operator(f, commands[0].split(' ').slice(2));
+    checkDecisions(f, recorded);
+    const stopped = started ? { binding: 'staged' } : { legacy: 'disabled' };
+    checkTool(f, 'claude', false, stopped);
+    operator(f, commands[1].split(' ').slice(2));
+    const off = checkDecisions(f, recorded, tools);
     for (const retry of [false, true]) {
       if (retry) operator(f, setup);
+      checkDecisions(f, off);
+      checkTool(f, 'claude', false, stopped);
+      checkTool(f, 'codex', false);
       assert.equal(readJSON(settingsFile(f)).clients.claude.enabled, false);
       const path = nativeFile(f, 'claude');
       if (existsSync(path)) assert.doesNotMatch(readFileSync(path, 'utf8'), /capture-cli|local-setup-cli/u);
@@ -1535,18 +1804,30 @@ for (const history of ['default', 'initial off', 'initial off then config off'])
     const maintenance = join(f.root, '.cutover-' + descriptor.migration.cutover.id);
     const temp = join(maintenance, 'launcher-' + randomUUID() + '.tmp');
     writeFileSync(temp, launcherSource, { mode: 0o600 });
+    const prior = history === 'initial off' ? choices(f) : null;
     operator(f, purgeAll);
     for (const path of [launcherPath(f.root), join(maintenance, 'launcher.json'), temp]) assert.ok(!existsSync(path));
     assert.doesNotMatch(readFileSync(purgeFile(f), 'utf8'), /core-local\.mjs|launcher\.json/u);
     assert.deepEqual(readFileSync(database), before);
-    if (restricted) {
+    let command = restricted ? enableCapture : setup;
+    if (prior) {
+      command = keptCommand(operator(f, setup), 'claude');
+      checkDecisions(f, prior);
+      checkTool(f, 'claude', true, { retry: true });
+      checkWaiting(f, 'codex');
+    } else if (restricted) {
       const output = operator(f, setup);
       assert.ok(output.includes(screen('local_capture_use_setup')), output);
       assert.equal(readJSON(settingsFile(f)).clients.claude.enabled, false);
       assert.doesNotMatch(readFileSync(nativeFile(f, 'claude'), 'utf8'), /capture-cli|local-setup-cli/u);
     }
-    operator(f, restricted ? enableCapture : setup);
+    operator(f, command);
     await assertClaudeSaving(f);
+    const resumed = history === 'initial off' && checkDecisions(f, prior, tools);
+    if (resumed) {
+      checkTool(f, 'claude', true, { binding: 'armed' });
+      checkWaiting(f, 'codex');
+    }
     const second = claude(f).args[2];
     assert.notEqual(second, database);
     const removed = operator(f, purgeAll);
@@ -1557,6 +1838,16 @@ for (const history of ['default', 'initial off', 'initial off then config off'])
     }
     assert.deepEqual(readFileSync(database), before);
     assert.equal(readJSON(purgeFile(f)).stores.length, 2);
+    if (resumed) {
+      checkDecisions(f, resumed);
+      for (const { retained } of readJSON(purgeFile(f)).stores) {
+        const archived = { root: retained };
+        assert.equal(readJSON(bindingFile(archived, 'claude')).phase, 'staged');
+        assert.equal(readJSON(join(retained, 'capture/claude/installation.json')).phase, 'disabled');
+      }
+      checkTool(f, 'claude', true);
+      checkWaiting(f, 'codex');
+    }
   });
 }
 
@@ -1706,23 +1997,22 @@ for (const locked of [false, true]) test('kept location refusal ' + (locked ? 'u
 });
 
 test('plain reattach finishes a pending registration without arming capture', linux, async t => {
-  const f = fixture(t);
+  const f = fixture(t, { both: true });
   if (!f) return;
   operator(f, disableSetup);
   operator(f, enableCapture);
+  const original = choices(f);
   operator(f, detach);
   const path = nativeFile(f, 'claude'), before = readFileSync(path);
   writeFileSync(path, '{');
   operator(f, enableCapture, { code: 2 });
   assert.equal((await current(f)).state, 'pending');
+  const pending = checkDecisions(f, original, ['codex']);
+  checkTool(f, 'codex', true, { binding: 'armed' });
   writeFileSync(path, before);
-  const output = operator(f, setup);
-  assert.ok(claude(f));
-  assert.equal((await active(f)).operation, null);
-  checkSaving(f, 'claude', false);
-  assert.equal(output.split('setup --local ' + LOCAL_CAPTURE_FLAG).length, 2);
-  operator(f, enableCapture);
-  checkSaving(f, 'claude', true);
+  const command = await returningCommand(f, 'claude', original.claude);
+  checkDecisions(f, pending);
+  resumeBoth(f, command);
 });
 
 test('one-run purge rejects an extra valid maintenance name created during detach', linux, async t => {

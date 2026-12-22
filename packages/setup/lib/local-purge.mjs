@@ -65,7 +65,10 @@ async function backups(root) {
 // Ignore only the private single-link files. Never remove them by pattern.
 const writeArtifact = /^(?:purged\.json\.tmp-[1-9]\d*-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}|\.setup\.lock\.abandoned-[a-f0-9]{24})$/u;
 
-// Compare all top-level entries and the managed directory listings. A name
+// The saving choice can change after a purge. Check it, but do not record it.
+const choiceName = 'capture-settings.json';
+
+// Compare all other top-level entries and the managed directory listings. A name
 // that looks like a store, generation or archive never grants an exemption.
 async function inventory(root, omit = []) {
   const result = [];
@@ -74,7 +77,7 @@ async function inventory(root, omit = []) {
     check(!name.startsWith('.cutover-') && !name.startsWith('.purging-'));
     const path = join(root, name), info = await stat(path);
     check(info?.isDirectory() || info?.isFile() && info.nlink === 1n);
-    if (writeArtifact.test(name)) {
+    if (name === choiceName || writeArtifact.test(name)) {
       check(info.isFile() && info.uid === BigInt(process.getuid()) && (info.mode & 0o7777n) === 0o600n);
       continue;
     }

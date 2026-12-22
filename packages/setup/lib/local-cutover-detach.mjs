@@ -162,7 +162,8 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
         if (enable && binding.phase === 'armed') error.reason = 'configuration_changed';
         throw error;
       }
-      if (binding.phase === 'armed' && (!enable || desired.executable !== binding.executable))
+      // A tool that stays on is never staged. An interrupted engine change must not look like a turn-off.
+      if (binding.phase === 'armed' && !enable)
         await privateWrite(path, JSON.stringify({ ...binding, phase: 'staged' }) + '\n');
       if (enable && binding.phase !== 'armed') await clearPositions(join(legacy, 'state'));
       if (enable) await publish?.();

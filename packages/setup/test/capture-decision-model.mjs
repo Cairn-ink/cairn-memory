@@ -282,7 +282,9 @@ const states = [
   ['previous-decision', 'previous-stopped', 'current-decision', 'current-stopped'],
   ['confirm-before', 'confirm-after', 'cancellation'],
   ['previous-off'], ['previous-mixed'], ['current-detached'], ['current-mixed'], ['current-mixed-removed'],
+  ['current-purged', 'current-off-purged'],
 ];
+const purge = 'uninstall --local --purge-config --yes';
 const regressions = [
   ['current-detached', 'claudeOff', 'setup'],
   ['previous-off', 'appear', 'codexSetup'],
@@ -396,7 +398,7 @@ function check(f, m, action, code, explicit = false) {
   for (const name of clients) {
     const state = m[name], now = view[name], prior = before?.[name];
     const covered = offActions.includes(action) && (action !== 'claudeOff' || name === 'claude');
-    const removed = action === 'uninstall' || (action === 'detach' && name === 'codex');
+    const removed = ['uninstall', 'purge'].includes(action) || (action === 'detach' && name === 'codex');
     if (removed && code === 0) state.keep = false;
     if (covered) {
       state.keep = false;
@@ -422,8 +424,11 @@ function check(f, m, action, code, explicit = false) {
     }
     // An interrupted turn-off may still save for a moment. That is allowed, never owed.
     if (expect && !state.off) state.keep = true;
-    state.continuous = expect && (!before || state.continuous);
+    // After a turn-off, even an interrupted one, an open conversation is saved again once it is reopened.
+    state.continuous = expect && !state.off && (!before || state.continuous);
   }
+  // Setup must stay usable after every completed command unless an upgrade waits for confirmation.
+  if (action === 'setup' && code !== 0 && !before?.waiting && !m.interrupted) m.issues.push('setup/refused');
   const data = rows(f);
   for (const entry of [...m.markers, ...turns]) {
     const { name, marker, covered, mustStop, expect, required, keep, blocked, grace, type } = entry;
@@ -460,7 +465,8 @@ function execute(f, m, action, stop) {
     m.history.push(0);
     return;
   }
-  const r = invoke(f, action === 'legacy' ? commands.setup : commands[action], action === 'legacy', stop);
+  const command = action === 'legacy' ? commands.setup : action === 'purge' ? purge : commands[action];
+  const r = invoke(f, command, action === 'legacy', stop);
   assert.equal(r.signal, stop ? 'SIGKILL' : null, action + ' ' + stop + ' ' + r.stdout + r.stderr);
   if (stop) {
     for (const path of [join(f.root, '.setup.lock'), join(f.env.CODEX_HOME, '.cairn-setup.lock'),
@@ -474,6 +480,8 @@ function execute(f, m, action, stop) {
 // Starts with the same history through the first probe share one home.
 // All branches retain the same two transcript inodes per client.
 function family(state) {
+  // A purge deletes files that the other starts need back with the same inode.
+  if (state.endsWith('-purged')) return state;
   if (['6-current-uninstall', '7-current-decision'].includes(state)) return 'fresh';
   if (state.startsWith('8-')) return '5-waiting';
   if (state.includes('current')) return '4-current';
@@ -530,6 +538,8 @@ function build(f, original, state, tools) {
   if (state === '9-previous-off') transition('off');
   if (state.includes('mixed')) transition('claudeOff');
   if (state === '13-current-mixed-removed') transition('uninstall');
+  if (state.endsWith('-off-purged')) transition('off');
+  if (state.endsWith('-purged')) transition('purge');
   if (state === '11-current-detached' || (state === '7-current-decision' && tools === 2)) transition('detach');
   if (state.startsWith('6-')) execute(f, m, 'detach', 'uninstall');
   if (state.startsWith('7-')) {
@@ -538,7 +548,7 @@ function build(f, original, state, tools) {
     m.interrupted = action;
   }
   if (state.startsWith('8-')) execute(f, m, state.endsWith('cancellation') ? 'abort' : 'confirm', state.slice(2));
-  if (state.match(/^[678]-/)) check(f, m, m.interrupted ?? 'interruption', 'SIGKILL');
+  if (state.match(/^[678]-/)) check(f, m, m.interrupted ??= 'interruption', 'SIGKILL');
   m.history = [];
   return m;
 }
