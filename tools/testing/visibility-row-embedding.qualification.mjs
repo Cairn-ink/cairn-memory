@@ -5,7 +5,8 @@
 // FACTS lists forget-fact counts per owner (default 0,221,859); 0 is the run without the trigger. LEGACY=1 also
 // stores each fact as a legacy suppression row with the same vector, owner state ready but not reconciled, so
 // visibility reads both halves. peakMB is the heapUsed peak over a full-GC floor while CONCURRENCY (default 10)
-// vector candidate calls run at once.
+// vector candidate calls run at once; totalMB is the same for heapUsed plus V8's external memory (ArrayBuffers,
+// such as binary parameters and the driver's outgoing message buffers), sampled together.
 // Each owner holds `size` memories (mixed Chinese and English text, 1536-d embeddings) and FACTS full text
 // forget facts with 1536-d embeddings. ANALYZE runs after every seed, outside the timed window, and
 // autovacuum is off. Each root loads its own production modules; the database and owners are shared, and
@@ -112,7 +113,7 @@ try {
         lexical: ({ candidates }, tx) => candidates.lexical.lexical(tx, selection, "note", 10),
         vector: ({ candidates }, tx) => candidates.vector.vector(tx, selection, Float32Array.from(unit(7)), "test", 50),
       };
-      const times = {}, retained = { base: [], head: [] }, visible = {}, peaks = { base: [], head: [] };
+      const times = {}, retained = { base: [], head: [] }, visible = {}, peaks = { base: [], head: [] }, totals = { base: [], head: [] };
       for (let pair = 0; pair < pairs + 1; pair++) {
         const order = pair % 2 ? ["head", "base"] : ["base", "head"];
         for (const revision of order) {
@@ -133,14 +134,21 @@ try {
             if (pair > 0) retained[revision].push((process.memoryUsage().heapUsed - before) / 1048576);
           });
           globalThis.gc();
-          const floor = v8.getHeapStatistics().used_heap_size;
-          let peak = floor;
-          const sampler = setInterval(() => { peak = Math.max(peak, v8.getHeapStatistics().used_heap_size); }, 1);
+          const floorStats = v8.getHeapStatistics();
+          const floor = floorStats.used_heap_size, floorTotal = floor + floorStats.external_memory;
+          let peak = floor, peakTotal = floorTotal;
+          const sample = () => {
+            const stats = v8.getHeapStatistics();
+            peak = Math.max(peak, stats.used_heap_size);
+            peakTotal = Math.max(peakTotal, stats.used_heap_size + stats.external_memory);
+          };
+          const sampler = setInterval(sample, 1);
           await Promise.all(Array.from({ length: concurrency }, () =>
             ports[revision].run(owner, { readOnly: true }, tx => paths.vector(ports[revision], tx))));
           clearInterval(sampler);
-          peak = Math.max(peak, v8.getHeapStatistics().used_heap_size);
+          sample();
           if (pair > 0) peaks[revision].push((peak - floor) / 1048576);
+          if (pair > 0) totals[revision].push((peakTotal - floorTotal) / 1048576);
         }
       }
       for (const path of Object.keys(paths)) {
@@ -151,7 +159,8 @@ try {
         emit(row); results.push(row);
       }
       emit({ kind: "retained", size, facts, path: "hydrate", baseMB: +median(retained.base).toFixed(1), headMB: +median(retained.head).toFixed(1) });
-      emit({ kind: "peak", size, facts, path: "vector", concurrency, baseMB: +median(peaks.base).toFixed(1), headMB: +median(peaks.head).toFixed(1) });
+      emit({ kind: "peak", size, facts, path: "vector", concurrency, baseMB: +median(peaks.base).toFixed(1), headMB: +median(peaks.head).toFixed(1),
+        baseTotalMB: +median(totals.base).toFixed(1), headTotalMB: +median(totals.head).toFixed(1) });
     }
   }
   const worst = results.reduce((a, b) => (b.deltaMs > a.deltaMs ? b : a));
