@@ -121,6 +121,12 @@ function fixture({ rawArchive = false, ledger = false, amendments = false } = {}
       async call(stage, request) {
         assert.equal(stage, "extract");
         assert.equal(request.schemaName, "extract_memories");
+        if (committed) {
+          trace.push("retry");
+          assert.deepEqual(request.input.messages, [{ index: 0, role: unrelated.role, content: unrelated.content }]);
+          return { items: [extract(unrelated.content)],
+            ...(script.output.quantities && { quantities: [quantity(0, "bread", 3)] }) };
+        }
         await at("extract");
         return script.output;
       },
@@ -165,12 +171,17 @@ function fixture({ rawArchive = false, ledger = false, amendments = false } = {}
 
   async function capture(event, messages, output, { race, cardId, seed = false } = {}) {
     const runner = seed ? memoriesOnly : service;
+    // Give the initial singleton citation a different answer so it cannot
+    // satisfy the survivor checks if its entire request should be discarded.
+    if (race?.expectRetry) output = { ...output, items: output.items.map(item =>
+      item.content === unrelated.content ? extract("An earlier estimate for bread.", 1) : item) };
     script = { output, race, cardId };
     trace.length = 0;
     dispatches = 0;
     committed = false;
     assert.deepEqual(await runner.enqueueCapture(scope, { ...event, messages }), { status: "accepted" });
     const result = await runner.runCapture(scope, event);
+    if (race?.expectRetry) assert.equal(trace.filter(point => point === "retry").length, 1);
     if (race) assert.ok(committed, "Race must commit at " + race.point);
     assert.equal(result.status, "done", JSON.stringify(result));
     assert.equal((await runner.captureStatus(scope, event.eventId, { client: event.client })).status, "done");
@@ -302,7 +313,7 @@ test("3: forgetting an extracted memory inside extraction withholds its source c
   const first = await f.capture(selection("plan", "seed"), [plan], { items: [extract(derived)] }, { seed: true });
   assert.deepEqual(await f.storedCards(), []);
   const result = await f.capture(event, [plan, unrelated], extractPair("The workshop opens in the morning."), {
-    race: { point: "extract", commit: () => f.forget(first.memories[0].id) },
+    race: { expectRetry: true, point: "extract", commit: () => f.forget(first.memories[0].id) },
   });
   assert.deepEqual(f.trace.slice(0, 3), ["dispatch-1", "extract", "committed"]);
   await f.assertSurvivor(result);
@@ -319,7 +330,7 @@ test("4: a text-fact forget inside extraction withholds the document containing 
     // The model omits the forgotten sentence. The card still contains it, so
     // candidate suppression alone cannot protect the write.
     const result = await f.capture(event, [plan, unrelated], { items: [extract(unrelated.content, 1)] }, {
-      race: forgetting ? { point: "extract", commit: () => f.forget(saved.item.id) } : undefined,
+      race: forgetting ? { expectRetry: true, point: "extract", commit: () => f.forget(saved.item.id) } : undefined,
     });
     await f.assertSurvivor(result);
     const stored = await f.storedCards();
@@ -382,7 +393,7 @@ test("7: a ledger-source forget inside extraction drops the old row and prevents
     const result = await f.capture(event, [purchase, unrelated], {
       ...purchasePair, items: extractPair("The tea purchase was six dollars.").items,
     }, {
-      race: forgetting ? { point: "extract", async commit() {
+      race: forgetting ? { expectRetry: true, point: "extract", async commit() {
         await f.forget(memoryId);
         assert.deepEqual(await f.ledgerRows(), []);
       } } : undefined,
@@ -436,7 +447,7 @@ test("9: an exact forget inside extraction withholds quantity rows carrying the 
     if (saved) assert.equal(saved.status, "saved");
     const result = await f.capture(selection("purchase"), [turn, unrelated], {
       items: extractPair(tea).items, quantities,
-    }, { race: saved ? { point: "extract", commit: () => f.forget(saved.item.id) } : undefined });
+    }, { race: saved ? { expectRetry: forgotten === category, point: "extract", commit: () => f.forget(saved.item.id) } : undefined });
     await f.assertSurvivor(result);
     assert.equal(result.memories.length, forgotten === category ? 1 : 2);
     assert.deepEqual(f.trace.slice(0, 3), saved

@@ -16,7 +16,11 @@ const messages = [
 
 async function assertKeyedLateForget(createService, bypassVeto = false) {
   const storage = createMemoryAdapter({ capabilities: { rawArchive: false, fingerprintKey: true, shingleSuppression: true } });
-  if (bypassVeto) storage.capture.deniedModelPositions = async () => [];
+  if (bypassVeto) {
+    storage.capture.deniedModelPositions = async () => [];
+    // Isolate the keyed text filter from both independent address checks.
+    storage.suppressions.receiptWithheld = async () => false;
+  }
   const requests = [];
   const service = createService({
     storage,
