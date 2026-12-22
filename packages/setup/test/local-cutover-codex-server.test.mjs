@@ -227,6 +227,35 @@ for (const known of [true, false]) test(`an unknown server format does not stop 
   assert.match(output, /Codex format qualification: failed \(serde_marker_missing\)/u);
 });
 
+test('a tool whose hooks could not be installed gets them before the upgrade', slow, async t => {
+  const f = fixture(t, { claude: true }), settings = join(f.home, '.claude/settings.json');
+  startServer(f, 'first', '0.162.0');
+  mkdirSync(dirname(settings), { mode: 0o700 });
+  writeFileSync(settings, '{ "hooks":\n', { mode: 0o600 });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { status, output } = run(f, setup);
+    assert.equal(status, 2, output);
+    assert.match(output, /Claude Code: conversation saving is OFF/u);
+    assert.equal((await descriptor(f)).version, 'cairn-local-installation-v1');
+  }
+  writeFileSync(settings, '{}\n');
+  assert.match(ok(f, setup), /Next: run setup --local again\. It starts the upgrade/u);
+  assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
+  assert.match(ok(f, setup), /Local cutover verified/u);
+  assert.match(ok(f, confirm), /Local cutover active/u);
+  assert.match(JSON.stringify(readJSON(settings).hooks.Stop), /capture-cli\.mjs/u);
+});
+
+test('a tool that is turned off does not stop the upgrade', slow, async t => {
+  const f = fixture(t, { claude: true }), settings = join(f.home, '.claude/settings.json');
+  startServer(f, 'first', '0.162.0');
+  mkdirSync(dirname(settings), { mode: 0o700 });
+  writeFileSync(settings, '{ "hooks":\n', { mode: 0o600 });
+  assert.equal(run(f, setup).status, 2);
+  ok(f, ['config', '--local-capture', 'off', '--client', 'claude']);
+  assert.match(ok(f, setup), /Local cutover verified/u);
+});
+
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {
   const f = fixture(t, { claude: true });
   startServer(f, 'first', '0.162.0');

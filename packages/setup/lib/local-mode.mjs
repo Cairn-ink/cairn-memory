@@ -14,7 +14,7 @@ import { cutoverId } from './local-cutover-journal.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { shellArgument } from './output.mjs';
 import { configureCapture, captureStatus, captureSettings, retainedCapture, clientConfigDirectory, captureRequested,
-  finishCaptureSetup, engineOperatorEnvironment, codexCaptureNeedsQualification } from './local-capture.mjs';
+  finishCaptureSetup, engineOperatorEnvironment, codexCaptureNeedsQualification, captureNotInstalled } from './local-capture.mjs';
 import { SetupError } from './errors.mjs';
 import { rawLocal, validateRawOptions } from './local-raw.mjs';
 import setupPackage from '../package.json' with { type: 'json' };
@@ -472,19 +472,24 @@ async function routeLocalCommand(options, selection, context) {
   const legacyInstall = cutoverPlatform && descriptor?.state === 'installed' && descriptor.version === 'cairn-local-installation-v1';
   const cutoverEligible = legacyInstall &&
     (isLegacyCutoverInstaller(descriptor.installerVersion) || await hasDeferredCutover(detection.root, descriptor));
+  // A new install, or an install from before the cutover installers, gets a plain setup first. This setup
+  // records the current installer, so the next setup --local can prepare the upgrade.
+  let finishUpgrade = cutoverPlatform && (!descriptor || (legacyInstall && !cutoverEligible));
   if (cutoverEligible) {
     if (await absentCutoverStore(descriptor.database.path)) {
       const code = await setupLocal(options, selection, detection, context, { requireAbsentStore: true });
       if (code !== retryAsCutover) return { handled: true, code };
     }
-    if (options.local && !options.noCapture && !selection.client && await cutoverRoutable(detection.root, descriptor, context)) {
-      const { runInstalledCutover } = await import('./local-cutover-command.mjs');
-      return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
+    if (options.local && !options.noCapture && !selection.client) {
+      // So does a tool whose hooks are not installed. The upgrade would leave it out for good.
+      const missing = await captureNotInstalled(detection.root, clientNames.filter(client => descriptor.clients[client] && states[client].available), context).catch(() => false);
+      if (!missing && await cutoverRoutable(detection.root, descriptor, context)) {
+        const { runInstalledCutover } = await import('./local-cutover-command.mjs');
+        return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
+      }
+      finishUpgrade ||= missing;
     }
   }
-  // A new install, or an install from before the cutover installers, gets a plain setup first. This setup
-  // records the current installer, so the next setup --local can prepare the upgrade.
-  const finishUpgrade = cutoverPlatform && (!descriptor || (legacyInstall && !cutoverEligible));
   return { handled: true, code: await setupLocal(options, selection, detection, context, { finishUpgrade }) };
 }
 // The installed-state half of the cutover route in routeLocalMode.
