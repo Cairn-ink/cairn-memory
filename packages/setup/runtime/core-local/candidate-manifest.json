@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-c9fa69e352775d948336b01c222263e1c690566cc7e8d4cb5142e9ef61728ee5",
+  "engineId": "core-local-v1-1187424777e5b091559e083cf6aac22f7e5733dffcd19aa2b28a4fe13ff891ef",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3113211,
-    "sha256": "ae65f6c34bd464d45292b692afc0531c9aa9517fe302801914de13159c74a6d3"
+    "bytes": 3114237,
+    "sha256": "9245f719c7b1171e5eceda2c02163111f512f6e773029cdea5345d4b528120f0"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -27,7 +27,7 @@
     "integrations/client/private-state.mjs": "14a576ec9f24c568e15cefff540f3771ecb2b974248ef73b4cee5124c83c365e",
     "integrations/client/raw/bounds.mjs": "0a59bb7b9655ab3fe8a90704c4cb2f6cb802beb7d5e70c19561eaaffc8ff61f2",
     "integrations/client/raw/claude.mjs": "5c298d4e7e15cbfb8b62f40c98ab7538b6e14281349ccc45fa5e8b6cbcc3d258",
-    "integrations/client/raw/codex.mjs": "c9461b9a48eaa7860b9bcf8d32d0a1eae89c02aac62910b79f1feffb537dbce7",
+    "integrations/client/raw/codex.mjs": "562d3bb2c2949230dc7a91a9d85edd08ca8f72647ef0d0a15e5155b9962bafc8",
     "integrations/client/raw/json-stream.mjs": "ca166a5f6de10a4842a311ac866ae06ef02088c05a93dc8c4653d81b58720c2a",
     "integrations/client/raw/local-rearm-state.mjs": "c436e9d537438baaa324a75a8a22b275427d4276d402c8d3a497821c8087b95e",
     "integrations/client/raw/local-source-open.mjs": "bde22948154be589230b49507e73c9a7a279a22667bd105092953d268c9f0fec",
@@ -36,10 +36,10 @@
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/raw/redact.mjs": "dec269c12bdfee4b53b5524f527559984814133ae46d277fe25a612813b5e373",
     "integrations/client/raw/scratch.mjs": "3c63435bb51b0194f5b8c204eeb47a09bc6d3b5af5ee4af7f7226617371f7c56",
-    "integrations/client/raw/selection.mjs": "29cbbb13392b8ce3e6ef78930ef573ce02f7070d711ea8402ea77f07d5152382",
+    "integrations/client/raw/selection.mjs": "1ffb2de29038d31a589f9797012189e79bcc383390f237ddefa2aac46d762fdc",
     "integrations/client/redact.mjs": "f4bcfdc8edd177060b62a75f9dbc229443328eb822e40d814f0a48684c253f88",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
-    "integrations/codex/parser.mjs": "de6f77febc02c7790261e138b9be2a8cc96e46675e11d0505c340e77224c2cea",
+    "integrations/codex/parser.mjs": "e9188652ba13228f9c699405c4a8a7b93b306304fdf794cdc95d0ad5cf4b2ec1",
     "integrations/codex/session-source.mjs": "1341cc42eebf5a996be305f471393a717bfdd5eddd19fc3fd556fe8483fdfbc3",
     "integrations/codex/source.mjs": "6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580",
     "licenses/tiktoken-LICENSE": "1432b164b5be63a7fe11b89a5b5ca87a26153d0db1d6855cd89ef27c728f433b",
@@ -209,7 +209,7 @@
     "packaging/core-local/adapter-slot.mjs": "e23503656bdb502cb9235c6572f0b7c47224b7426f731a25159ccd7de80854c5",
     "packaging/core-local/capture-binding.mjs": "7de8e73119e91ed4eb135bf7f549270e40ad71040215f91e625d9f16f98bd5e8",
     "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
-    "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
+    "packaging/core-local/capture-codex-qualification.mjs": "225a2e83eaa0c1c8deba0c7532251dc4dda4297ff3c5eb42b8204c64fca1354c",
     "packaging/core-local/capture-dispatch.mjs": "7cec9b1b447945d2d65f39e32a433b7edeed957f6e8ca9a3dd8ba1201647f0e9",
     "packaging/core-local/capture-hook.mjs": "abbcef335586c15a2fbc23eb6566f7664638a7d410e9f41fa8242cf847509460",
     "packaging/core-local/capture-input.mjs": "25ba8e79874da395a8cd2dadaa19939359adb9aebd226a0988c137f2a29308d7",

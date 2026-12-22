@@ -1,0 +1,1029 @@
+[
+  {
+    "version": "0.167.1",
+    "binarySha256": "dd5bfdf19d794dcc6fb482d2d5a2d9fb31d11f6caa44b303bb72890d461e8a02",
+    "fingerprint": "890210284588c18252a66d89afd99cbbf94f697b6137ee2c7ea7ea247af6a285",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 12
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "phase",
+      "type"
+    ],
+    "moderation": {}
+  },
+  {
+    "version": "0.167.2",
+    "binarySha256": "a9672d0fa0dd8fcf8cad136fa0d056b914bc046f5ac3d78f4a5cf390655af56b",
+    "fingerprint": "890210284588c18252a66d89afd99cbbf94f697b6137ee2c7ea7ea247af6a285",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 12
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "phase",
+      "type"
+    ],
+    "moderation": {}
+  },
+  {
+    "version": "0.168.0",
+    "binarySha256": "a8cb58c528c76e7313d4a70294ec614757b0f4c7bf9683e11c88ecad8c3d421b",
+    "fingerprint": "890210284588c18252a66d89afd99cbbf94f697b6137ee2c7ea7ea247af6a285",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 12
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "phase",
+      "type"
+    ],
+    "moderation": {}
+  },
+  {
+    "version": "0.169.0",
+    "binarySha256": "b452ca20f838a8855a88a41050ee4a694033fff4ea3ecdad5633e6e0e8d13f2b",
+    "fingerprint": "1dc2aae2895b405f85dd07ffcae430b07db7e11f77ed70c48c71da27c6fe5c2e",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 11
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated"
+      ]
+    }
+  },
+  {
+    "version": "0.169.1",
+    "binarySha256": "105102da93472e8641b839554c7713849817943a09f76db3f4ea333fd67ce8b5",
+    "fingerprint": "1dc2aae2895b405f85dd07ffcae430b07db7e11f77ed70c48c71da27c6fe5c2e",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 11
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated"
+      ]
+    }
+  },
+  {
+    "version": "0.170.0",
+    "binarySha256": "880819aab735adcf16f36cd628940b9f1e652a36c01d10a5d32f83cc84902971",
+    "fingerprint": "41d6a71fa82bd009dc2f1bd0f05780b90144040b60d91f657998a1ece1ff715b",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated"
+      ]
+    }
+  },
+  {
+    "version": "0.171.0",
+    "binarySha256": "b76a027d6b210f9a8da7aaf321dd235c700f0ef7a794d4a5314b9af6c134f0f0",
+    "fingerprint": "9ff042fe11b567dab673c1623dfc3c9248c9a3cd3e20a43ce15db0cd5b74e2e8",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated"
+      ]
+    }
+  },
+  {
+    "version": "0.172.0",
+    "binarySha256": "ad83b94c093f0cdd8176a6bc8005a461bdf23a759863e157d40f562b8a9d664d",
+    "fingerprint": "9ff042fe11b567dab673c1623dfc3c9248c9a3cd3e20a43ce15db0cd5b74e2e8",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated"
+      ]
+    }
+  },
+  {
+    "version": "0.173.0",
+    "binarySha256": "fd23df981d9e8453e0ce40dd40017ea0d171bc46d78e47dde3ce793ee31d9d63",
+    "fingerprint": "9ff042fe11b567dab673c1623dfc3c9248c9a3cd3e20a43ce15db0cd5b74e2e8",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated"
+      ]
+    }
+  },
+  {
+    "version": "0.174.0",
+    "binarySha256": "3ad531ae35b6619a9a6545d8d337aefb6efe9a63c7595da813a2c1e837944c1f",
+    "fingerprint": "5518babcc48168b8e6daee5e1cf36db74e8587b4d53b75e09df4093b5fe62012",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.175.0",
+    "binarySha256": "fa832e9d70ff4dd36ae29ac1fa3bfa58f37d4a54e5c0ebfa7b05829bdadf28b0",
+    "fingerprint": "5518babcc48168b8e6daee5e1cf36db74e8587b4d53b75e09df4093b5fe62012",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.176.0",
+    "binarySha256": "55136c2cdc8689da641b14e1cc72809bc9b62db73559aff6dab6ce455bf3ac46",
+    "fingerprint": "ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.176.1",
+    "binarySha256": "a257079ee4923f2f920c720e461a1935be715741bd1b6080c51273f1735d980f",
+    "fingerprint": "ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.177.0",
+    "binarySha256": "42b62f90ba13d5ab88e4211b61af5b3bb0c7b2949fa2d5407f60953621c130b9",
+    "fingerprint": "ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.177.1",
+    "binarySha256": "601d7a778446c76f8d1df3521d5a72b4a302fd758785f07d533e6ae185230b40",
+    "fingerprint": "ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.177.3",
+    "binarySha256": "09896056e5ecc23fa753f5bc300cdde6bf0226f5d09aa2fe9f3e7271bfc72d5e",
+    "fingerprint": "ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 2
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.177.4",
+    "binarySha256": "3a06dba71debee8e224a2456767df20081b94478eae5341af05a8ba5f132885f",
+    "fingerprint": "ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.178.0",
+    "binarySha256": "fd1a66f8a2b9da897fab5da8918ed8fa34c821e16ab15c1ecf3dc82dce89d3f4",
+    "fingerprint": "01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 2
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.179.0",
+    "binarySha256": "edfc602904a8b44824d8741ee1c38574ba880734157e17181de72aa56deac316",
+    "fingerprint": "01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  },
+  {
+    "version": "0.180.0-alpha.28",
+    "binarySha256": "7b8f484b66a87d4c9d0fab5f07db1ae5807adec3a9210268a2e5b9a6c3bfa3bc",
+    "fingerprint": "1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656",
+    "rolloutSha256": "3847469e75dda9d71b6f2a216cc963d409a7b9bcde5fdb045b7119e9439b247d",
+    "rollout": {
+      "final": 2,
+      "two-turns": 4,
+      "partial-final": 3,
+      "resume": 4,
+      "interrupted": 1,
+      "tool": 2,
+      "hooks-recall": 2,
+      "compaction-before": 4
+    },
+    "answerFieldsSha256": "8d40a0dfca0f665ca2edd9c94c19cffd50f66c4dcd858f39d65ace6a75d977a8",
+    "answers": {
+      "plain": 2,
+      "commentary": 3,
+      "sequence": 10
+    },
+    "payloadKeys": [
+      "completed_at_ms",
+      "content_token_count",
+      "item",
+      "started_at_ms",
+      "thread_id",
+      "turn_id",
+      "type"
+    ],
+    "replyKeys": [
+      "content",
+      "id",
+      "moderation",
+      "phase",
+      "type"
+    ],
+    "moderation": {
+      "block": [
+        "display",
+        "moderated",
+        "promptWellbeingResults"
+      ],
+      "positive": [
+        "moderated"
+      ],
+      "negative": [
+        "moderated"
+      ],
+      "scored": [
+        "moderated",
+        "promptWellbeingResults"
+      ]
+    }
+  }
+]

@@ -214,15 +214,18 @@ installation only reads cache and does not generate schema or create cache state
 The A7 installer primes the actual native verdict in its disposable home before
 the first prompt, without modifying runtime qualification gates.
 
-## Installer 0.6.3 native format evidence
+## Native format evidence
 
-The five-marker profile and five distinct fingerprints cover native
-0.160.1–0.167.2 snapshots. Frozen historical fixtures are unchanged; test
+The five-marker profile and twelve distinct fingerprints cover native
+0.160.1–0.179.0 snapshots and the test build 0.180.0-alpha.28.
+Frozen historical fixtures are unchanged. Test
 loaders replace only their marker arrays. The registry change invalidates
 both old qualified and old changed verdicts. An observing hook schedules
 qualification and stays closed; later eligible hooks run after success.
-Creators 0.163.0, 0.164.0, 0.165.0, 0.166.0, 0.167.0 and 0.167.2 are seeded
-from native rollout evidence.
+The seeded creators include the [20 tested versions](test/fixtures/answer-fields.json)
+from 0.167.1 through 0.179.0 and the test build.
+Replies that the service hid, blocked or replaced are not saved.
+If an older writer omits the mark, the reply looks like an ordinary answer.
 
 [The native probe](../../scripts/probe-codex-rollout.mjs) enforces a fresh
 loopback-only network namespace before native execution. Each of 0.163.0,

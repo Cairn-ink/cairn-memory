@@ -161,8 +161,8 @@ for (const version of versions) test(`Q01–Q04 ${version}: strict markers, exac
 test('Q04/Q05 accepted dynamic tool definitions stay nonconversation; unknown creators still need proof', () => {
   const header = version => Buffer.from(JSON.stringify({ type: 'session_meta', payload: { cli_version: version, history_mode: 'paginated', id: 's', source: 'cli' } }));
   for (const version of versions) assert.equal(verifyHeader(header(version), 's'), FORMAT);
-  assert.throws(() => verifyHeader(header('0.168.0'), 's'), /creator_unqualified/);
-  assert.equal(verifyHeader(header('0.168.0'), 's', { qualifiedCreatorVersion: '0.168.0' }), FORMAT);
+  assert.throws(() => verifyHeader(header('0.999.0'), 's'), /creator_unqualified/);
+  assert.equal(verifyHeader(header('0.999.0'), 's', { qualifiedCreatorVersion: '0.999.0' }), FORMAT);
   const context = { sessionId: 's', wireSessionId: 'a'.repeat(64), epoch: 0, start: 0, end: 1 };
   assert.equal(parseLine(Buffer.from(JSON.stringify({ type: 'dynamic_tools_updated', payload: { tools: [{ description: 'Synthetic tool definitions.' }] } })), context).reason, 'non_conversation');
   for (const type of ['hook_started', 'hook_completed', 'context_compacted'])

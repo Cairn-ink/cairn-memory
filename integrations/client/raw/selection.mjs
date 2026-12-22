@@ -40,6 +40,8 @@ export function selection(owner,input,state,policy) {
     },
     async string(path) {
       if (atText(path) || input.client==='claude-code' && atContent(path)) {
+        // Codex writes moderation first. Content before it still follows the usual scratch path.
+        if (policy.omitText?.({ fields, kinds, unknown, present })) return false;
         if (candidate) refuse('unsupported_format');
         candidate = await owner.create();
         if (block && atText(path)) block.hasText = true;
