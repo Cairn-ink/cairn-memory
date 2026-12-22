@@ -50,6 +50,8 @@ export interface VectorCandidates {
       complete: boolean;
       /** Sum of ANN statement limits and row counts before JavaScript filtering. */
       pool?: { requested: number; returned: number };
+      /** How many forget-fact vectors the query left out because another fact already hides every row they would. A count only. */
+      coveredFacts?: number;
     };
   }>;
 }
