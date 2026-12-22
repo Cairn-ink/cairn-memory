@@ -62,23 +62,62 @@ export function float4Text(value) {
  * normalized). Each element is written by float4Text, so PostgreSQL reads the same float4 values it read from
  * JSON.stringify of the normalized vector, from about two thirds of the text. It is built from one fact at a time,
  * so no string per fact outlives this call. Returns null when no fact has an embedding.
+ *
+ * An entry with an exemption time is left out when an entry with none (null, not "infinity") has the same namespace
+ * text and the same embedding text. The query reads vector_facts only in the suppression EXISTS, where the
+ * exemption can only narrow what an entry hides, so the entry without one already hides every row the other
+ * would: the result is the same for any data. A dual-write forget stores exactly such a pair (the core fact with
+ * no exemption, the legacy row with its creation time). Entries without an exemption are always sent.
  * @param {readonly { fact: import("../../core/src/index.mjs").SuppressionFact }[]} facts
+ * @param {{ covered?: number }} [stats] receives how many entries were left out that way (a count only)
  * @returns {string | null}
  */
-export function factVectorsJson(facts) {
-  /** @type {string[]} */
+export function factVectorsJson(facts, stats) {
+  /** @type {(string | null)[]} */
   const parts = [];
+  /** Entries with a vector: where their embedding text sits in parts, and whether they carry an exemption time. */
+  /** @type {{ index: number, key: string, length: number, timed: boolean }[]} */
+  const vectors = [];
+  /** @type {Map<string, number[]>} entries without an exemption time, by namespace and embedding start */
+  const open = new Map();
   for (const { fact } of facts) {
     if (fact.kind !== "text" || fact.mode !== "full" || fact.text.embedding == null) continue;
     const vector = fact.text.embedding;
     // Normalize before the float32 cast so narrow but nonzero facts retain their direction.
     const norm = Math.hypot(...vector);
-    parts.push(JSON.stringify({ namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
-      exempt_after_us: fact.explicitSaveExemptAfterUs ?? null,
-      embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
-        ? `[${vector.map(x => float4Text(x / norm)).join(",")}]` : null }));
+    const namespace = fact.namespace == null ? null : JSON.stringify(fact.namespace);
+    const exempt = fact.explicitSaveExemptAfterUs ?? null;
+    const embedding = vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
+      ? `[${vector.map(x => float4Text(x / norm)).join(",")}]` : null;
+    if (embedding !== null) {
+      // A bucket only: the whole embedding text is compared below.
+      const key = JSON.stringify([namespace, embedding.length, embedding.slice(0, 64)]);
+      vectors.push({ index: parts.length, key, length: embedding.length, timed: exempt !== null });
+      if (exempt === null) {
+        const same = open.get(key);
+        if (same) same.push(parts.length);
+        else open.set(key, [parts.length]);
+      }
+    }
+    parts.push(JSON.stringify({ namespace, exempt_after_us: exempt, embedding }));
   }
-  return parts.length ? `[${parts.join(",")}]` : null;
+  // The embedding text needs no JSON escaping, so it sits verbatim at the end of its entry: ..."embedding":"<text>"}
+  const embeddingText = (/** @type {number} */ index, /** @type {number} */ length) => {
+    const part = /** @type {string} */ (parts[index]);
+    return part.slice(part.length - 2 - length, part.length - 2);
+  };
+  let covered = 0;
+  for (const { index, key, length, timed } of vectors) {
+    if (!timed) continue;
+    const text = embeddingText(index, length);
+    if (open.get(key)?.some(other => embeddingText(other, length) === text)) {
+      parts[index] = null;
+      covered++;
+    }
+  }
+  if (stats) stats.covered = covered;
+  const sent = parts.filter(part => part !== null);
+  return sent.length ? `[${sent.join(",")}]` : null;
 }
 
 /** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & import("./delivery-sources.mjs").DeliveryOptions & {textMarks?: boolean, allowNonNullNamespace?: boolean}} [options]
@@ -223,7 +262,8 @@ export function createPostgresMemoryCandidates(options = {}) {
           if (!embedded) return { rows: [], coverage: { eligible, embedded, complete: eligible === 0 } };
 
           // Every page and mode sends the same fact vectors: build their JSON text once per request.
-          const vectorFactsJson = factVectorsJson(facts);
+          const vectorStats = { covered: 0 };
+          const vectorFactsJson = factVectorsJson(facts, vectorStats);
           const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
           const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
@@ -387,6 +427,7 @@ export function createPostgresMemoryCandidates(options = {}) {
             coverage: {
               eligible, embedded, complete,
               ...(poolRequested > 0 && { pool: { requested: poolRequested, returned: poolReturned } }),
+              ...(vectorStats.covered > 0 && { coveredFacts: vectorStats.covered }),
             },
             rows: result,
           };
