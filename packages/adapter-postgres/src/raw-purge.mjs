@@ -9,6 +9,7 @@ import { appliedTextAtVersion } from "../../core/src/raw-corrections/applied.mjs
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
+import { sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
@@ -28,13 +29,16 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
-/** @typedef {Pick<RawOptions, "fingerprintKeys"> & {forgetTexts?: ForgetFactTexts,
+/** @typedef {Pick<RawOptions, "fingerprintKeys" | "keepSiblingMemories"> & {forgetTexts?: ForgetFactTexts,
  *   scanFingerprints?: RawScanFingerprints}} FactOptions */
-/** @typedef {Pick<RawFactVerdictOptions, "fingerprintKeys" | "throwOnKeyFailure">} ReadKeys */
+/** @typedef {Pick<RawFactVerdictOptions, "fingerprintKeys" | "throwOnKeyFailure"> &
+ *   Pick<RawOptions, "keepSiblingMemories">} ReadKeys */
 /** @typedef {{id: string, content: string, occurred_at?: string, normalized_empty?: true,
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 /** @typedef {(message: LedgerMessage) => Promise<boolean>} LedgerMatch */
-/** @typedef {(source: MessageAddress & {content: string, occurredAtMs: number | null}) => Promise<boolean>} SourceMatch */
+/** @typedef {(source: MessageAddress & {content: string, occurredAtMs: number | null}, positiveOnly?: boolean) => Promise<boolean>} SourceMatch */
+/** @typedef {(source: MessageAddress & {content: string}) => boolean} SiblingSources */
+/** @typedef {{memoryId?: string, says: (text: string) => Promise<boolean>}} ForgottenText */
 /** @typedef {(sources: readonly MessageAddress[]) => Promise<number>} RecordDenials */
 
 const HOSTED_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
@@ -292,6 +296,44 @@ export function refusedImportSourceFilter(scope, facts, fingerprintKeys) {
   };
 }
 
+/** Compare a memory's text with forgotten texts exactly as a Raw message is compared. An uncertain result counts as a match.
+ * @param {readonly StoredFact[]} facts @param {SourceMatch} [denies] The filter made from these facts.
+ * @returns {ForgottenText | undefined} */
+export function forgottenText(facts, denies) {
+  if (!denies) return undefined;
+  const fact = facts.length === 1 ? facts[0].fact : undefined;
+  return { memoryId: fact?.kind === "text" ? fact.sourceMemory?.id : undefined,
+    says: text => denies({ client: "", sessionId: "", messageId: "", content: text, occurredAtMs: null }) };
+}
+
+/** Different sentences with at least four letters, so list numbers and short interjections do not count.
+ * @param {string} text */
+function countSentences(text) {
+  return new Set(text.normalize("NFKC").split(/[.!?。](?![A-Za-z0-9])|[\r\n]/u).map(normalizeForHash)
+    .filter(sentence => (sentence.match(/\p{L}/gu)?.length ?? 0) >= 4)).size;
+}
+
+/** The messages a forget must not deny, because other memories can cite them for the rest of what they say.
+ * The forgotten memory cites such a message itself, from the conversation this forget withholds anyway,
+ * and the message has more sentences than the forgotten text.
+ * @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts
+ * @returns {Promise<SiblingSources | undefined>} */
+async function siblingSources(query, scope, facts) {
+  const fact = facts.length === 1 ? facts[0].fact : undefined;
+  if (scope.namespace !== null || fact?.kind !== "text" || !fact.sourceMemory) return undefined;
+  const { rows } = await query(`SELECT m.text, r.client, r.session_id, r.message_id
+    FROM memories m JOIN core_memory_receipts r ON r.user_id = m.user_id AND r.memory_id = m.id
+    WHERE m.user_id = $1 AND m.id = $2 AND r.forgotten_at IS NULL AND r.session_id = m.source_session_id
+      AND (${sourceAddressClientPredicates("r.client", "m.source_client", "r.session_id").join(" OR ")})`,
+  [scope.owner, fact.sourceMemory.id]);
+  if (!rows.length) return undefined;
+  const forgotten = countSentences(rows[0].text);
+  return ({ client, sessionId, messageId, content }) => rows.some(row =>
+    row.session_id === sessionId && row.message_id === messageId && (row.client === client ||
+      (sessionId.startsWith("mcp-save:") && (row.client === "mcp") !== (client === "mcp")))) &&
+    countSentences(content) > forgotten;
+}
+
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
  * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
 export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
@@ -299,8 +341,9 @@ export async function denyWithheldRawText(query, scope, facts, keys, record, for
     ...keys, scanFingerprints, verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
   });
   if (!denies) return 0;
-  const raw = await scanRawText(query, scope, { denies, record });
-  const ledger = await scrubLedger(query, scope, [], { denies, record });
+  const keeps = keys.keepSiblingMemories ? await siblingSources(query, scope, facts) : undefined;
+  const raw = await scanRawText(query, scope, { denies, keeps, record });
+  const ledger = await scrubLedger(query, scope, [], { denies, keeps, record });
   return raw.denied + ledger.denied;
 }
 
@@ -308,7 +351,7 @@ export async function denyWithheldRawText(query, scope, facts, keys, record, for
  * @param {FactOptions} options @param {RawSourceTuple[]} [deletedSources]
  * @param {MessageAddress[]} [ledgerSources] */
 export async function purgeRawText(query, scope, facts, options, deletedSources, ledgerSources) {
-  if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, ledgerChanged: false, denied: false };
+  if (!facts.length) return { rawDeleted: 0, ledgerBlanked: 0, ledgerChanged: false, denied: false, forgotten: undefined };
   const keys = await options.fingerprintKeys?.(scope.owner) ?? [];
   const signers = () => keys.map(({ key }) => key);
   const grams = options.forgetTexts && await verifyForgetGrams(facts, signers(), options.forgetTexts);
@@ -323,16 +366,17 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   const matchesForget = matchForget && (({ content, legacy_fingerprint }) => matchForget(content, legacy_fingerprint));
   const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints,
     verifyGrams: grams && (() => Promise.resolve(grams)) });
+  const keeps = options.keepSiblingMemories ? await siblingSources(query, scope, facts) : undefined;
   // Preserve an archived visible verdict if physical erasure removes the row before the ledger scan.
   /** @type {Set<string>} */
   const visibleBeforePurge = new Set();
   /** @type {Map<string, string>} */
   const deletedOriginals = new Map();
   const { rawDeleted, denied } = await scanRawText(query, scope,
-    { matches, matchesForget, denies, deletedSources, visibleBeforePurge, deletedOriginals });
+    { matches, matchesForget, denies, keeps, deletedSources, visibleBeforePurge, deletedOriginals });
   const { denied: ledgerDenied, ...scrubbed } = await scrubLedger(query, scope, [],
-    { matches, matchesForget, ledgerSources, denies, visibleBeforePurge, deletedOriginals });
-  return { rawDeleted, ...scrubbed, denied: denied + ledgerDenied > 0 };
+    { matches, matchesForget, ledgerSources, denies, keeps, visibleBeforePurge, deletedOriginals });
+  return { rawDeleted, ...scrubbed, denied: denied + ledgerDenied > 0, forgotten: forgottenText(facts, denies) };
 }
 
 /** @param {MessageAddress} address */
@@ -340,11 +384,20 @@ function addressKey({ client, sessionId, messageId }) {
   return JSON.stringify([client, sessionId, messageId]);
 }
 
+/** @param {Parameters<SourceMatch>[0]} source @param {LedgerMessage} message
+ * @param {{matchesForget?: LedgerMatch, denies?: SourceMatch, keeps?: SiblingSources}} options */
+async function deniesSource(source, message, { matchesForget, denies, keeps }) {
+  const matched = await matchesForget?.(message) ?? false;
+  if (!keeps?.(source)) return matched || await denies?.(source) || false;
+  // A proven match is the forgotten sentence, and the message says more. An uncertain one still denies it.
+  return !matched && !!denies && await denies(source) && !await denies(source, true);
+}
+
 /** @param {Query} query @param {Scope} scope
- * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, denies?: SourceMatch, record?: RecordDenials,
+ * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, denies?: SourceMatch, keeps?: SiblingSources, record?: RecordDenials,
  *   deletedSources?: RawSourceTuple[], visibleBeforePurge?: Set<string>, deletedOriginals?: Map<string, string>}} options */
 async function scanRawText(query, scope, {
-  matches, matchesForget, denies, record = sources => denyForgottenSources(query, scope, sources),
+  matches, matchesForget, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
   deletedSources, visibleBeforePurge, deletedOriginals,
 }) {
   let rawDeleted = 0;
@@ -371,7 +424,7 @@ async function scanRawText(query, scope, {
         for (const version of rawTextVersions(row)) {
           if (matches && !await matches(version)) continue;
           purge = !!matches;
-          if (await matchesForget?.(version) || await denies?.(version)) {
+          if (await deniesSource(version, version, { matchesForget, denies, keeps })) {
             deny = true;
             break;
           }
@@ -468,10 +521,10 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
 
 /** @param {Query} query @param {Scope} scope @param {readonly Session[]} sessions
  * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, messageIds?: Map<string, Set<string>>,
- *   ledgerSources?: MessageAddress[], denies?: SourceMatch, record?: RecordDenials, visibleBeforePurge?: Set<string>,
+ *   ledgerSources?: MessageAddress[], denies?: SourceMatch, keeps?: SiblingSources, record?: RecordDenials, visibleBeforePurge?: Set<string>,
  *   deletedOriginals?: Map<string, string>}} [options] */
 export async function scrubLedger(query, scope, sessions, {
-  matches, matchesForget, messageIds, ledgerSources, denies, record = sources => denyForgottenSources(query, scope, sources),
+  matches, matchesForget, messageIds, ledgerSources, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
   visibleBeforePurge, deletedOriginals,
 } = {}) {
   const targets = JSON.stringify(sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId })));
@@ -524,9 +577,9 @@ export async function scrubLedger(query, scope, sessions, {
           const selected = messageIds ? ids?.has(messageId) : !matches || await matches(message) ||
             (digest !== undefined && digest === await sha256Hex(message.content));
           if (selected && denies && message.content !== "" && pgText(messageId) && messageId &&
-              !visibleBeforePurge?.has(addressKey(source)) && (await matchesForget?.(message) || await denies({
+              !visibleBeforePurge?.has(addressKey(source)) && await deniesSource({
                 ...source, content: message.content, occurredAtMs: metadata?.[index]?.occurredAtMs ?? null,
-              }))) (denialOnly ? withheld : beforeBlank).push(source);
+              }, message, { matchesForget, denies, keeps })) (denialOnly ? withheld : beforeBlank).push(source);
           if (denialOnly) continue;
           if (selected) {
             if (message.content !== "") {

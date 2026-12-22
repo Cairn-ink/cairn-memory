@@ -56,10 +56,11 @@ export interface SuppressionStore {
    * exact digests. The service also checks sentence runs for legacy SHA passage facts.
    * When `candidates.passages` is omitted, only owner
    * and namespace scope the text facts. Client, session and time candidates govern
-   * `blockedSession` and `blockedMessages`.
+   * `blockedSession` and `blockedMessages`. `candidates.edit` marks an edit of a visible memory:
+   * a conversation withheld only because another of its memories was forgotten does not block it.
    * Uncertain or unbounded → throws ineligible (fail closed).
    */
-  snapshot(tx: Tx, scope: Scope, candidates: { client?: string; sessionId?: string; occurredAtMs?: ReadonlyArray<number | null>; passages?: readonly PassageFingerprint[] }): Promise<SuppressionSnapshot>;
+  snapshot(tx: Tx, scope: Scope, candidates: { client?: string; sessionId?: string; occurredAtMs?: ReadonlyArray<number | null>; passages?: readonly PassageFingerprint[]; edit?: boolean }): Promise<SuppressionSnapshot>;
   /**
    * Checks a receipt against source withholding and tombstones. Before a capture archives its
    * admitted source, the optional message supplies the evidence to check when a Raw row is absent.

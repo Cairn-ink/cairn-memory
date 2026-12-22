@@ -161,9 +161,38 @@ SELECT id, kind, origin, client, session_id, text_hash, text_hmac, key_id,
   redaction_version, embedding::text AS embedding, shingles,
   floor(EXTRACT(EPOCH FROM window_start) * 1000) AS start_ms,
   ceil(EXTRACT(EPOCH FROM window_end) * 1000) AS end_ms,
-  trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us
+  trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us,
+  to_jsonb(suppressions) ->> 'subject_kind' AS subject_kind
 FROM suppressions WHERE user_id = $1
 ```
+
+Forgetting one memory withholds its conversation's Raw messages, later captures,
+and cards, but keeps the conversation's other memories. This needs a nullable
+`subject_kind text` column that the host adds to `suppressions`. With it,
+`eraseSessions` writes the conversation's session row with origin `forget` and
+subject `memory`. A session row with any other origin or subject, or none,
+withholds the whole conversation, memories included. So does every row written
+before the column exists. An engine without this rule also reads the marked row
+that way, so upgrade every reader before a writer starts marking rows. A forget
+never narrows an earlier whole-conversation row. A conversation later proven to
+be a fork gets the same kind of row as the one it continues. A marked row has no
+core fact form. The helper returns its ID in `uncopyable`, and the live read
+union keeps applying it.
+
+Before it marks a conversation, a forget compares each of its other memories with
+the forgotten text, the way it compares a Raw message. A memory that says the
+forgotten text too, or that cannot be compared, gets an `identity` fact and is
+hidden. These facts are not in the `facts` that core passes to `onForget`. When
+there is no text to compare with, the row covers the whole conversation.
+
+A forget also denies every message whose text matches the forgotten memory, which
+hides all memories that cite the message. Set `keepSiblingMemories: true` on both
+`createPostgresSuppressionStore` and `createPostgresRawPorts` to keep the ones that
+only share a message with it. The exception applies to a message that the forgotten
+memory cites from its own conversation, when the match is certain and the message
+has more sentences than the forgotten text. The message itself is still deleted.
+Every other match denies its message as before, and earlier denials stay. The
+default is off.
 
 The helper returns validated facts with the supplied owner and `actionId: "legacy"`.
 The copy supplies storage IDs and epochs. A read matches a legacy edit by

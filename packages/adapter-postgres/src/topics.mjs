@@ -179,7 +179,7 @@ async function hostedTopicFactParams(query, owner, visibility, unfiledOnly, text
     if (fact.kind === "identity") {
       identities.push({ id: fact.memoryId, through_revision: fact.throughRevision ?? null });
     } else if (fact.kind === "session" && "sessionId" in fact.session) {
-      sessions.push({ client: fact.session.client, session_id: fact.session.sessionId });
+      if (!stored.rawOnly) sessions.push({ client: fact.session.client, session_id: fact.session.sessionId });
     } else {
       residual.add(stored);
     }
