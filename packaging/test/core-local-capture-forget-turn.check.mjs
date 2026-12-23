@@ -282,6 +282,8 @@ test('claude-code: where a turn begins', supported, async () => {
     ['the ID changed before a note', s.ask('a', 'Ask a') + s.call('b', 'inspect_memory') + note('b', 'Base directory', { isMeta: true }) + forget('b', 'Answer a'),
       [['out', ...both('a')]]],
     ['a command is sent while the tool that forgets runs', s.ask('a', 'Ask a') + forget('b', 'Answer a') + note('b', tidy) + s.say('b', 'Answer b'), [['out', ...both('a')], ['saved', 'Answer b']]],
+    ['a background task ends while the tool that forgets runs', s.ask('a', 'Ask a') + forget('b', 'Answer a') + note('b', '<task-notification>done</task-notification>') + s.say('b', 'Answer b'),
+      [['out', ...both('a')], ['saved', 'Answer b']]],
     ['a command that forgets is sent while a tool runs', s.ask('a', 'Ask a') + s.call('b', 'inspect_memory') + s.say('b', 'Answer a') + note('b', tidy) + forget('b', 'Answer b'),
       [['saved', ...both('a')], ['out', 'Answer b']]],
     ['a command has two records', note('a', tidy) + note('a', '<command-message>tidy</command-message>') + forget('a', 'Answer a'), [['out', 'Answer a']]],
@@ -377,13 +379,20 @@ test('codex: a message in a form of a later Codex counts in a turn that is left 
   const said = { type: 'UserMessage', content: [{ type: 'text', text: 'Later' }] };
   const envelope = change => { const row = JSON.parse(item('a', said)); change(row); return line(row); };
   for (const [name, message, expected] of [['a record', envelope(row => { row.type = 'later'; }), 1], ['an event', envelope(row => { row.payload.type = 'later'; }), 1],
-    ['an item', envelope(row => { row.payload.item.type = 'LaterMessage'; }), 1], ['a message that can be read', item('a', said), 0]]) {
+    ['an item', envelope(row => { row.payload.item.type = 'LaterMessage'; }), 1], ['a part', item('a', { type: 'UserMessage', content: [{ type: 'later' }] }), 1],
+    ['a message that can be read', item('a', said), 0]]) {
     const s = await session(t, 'codex'), counter = join(s.directory, 'format-skips.json');
     await s.write(event('task_started', 'a'), message, s.call('a', 'correct_memory'), s.say('a', 'Answer a'), s.end('a'), event('task_started', 'b'), s.say('b', 'Answer b'), s.end('b'), plain(s, 'c'));
     assert.deepEqual(await s.hook('c'), { status: 'progress' });
     assert.deepEqual(s.saved(), [...(expected ? [] : ['Answer b']), ...both('c')], name);
     assert.equal(JSON.parse(await readFile(counter, 'utf8').catch(() => '{"count":0}')).count, expected, name);
   }
+  // The person says something else in the same turn, and that can be read.
+  const s = await session(t, 'codex');
+  await s.write(event('task_started', 'a'), envelope(row => { row.type = 'later'; }), item('a', said), s.call('a', 'correct_memory'), s.end('a'), event('task_started', 'b'), s.say('b', 'Answer b'), s.end('b'));
+  assert.deepEqual(await s.hook('b'), { status: 'progress' });
+  assert.deepEqual(s.saved(), ['Answer b']);
+  assert.equal(JSON.parse(await readFile(join(s.directory, 'format-skips.json'), 'utf8')).count, 1);
 });
 
 test('claude-code: around a turn that is left out, the output of a Cairn skill still is not saved', supported, async t => {
