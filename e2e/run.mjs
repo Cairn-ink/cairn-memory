@@ -141,6 +141,14 @@ const editor = (program, count) => server(program, async api => {
   return { words };
 });
 
+// After Codex its background program keeps the store open for a while. Setup says so, and asks to try again in a minute or two.
+async function patient(again, who) {
+  let last = await again(); const began = Date.now();
+  if (last.code === 2 && /store is in use/u.test(last.text)) console.log(`${who} busy: ${last.text.slice(-420)}`);
+  while (last.code === 2 && /store is in use/u.test(last.text) && Date.now() - began < 300000) { await sleep(20000); last = await again(); }
+  if (Date.now() - began > 1000) console.log(`${who} waited ${Math.round((Date.now() - began) / 1000)} s, then exit ${last.code}`);
+  return last;
+}
 const flags = mode === 'cloud' ? ['--cloud', '--endpoint', service.url, '--no-browser', '--client', 'codex'] : ['--local'];
 let early; const before = [];
 if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.env.PROBE_EARLIER)) {
@@ -162,9 +170,9 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
       return text;
     };
     const told = await look('after the first run of the earlier installer');
-    if (!told.includes('Local cutover active')) {
+    if (!told.includes('Local cutover active') && !process.env.PROBE_ONCE) {
       // The first run can stay on the former engine. This is what a person does then.
-      const again = await setup({ ...old }, 'setup', ...flags, '--lang', 'en'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
+      const again = await patient(() => setup({ ...old }, 'setup', ...flags, '--lang', 'en'), 'EARLIER'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
       if (again.text.includes('local-cutover --confirm')) { const last = await setup({ ...old }, 'local-cutover', '--confirm', '--lang', 'en'); console.log(`EARLIER confirm: exit ${last.code} ${last.text.slice(0, 1200)}`); }
       console.log('EARLIER hooks now ' + await approve(launcher).catch(error => clean(error.message)));
       await look('after the second run of the earlier installer');
@@ -194,7 +202,8 @@ async function stopServers() {
 const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(root) && !line.includes('run.mjs')).map(line => '  ' + clean(line.trim()).slice(0, 230)).join('\n');
 
 // Local mode without --client: with it, a first install gets the former engine.
-let first = await setup('setup', ...flags, '--lang', 'en');
+const newer = () => setup('setup', ...flags, '--lang', 'en');
+let first = asked === 'next' ? await patient(newer, 'NOW') : await newer();
 if (asked === 'next') console.log('NOW says ' + first.text.slice(-2600));
 if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(first.text)) {
   // The terminal is closed. Its background server goes on, and with it the memory tools of the earlier engine.
@@ -209,7 +218,7 @@ if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(firs
   }
 }
 // An upgrade of the local engine is prepared first. The person confirms it with a command that setup names.
-if (asked === 'upgrade' && first.code === 0 && first.text.includes('local-cutover --confirm')) { first = await setup('local-cutover', '--confirm', '--lang', 'en'); console.log(`CONFIRM exit ${first.code} ${first.text.slice(0, 700)}`); }
+if (['upgrade', 'next'].includes(asked) && first.code === 0 && first.text.includes('local-cutover --confirm')) { first = await setup('local-cutover', '--confirm', '--lang', 'en'); console.log(`CONFIRM exit ${first.code} ${first.text.slice(0, 700)}`); }
 report.setup = first.code; console.log(`SETUP ${mode} exit ${first.code}`); if (first.code !== 0) console.log(first.text.slice(-1800));
 if (mode === 'local') { report.engine = first.text.includes('ready on the current local engine') || (await setup('status', '--lang', 'en')).text.includes('Local cutover active') ? 'current' : 'former'; console.log('ENGINE', report.engine); if (report.engine === 'former') console.log(first.text.slice(-1500)); }
 report.hooks = await approve(launcher).catch(error => clean(error.message)); console.log('HOOKS', report.hooks);

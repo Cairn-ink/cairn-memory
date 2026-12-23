@@ -128,7 +128,7 @@ jobs:
   # What CI runs last on its Macs: the whole setup test, natively. After the two others, so that one machine is enough.
   setup:
     name: setup tests on macOS
-    if: always() && github.ref_name == 'ci/mac-codex-next'
+    if: always() && github.ref_name == 'ci/mac-codex-setup'
     needs: run
     runs-on: macos-15-intel
     timeout-minutes: 75
@@ -170,7 +170,7 @@ jobs:
       max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 1 }}
       matrix:
         os: ${{ fromJSON((github.ref_name == 'ci/mac-codex-linux' || github.ref_name == 'ci/mac-codex-cut') && '["ubuntu-latest"]' || (github.ref_name == 'ci/mac-codex-mac' || github.ref_name == 'ci/mac-codex-next') && '["macos-15-intel"]' || '["macos-latest"]') }}
-        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-cut' && '["local"]' || github.ref_name == 'ci/mac-codex-linux' && '["local", "upgrade", "next", "cloud"]' || github.ref_name == 'ci/mac-codex-next' && '["next", "cloud-next"]' || '["next", "cloud-next", "local", "upgrade", "cloud"]') }}
+        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-cut' && '["local"]' || github.ref_name == 'ci/mac-codex-linux' && '["local", "upgrade", "next", "cloud"]' || github.ref_name == 'ci/mac-codex-next' && '["next", "once-next"]' || '["next", "cloud-next", "local", "upgrade", "cloud"]') }}
     env:
       # A terminal that is closed so many seconds after the answer, while the reply is being saved.
       PROBE_CUT: ${{ github.ref_name == 'ci/mac-codex-cut' && '0.4,0.8,1.2,1.6,2,2.5,3' || '' }}
@@ -210,7 +210,7 @@ jobs:
           path: before
       - name: programs
         run: |
-          claude=(); [ '${{ matrix.mode }}' != next ] || claude=(@anthropic-ai/claude-code@2.1.357)
+          claude=(); case '${{ matrix.mode }}' in next|once-next) claude=(@anthropic-ai/claude-code@2.1.357);; esac
           npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 ${claude[@]+"${claude[@]}"} | tail -1
           mkdir -p "$RUNNER_TEMP/earlier"
           case '${{ matrix.mode }}' in
@@ -232,11 +232,13 @@ jobs:
           case '${{ matrix.mode }}' in
             upgrade) ;;
             next) export PROBE_SHORT=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude"; "$PROBE_CLAUDE" --version;;
+            # Set up once with the earlier release, and then this one.
+            once-next) export PROBE_SHORT=1 PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude";;
             cloud-next) export PROBE_SHORT=1;;
             *) export CAIRN_SETUP_NPM_CACHE="$RUNNER_TEMP/engine-cache" CAIRN_SETUP_NPM_OFFLINE=1;;
           esac
-          others=(); if [ "$RUNNER_OS" = macOS ]; then others=("homebrew=$(brew --prefix)/bin/codex" "extension=$RUNNER_TEMP/extension/codex"); fi
-          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/cairn-ink-memory-*.tgz ${{ matrix.mode }} "$RUNNER_TEMP/tools/node_modules/.bin/codex" "$RUNNER_TEMP/report.json" ${others[@]+"${others[@]}"}
+          MODE='${{ matrix.mode }}'; others=(); if [ "$RUNNER_OS" = macOS ]; then others=("homebrew=$(brew --prefix)/bin/codex" "extension=$RUNNER_TEMP/extension/codex"); fi
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/cairn-ink-memory-*.tgz "${MODE#once-}" "$RUNNER_TEMP/tools/node_modules/.bin/codex" "$RUNNER_TEMP/report.json" ${others[@]+"${others[@]}"}
       - name: details
         if: always()
         run: cat "$RUNNER_TEMP/report.json" || true
