@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "5c9a8767f1d5cfaf065381ba5cbec03787da491ec9853df59b24d3aeee1979ab",
-  "bytes": 1514440,
+  "sha256": "a88288ca9d71ce1bc523ed0960f9afae5c5e0e2e72441c61cbe39398dc9f322d",
+  "bytes": 1515876,
   "files": [
     "LICENSE",
     "README.md",
@@ -630,9 +630,9 @@
     "integrations/client/file-lock.mjs": "42535bd8d6d96e89819e2669c7c671f1136fb753c3ffd2153919f3eb3c8e46b6",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
     "integrations/client/hosted-contract.mjs": "f44b7fb2595d367fd61f403a21d3698afa69db75dab0a3edb1e575a21c73168c",
-    "integrations/client/hosted-schemas.mjs": "18613252e07d4ccd2c5341bdb585ae9582d42cb285d43181ba736cafc91a543c",
+    "integrations/client/hosted-schemas.mjs": "df86bef894d51afdd0da093777baf7f0454a775b308c5e34df3e99bd9d7057c2",
     "integrations/client/pairing.mjs": "46a3cc1bb1e88ad1ab06c0096fb9c1dbee0d34b19b4c1435c9c07b496065af3c",
-    "integrations/client/private-state.mjs": "14a576ec9f24c568e15cefff540f3771ecb2b974248ef73b4cee5124c83c365e",
+    "integrations/client/private-state.mjs": "f6dd63ad9e117ad313ad064f976949d48a27177046e46ef061d07eb32a499cfa",
     "integrations/client/raw/bounds.mjs": "0a59bb7b9655ab3fe8a90704c4cb2f6cb802beb7d5e70c19561eaaffc8ff61f2",
     "integrations/client/raw/local-process.mjs": "644e65560c883018244c4fee126cb92a399128c1c62116ad68bb79574abcb764",
     "integrations/client/raw/local-reply.mjs": "ec1cd9df94a594e2a31adc4ab7e00abd92697fab5f6f6ccf34a15e65e1b10a91",
@@ -705,7 +705,7 @@
     "core/context-read-moc.mjs": "2fe6ea129032c8b3ac989f89ea62c1a52a354e8e7bc384e0b7ee97625c092b6b",
     "adapters/mcp/context-read-sources-configuration.mjs": "30ef10d974b11902e974a8d9ed87d2c45d58710e571ee89e7477231c8fd59630",
     "adapters/mcp/context-read-sources-tools.mjs": "66ea8eb368612b205f34530dac4c1db79467760a9cd272246c72acb53c9776cd",
-    "docs/limitations.md": "71ffd20dd2a602370ae4302bfde92f8234f7b8674d1eef8865e1a5cdfa26ef59",
+    "docs/limitations.md": "afaca5b61513406c16bca3a43b0b5d8a3f4ec3f7ad6b15df8031f812d1068908",
     "core/card-current-input.mjs": "bc7207aeffceb667e6bd5c50808f08b259f70556d48d8cd11b3a50d4810618f1",
     "core/card-current-schema.mjs": "08cd3274d796ef2c3cad876c174a084bc43933447c96cbb50879ce6d4e99932d",
     "core/card-current-storage.mjs": "ea8c99510582727f201a13d07564580b3dba5bc38d7822cc2b1f80ca13c08d7c",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "968ca05fdbf8e6ceeb1b240eac0df61dcf76d42e43e45eacb6ad5472133512cd"
+    "engine-build.json": "3396218b7e47725c6e6cf46249487ec2a30c75cbabf70d98e53587ce3cb512e1"
   }
 }

@@ -151,7 +151,7 @@ const durabilityRuntimeChanges = new Map([
     // Host containers may be readable or aliased; state files remain private.
     previousReadableContainer: 'df7adad56c4a0e40d072a69f4f67ccd62ec3e9b7970327443fb114f5a4715dff',
     // Host roots resolve once per process; root-level writes refuse a non-canonical path.
-    current: '14a576ec9f24c568e15cefff540f3771ecb2b974248ef73b4cee5124c83c365e',
+    current: 'f6dd63ad9e117ad313ad064f976949d48a27177046e46ef061d07eb32a499cfa',
   }],
   // Merge portable exact-GET first-prompt authority with gate-only pause commits
   // and durable pending-marker replay; retain both parent current digests below.
@@ -240,7 +240,7 @@ const captureRuntimeChanges = new Map([
     "integrations/client/hosted-schemas.mjs",
     {
       "historical": "fda2e6b4f6feda316300819e1a199dd25f7462b9f47e33bff950c3c4f95ba8ce",
-      "current": "18613252e07d4ccd2c5341bdb585ae9582d42cb285d43181ba736cafc91a543c"
+      "current": "df86bef894d51afdd0da093777baf7f0454a775b308c5e34df3e99bd9d7057c2"
     }
   ],
   // Reuse the durability object's historical/before/current pins: one worker,
