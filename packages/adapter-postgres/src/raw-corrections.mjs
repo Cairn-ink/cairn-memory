@@ -79,10 +79,6 @@ export async function readPostgresCorrectionHistory(query, scope, addresses) {
   return Promise.all(rows.map((row, index) => decodePostgresCorrectionHistory(row, addresses[index])));
 }
 
-/** Whether a message was ever corrected, without a look at what was. @param {string} message The alias of its raw_messages row. */
-export const everCorrected = message => `(${["core_raw_corrections", "core_raw_applied_text"].map(table =>
-  `EXISTS (SELECT 1 FROM ${table} c WHERE c.user_id = ${message}.user_id AND c.raw_id = ${message}.id)`).join(" OR ")})`;
-
 /** @param {string} selection */
 export function selectPostgresCorrectionHistory(selection) {
   return `SELECT r.*, ${HISTORY_COLUMNS} FROM (${selection}) r ${HISTORY_JOINS}`;

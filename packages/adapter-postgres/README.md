@@ -193,28 +193,8 @@ memory cites itself, from any conversation, when the match is certain and the
 message has more sentences than the forgotten text. A space between two Chinese
 characters ends a sentence there, and a comma does not. The message itself is still
 deleted. Every other match denies its message as before, also when the message is
-captured again later, and earlier denials stay. The default is off.
-
-With the same option, a memory outlives a denied message that it cites next to
-sources of its own. All of this must hold:
-
-- The person said something in another message it cites, and its text is still
-  stored: not empty, denied, withdrawn, fenced, corrected, or withheld in part.
-- It is not like the forgotten memory by digest, by shared text, or by vector.
-- Each of its words that is in the denied message or in the forgotten text is also
-  in another message it cites. Scripts without spaces are compared in pairs of
-  characters. Another form of a word is another word.
-- It shares a word with what the person said there. A memory in another language
-  than its sources does not.
-- It cites another message from the same conversation, so withholding that whole
-  conversation later still reaches it.
-
-If one of these does not hold or cannot be told, the memory is hidden as before.
-The comparison runs in the forget's transaction, before any text is deleted, and
-reads at most 8 MiB of messages. It covers forgetting one memory, and only messages
-denied by that forget. The memory's receipt for the denied message then counts as
-forgotten, so that message never becomes its source again, and the next forget
-compares the memory with what is left. The SQLite adapter does not have this option.
+captured again later, and earlier denials stay. A denied message hides every memory
+that cites it, whatever else the memory cites. The default is off.
 
 The helper returns validated facts with the supplied owner and `actionId: "legacy"`.
 The copy supplies storage IDs and epochs. A read matches a legacy edit by
