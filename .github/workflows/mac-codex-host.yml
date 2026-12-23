@@ -38,24 +38,21 @@ jobs:
           a=x64; [ "$RUNNER_ARCH" = ARM64 ] && a=arm64; v=26.51218.42203
           python3 probe/part.py "https://open-vsx.org/api/openai/chatgpt/darwin-$a/$v/file/openai.chatgpt-$v@darwin-$a.vsix" "$RUNNER_TEMP/extension/codex" || true
       - name: npm
-        if: matrix.os == 'macos-latest'
         run: |
           node probe/run.mjs npm-exec codex exec -- || true
           node probe/run.mjs npm-screen codex screen -- 'prompt=please exec this synthetic question' || true
           node probe/run.mjs npm-resumed codex resume npm-screen -- || true
-          node probe/run.mjs npm-unclear codex screen -- -c 'developer_instructions=be brief' 'prompt=please exec this synthetic question' || true
+          node probe/run.mjs npm-unclear codex screen -- -c 'developer_instructions=be brief' 'prompt=please exec this synthetic question, then resume it' || true
+          node probe/run.mjs npm-spaced codex screen -- -c 'developer_instructions=be brief' 'prompt=please exec this synthetic question' || true
           node probe/run.mjs npm-setting codex screen -- -c model_reasoning_effort=high -m synthetic-offline 'prompt=please exec this synthetic question' || true
           node probe/run.mjs npm-short codex e -- || true
       - name: a folder with a space and Chinese characters
-        if: matrix.os == 'macos-latest'
         run: |
           node probe/run.mjs folder-exec "$RUNNER_TEMP/我的 工具/node_modules/.bin/codex" exec -- || true
           node probe/run.mjs folder-screen "$RUNNER_TEMP/我的 工具/node_modules/.bin/codex" screen -- 'prompt=please exec this synthetic question' || true
       - name: replaced while it runs
-        if: matrix.os == 'macos-latest'
         run: PROBE_BETWEEN="cp '$NATIVE' '$NATIVE.new' && mv '$NATIVE.new' '$NATIVE'" node probe/run.mjs npm-replaced codex screen -- || true
       - name: Homebrew
-        if: matrix.os == 'macos-latest'
         run: |
           export PROBE_FIRST="$(brew --prefix)/bin"
           node probe/run.mjs brew-exec codex exec -- || true
@@ -63,7 +60,6 @@ jobs:
       - name: extension
         run: node probe/run.mjs extension-exec "$RUNNER_TEMP/extension/codex" exec -- || true
       - name: busy
-        if: matrix.os == 'macos-latest'
         run: |
           for i in $(seq 12); do (while :; do :; done) & done
           node probe/run.mjs busy-exec codex exec -- || true
