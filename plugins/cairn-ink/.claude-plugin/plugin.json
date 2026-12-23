@@ -10,7 +10,9 @@
   "homepage": "https://cairn.ink",
   "repository": "https://github.com/Cairn-ink/cairn-memory",
   "license": "Apache-2.0",
+  "documentationUrl": "https://cairn.ink/guide",
   "privacyPolicyUrl": "https://cairn.ink/privacy",
+  "termsOfServiceUrl": "https://cairn.ink/terms",
   "keywords": [
     "memory",
     "mcp",
