@@ -1,9 +1,10 @@
+import { checkLauncher, ensureLauncher } from './local-launcher.mjs';
 import { SetupError } from './errors.mjs';
 import { observedVector, registerClaude } from './local-claude.mjs';
 import { checkCodexLock, registerCodex } from './local-codex.mjs';
 import { dirname, join } from 'node:path';
 import { beginOperation, executableFor, ownedLocalTree, readDescriptor, recordClient, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
-import { finishCaptureSetup } from './local-capture.mjs';
+import { checkChoices, finishCaptureSetup } from './local-capture.mjs';
 import { activeSetupClients } from './local-mode.mjs';
 import { checkCoreLocalConfig, engineBaseId, installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
@@ -74,6 +75,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     }
   }
   async function readCurrent(expected = descriptor) {
+    await checkChoices(root, context);
     const current = await readDescriptor(root, { allowV2: true });
     if (JSON.stringify(current) !== JSON.stringify(expected)) throw recovery();
     const observed = await readLocalRepair(root, current);
@@ -92,6 +94,8 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   const result = await withLocalLock(root, async onChild => {
     const current = await readCurrent();
     const { migration, database } = current;
+    const maintenance = maintenanceFor(root, migration.cutover.id);
+    await checkLauncher(root, maintenance);
     const target = await activeCutoverTarget(root, current);
     if (!target) throw recovery();
     await assertTombstone(database.path);
@@ -146,7 +150,6 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
       await upgradeLocalCardVectors(root, current, context, { resumeOnly: consent !== 2 });
       if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
     }
-    const maintenance = maintenanceFor(root, migration.cutover.id);
     const intentPath = join(maintenance, 'repair.json');
     if (!current.operation || restart) {
       if (restart || (intent && next !== intent.to)) {
@@ -203,8 +206,9 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
       const { privateRemove, syncDirectory } = await cutoverImport('state');
       await privateRemove(intentPath);
       await syncDirectory(maintenance);
-      if (intent) return { descriptor: current, capture };
     }
+    await ensureLauncher(root, maintenance);
+    if (intent) return { descriptor: current, capture };
     return finishCaptureSetup(capture, context);
   });
   if (typeof result === 'number') return result;

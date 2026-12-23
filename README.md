@@ -124,7 +124,7 @@ stones of a cairn.
 | --- | --- | --- | --- |
 | **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux and WSL; Claude Code on macOS) | Sent to cairn.ink |
 | **Memories** | The preferences, decisions and facts worth keeping, each with its Source Receipt | Saved when you or your agent ask | Extracted from your conversations automatically, or saved on request |
-| **Cards** | Searchable pages built from what you saved | Built on your computer from selected saved messages after you confirm the 0.7.3 upgrade | Topic pages that pull related memories together into the map you browse on cairn.ink |
+| **Cards** | Searchable pages built from what you saved | Built on your computer from selected saved messages by the current local engine | Topic pages that pull related memories together into the map you browse on cairn.ink |
 
 In Local mode, a lookup returns memories and, where the saved conversations
 behind them are already indexed, dated excerpts from those conversations, so
@@ -158,16 +158,32 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
 ## Your data
 
 - **Local.** Your memories and saved conversations are in a plaintext SQLite
-  database, by default `~/.cairn-memory/data/memory.sqlite`, with plaintext
-  search indexes in a folder beside it (`memory.sqlite.raw-search`). Nothing is
+  database. The default root is `~/.cairn-memory/`. See the [installer guide](packages/setup/README.md)
+  for the database to back up. The previous
+  engine uses `data/memory.sqlite` and plaintext search indexes alongside it
+  in `memory.sqlite.raw-search`. Nothing is
   sent to Cairn, and no Cairn account is involved. Setup downloads the engine's
   packages from npm.
 - **Saved conversations.** On Linux and WSL, Local mode saves the text of your
   Claude Code and Codex conversations into that database automatically, up to
   200 MB. On macOS it saves Claude Code conversations. Saving the conversation
-  itself needs no account, no key and no model calls. Turn it off with
-  `npx @cairn-ink/memory config --local-capture off`,
-  or install with `npx @cairn-ink/memory setup --local --no-capture`.
+  itself needs no account, no key and no model calls. Outside a pending upgrade, turn saving off with
+  `npx @cairn-ink/memory setup --local --no-capture` or
+  `npx @cairn-ink/memory config --local-capture off`. Both work after upgrading.
+  Without `--client`, this covers both tools, including tools you add later.
+  After you turn saving off for either tool, setup leaves the other tool as it is.
+  A tool already saving keeps saving. A new or returning tool waits for you to
+  turn saving on. If an upgrade is waiting for confirmation, Cairn tells you
+  when saving is not off yet and remembers your choice. Saving will be off
+  when the upgrade finishes. Text you type while saving is off is not saved
+  later. A message that is being saved when you turn saving off is finished. Any
+  other message not saved by then is not saved later.
+  With the previous engine, a conversation you branch is read from its beginning,
+  including text typed while saving was off. In Claude Code, reopen the conversation to resume saving. Codex resumes at the next prompt.
+  If you chose off on first install, use `npx @cairn-ink/memory setup --local --capture`
+  without `--client` or answer `y` at the prompt. Otherwise, before upgrading,
+  you can turn saving back on with `npx @cairn-ink/memory config --local-capture on`.
+  Once you turn saving off on the current engine, you cannot turn it back on.
   `npx @cairn-ink/memory raw list` lists saved conversations without their text.
   `npx @cairn-ink/memory raw delete <conversation-id>` previews what would be
   removed, and adding `--yes` deletes it. Memories saved from that conversation
@@ -176,7 +192,23 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   inspecting, correcting and forgetting use no model either. Without a key,
   Cairn sends no data to OpenAI.
 
-  After you confirm the upgrade to the new engine, Cairn uses OpenAI only for
+  On Linux and macOS, a fresh `setup --local` with the default store and
+  working automatic capture normally upgrades to the current engine in one
+  run. There is no separate confirmation or chance to abort an automatic upgrade.
+
+  Choosing Local in `setup` follows the same steps as `setup --local`.
+  A fresh install stays on the previous engine if you use `--no-capture` or
+  `--client`, point `--db` to an external database, need manual registration,
+  find capture blocked, or encounter a failed upgrade. You can also stay on the
+  previous engine if the first install was interrupted or failed, or if Codex
+  is still awaiting format verification. If the first install fails and you uninstall,
+  a reinstall without either capture flag or a `y` answer keeps the previous
+  engine. If you opted out, a failed attempt to turn saving on leaves it off for that tool.
+  If the previous engine can see `OPENAI_API_KEY`, it may send memory and search
+  text to OpenAI regardless of recorded consent. `recall_memory` may also send
+  the text it selects.
+
+  On the current engine, Cairn uses OpenAI only for
   embeddings, and only with a key and the consent that `setup --local` records
   when it runs with `OPENAI_API_KEY`. With both, Cairn sends memory text when
   you save a memory or change its text, and `recall_memory` sends only the query.
@@ -201,22 +233,23 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   them. Removing the key leaves the recorded consent in place, and if you
   add the key back later, requests start again without asking.
 
-  Use `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` before or
-  after you confirm the upgrade to delete the recorded consent. When you delete
-  consent for a confirmed upgrade, Cairn reports “Card-embedding consent
+  Use `npx @cairn-ink/memory setup --local --withdraw-card-embeddings` to delete
+  the recorded consent on the current engine or during a pending two-step upgrade.
+  On the current engine, Cairn reports “Card-embedding consent
   deleted. Cairn no longer sends text from this store to OpenAI. A request Cairn
   had already started sending when you ran this command may still finish.” While
   `OPENAI_API_KEY` is set, the next `setup --local` asks again, and even
   pressing Enter records consent for memory text. To stop completely, also
   remove `OPENAI_API_KEY` from your tools' environment and restart them.
 
-  Before you confirm, `npx @cairn-ink/memory local-cutover --abort` returns to
+  For an existing installation awaiting manual confirmation, the command
+  `npx @cairn-ink/memory local-cutover --abort` returns to
   the previous engine and removes the upgrade, including the recorded consent.
   The previous engine does not use that consent: if it can see `OPENAI_API_KEY`,
   it sends memories and search text to OpenAI, so remove the key as well to stop
   these requests.
 
-  When you delete consent while confirmation is pending, Cairn reports
+  When you delete consent while manual confirmation is pending, Cairn reports
 
   > Card-embedding consent deleted. After you confirm the upgrade, Cairn will
   > not send text from this store to OpenAI.
@@ -227,8 +260,8 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   > stop these requests, remove OPENAI_API_KEY from your tools' environment and
   > restart them.
 
-  Before you confirm the upgrade, the previous engine (which a fresh install
-  starts on) works as before: if the memory server can see an `OPENAI_API_KEY`,
+  The previous engine can run during setup and remains in use if the upgrade
+  cannot finish. If the memory server can see an `OPENAI_API_KEY`,
   your memories and search text are sent to OpenAI for semantic search, up to an
   estimated US$1 per day per running Cairn server. `recall_memory` also sends
   the text it selects, and its model calls are not counted in that estimate.

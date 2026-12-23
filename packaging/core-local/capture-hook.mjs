@@ -64,7 +64,18 @@ async function markUsed(directory) {
   }
 }
 
-async function capture(binding, legacy, input, operation) {
+async function savingAllowed(legacy, client) {
+  try {
+    const text = await privateRead(join(legacy, '../../capture-settings.json'), { missing: true });
+    if (text === undefined) return true;
+    const { version, clients } = JSON.parse(text);
+    if (version !== 1 || !clients || typeof clients !== 'object' || Array.isArray(clients)) return false;
+    const name = client === 'claude-code' ? 'claude' : client;
+    return !Object.hasOwn(clients, name) || clients[name]?.enabled === true;
+  } catch { return false; }
+}
+
+async function capture(binding, legacy, input, operation, allowed) {
   const { client } = binding.authority;
   if (client === 'claude-code' && input.headless) return { status: 'ready', reason: 'headless_skipped' };
   const context = hookSelection(input.payload, input.event, client);
@@ -138,7 +149,7 @@ async function capture(binding, legacy, input, operation) {
           await initializeSession(identity, cursor);
         }
         if (initialize) return cursor.blockedReason ? { status: 'blocked', reason: cursor.blockedReason } : { status: 'ready' };
-        return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes,
+        return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes, allowed,
           dispatch: (selection, message, recovering) => runtime.run(selection.sessionId, async ({ service, scope }) => {
             await markUsed(input.directory);
             const result = await dispatchCapture(service, scope, selection, message, operation.signal, recovering);
@@ -174,7 +185,11 @@ export async function runBoundCapture(input, signal) {
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
-      (binding, legacy) => capture(binding, legacy, input, operation));
+      async (binding, legacy) => {
+        const allowed = () => savingAllowed(legacy, binding.authority.client);
+        if (!await allowed()) return { status: 'disabled' };
+        return capture(binding, legacy, input, operation, allowed);
+      });
   } catch (error) {
     return { status: 'blocked', reason: error.reason ?? error.code ?? 'authority_changed' };
   } finally {

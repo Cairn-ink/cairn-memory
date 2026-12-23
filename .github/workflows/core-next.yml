@@ -134,7 +134,7 @@ jobs:
       - run: npm ci --prefix adapters/openai --ignore-scripts
       # Committed generated runtime must match its sources.
       - run: node packages/setup/build-runtime.mjs --check
-      - run: node --test packages/setup/test/local-cutover*.test.mjs
+      - run: node --test packages/setup/test/local-cutover*.test.mjs packages/setup/test/local-setup-next-step.test.mjs packages/setup/test/local-sqlite-store-newer.test.mjs
       - run: node --test packaging/test/core-local-*.check.mjs
   adapter-postgres-db:
     runs-on: ubuntu-latest

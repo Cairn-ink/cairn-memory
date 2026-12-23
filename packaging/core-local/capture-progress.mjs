@@ -29,7 +29,7 @@ async function captureMessage(message, selectedUnitBound) {
   return { id, role, occurredAtMs: occurredAt === null ? null : Date.parse(occurredAt), content: parts.join('') };
 }
 
-export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch }) {
+export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed }) {
   const { client, namespace } = options.authority;
   const projectId = namespace.projectId || null;
   if (cursor.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
@@ -53,6 +53,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
     let dispatched = 0;
     for (let records = 0; records < 64 && dispatched < 32; records++) {
       operation.check();
+      if (allowed && !await allowed()) return { status: 'disabled' };
       const pending = cursor.pending;
       if (pending?.state === 'blocked') return { status: 'blocked', reason: 'capture_refused' };
       if (pending?.nextEligibleAt > Date.now()) return { status: 'waiting', reason: pending.state };
@@ -108,6 +109,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
       if (bytes.remaining < range.end - range.start + (client === 'codex' ? 65537 : 0) + 8192 ||
           operation.remaining() < 3000) return { status: 'waiting', reason: 'work_limit' };
       const { sessionId, messageId, projectId: _, occurredAt, ...projection } = batch.pending;
+      if (allowed && !await allowed()) return { status: 'disabled' };
       const started = Math.max(Date.now(), pending?.lastAttemptAt ?? 0);
       await save({ ...cursor, issuedOrdinal: projection.messageOrdinal, pending: { projection,
         attempts: (pending?.attempts ?? 0) + 1, state: 'dispatched', lastAttemptAt: started, nextEligibleAt: started + 280000 } });

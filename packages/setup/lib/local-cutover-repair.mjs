@@ -1,14 +1,15 @@
 import { join } from 'node:path';
+import { checkLauncher, ensureLauncher } from './local-launcher.mjs';
 import { SetupError } from './errors.mjs';
 import { observedVector, registerClaude } from './local-claude.mjs';
 import { registerCodex } from './local-codex.mjs';
-import { clientReceipt, readDescriptor, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
+import { clientReceipt, descriptorContents, readDescriptor, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
 import { activeSetupClients } from './local-mode.mjs';
 import { engineBaseId, installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { coreLocalEngineIdPattern } from './local-engine-generation.mjs';
 import { activeCutoverTarget, activeDaemonStopped, runActiveDaemon } from './local-cutover-command.mjs';
 import { maintenanceFor } from './local-cutover-reclaim.mjs';
-import { finishCaptureSetup } from './local-capture.mjs';
+import { checkChoices, finishCaptureSetup } from './local-capture.mjs';
 import { repairActiveCapture } from './local-cutover-capture-repair.mjs';
 import { activationVector, chooseProviderConsent, recordProviderConsent, showProviderAgreementAfterUpgrade, showProviderDisclosure } from './local-cutover-release.mjs';
 import { readLocalRepair, upgradeLocalCardVectors } from './local-card-vector-upgrade.mjs';
@@ -28,6 +29,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
   let repair = await readLocalRepair(root, descriptor);
   async function withCurrent(expected, work) {
     return withLocalLock(root, async onChild => {
+      await checkChoices(root, context);
       const current = await readDescriptor(root, { allowV2: true });
       if (JSON.stringify(current) !== JSON.stringify(expected)) throw recovery();
       const observed = await readLocalRepair(root, current);
@@ -47,6 +49,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
     if (!target || !current.node) throw recovery();
     const { migration } = current;
     const maintenance = maintenanceFor(root, migration.cutover.id);
+    await checkLauncher(root, maintenance);
     const intentPath = join(maintenance, 'repair.json');
     const { privateWrite, privateRemove, syncDirectory } = await cutoverImport('state');
     const old = migration.targetEngineId;
@@ -64,16 +67,37 @@ export async function repairActiveLocal(options, selection, detection, context, 
         (intent.from !== old && intent.to !== old))) throw recovery();
 
     const installed = await install(intent?.to, [old, ...(intent ? [intent.from, intent.to] : [])]);
-    if (!intent) {
-      await upgradeLocalCardVectors(root, current, context, { resumeOnly: consent !== 2 });
-      if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
-    }
     progress.local_engine = true;
     const next = installed.engineId;
     const switchGeneration = next !== old || intent !== null || current.node !== process.execPath;
     // Only existing registrations must move together behind the repair fence.
     const repairing = switchGeneration ? clients.filter(client => current.clients[client]) : selected;
     const additions = switchGeneration ? selected.filter(client => !current.clients[client]) : [];
+    const desired = activationVector(current, target, next, process.execPath);
+    const engine = { id: next, package: manifest.package.name, packageVersion: manifest.package.version, sha256: installed.sha256 };
+    // Include additions as well as the first publication behind the fence.
+    // Without a switch a manual client can keep its longer original receipt.
+    const publication = structuredClone(current);
+    publication.node = process.execPath;
+    publication.migration.targetEngineId = next;
+    if (switchGeneration || current.engine.id !== next) publication.engine = engine;
+    for (const client of [...repairing, ...additions]) {
+      const previous = publication.clients[client];
+      const updated = previous ? { ...previous, vector: desired } : clientReceipt(client, destinations[client], desired);
+      if (switchGeneration || !previous || Buffer.byteLength(JSON.stringify(updated)) >= Buffer.byteLength(JSON.stringify(previous))) {
+        publication.clients[client] = updated;
+      }
+    }
+    try { descriptorContents(root, publication, 'local_repair_too_large'); }
+    catch (error) {
+      if (error.key !== 'local_repair_too_large') throw error;
+      write(t('local_repair_too_large'));
+      return 2;
+    }
+    if (!intent) {
+      await upgradeLocalCardVectors(root, current, context, { resumeOnly: consent !== 2 });
+      if (pendingUpgrade) await showProviderAgreementAfterUpgrade(root, current, context, requestModel);
+    }
     if (switchGeneration) {
       for (const client of repairing) {
         if (!states[client].available || states[client].localUnknown) throw recovery();
@@ -81,7 +105,6 @@ export async function repairActiveLocal(options, selection, detection, context, 
       await privateWrite(intentPath, JSON.stringify({ version: 1, from: intent?.from ?? old, to: next }) + '\n');
       if (!activeDaemonStopped(await runActiveDaemon('stop', root, current))) throw recovery();
     }
-    const desired = activationVector(current, target, next, process.execPath);
     const expected = { ...desired, node: current.node, engineId: intent?.from ?? old };
     async function register(client) {
       const receipt = current.clients[client];
@@ -108,15 +131,11 @@ export async function repairActiveLocal(options, selection, detection, context, 
     const repairCapture = group => repairActiveCapture(root, maintenance, current, next, group, selected, options, { ...context, onChild });
     const capture = await repairCapture(registered);
     if ((switchGeneration || consent === 2) && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
-    if (switchGeneration) {
-      const attached = current.engine?.id === old;
-      if (attached) current.engine = { ...current.engine, id: next, sha256: installed.sha256 };
-      for (const receipt of Object.values(current.clients)) {
-        if (receipt && (attached || coreLocalEngineIdPattern.test(receipt.vector.engineId))) {
-          receipt.vector = { ...receipt.vector, node: process.execPath, engineId: next, databasePath: target };
-        }
-      }
+    // Active installations from older installers still record the legacy engine.
+    if (switchGeneration || current.engine.id !== next) {
+      current.engine = engine;
     }
+    for (const client of registered) current.clients[client].vector = { ...desired };
     current.node = process.execPath;
     migration.targetEngineId = next;
     if (consent && !manual && !additions.length) await recordProviderConsent(root, current, context, consent);
@@ -134,6 +153,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
       await writeDescriptor(root, current);
     }
 
+    if (!manual && !capture.some(outcome => outcome.failed)) await ensureLauncher(root, maintenance);
     return intent ? { descriptor: current, capture } : finishCaptureSetup(capture, context) || (manual ? 1 : 0);
   });
   if (typeof result === 'number') return result;

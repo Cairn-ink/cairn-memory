@@ -64,7 +64,7 @@ async function fixture(t, { codex = true, failedQualification = false, cloud = f
     CAIRN_SETUP_NPM_CACHE: process.env.CAIRN_SETUP_NPM_CACHE, CAIRN_SETUP_NPM_OFFLINE: '1' };
   const harness = join(ws.path, 'setup.mjs');
   await writeFile(harness, `import{main}from ${JSON.stringify(pathToFileURL(join(pkg, 'lib/setup.mjs')).href)};
-    process.exitCode=await main(process.argv.slice(2),{interactive:${interactive},platform:${JSON.stringify(platform)},prompt:async()=> 'yes'});`);
+    process.exitCode=await main(process.argv.slice(2),{localFreshRoute:'legacy',interactive:${interactive},platform:${JSON.stringify(platform)},prompt:async()=> 'yes'});`);
   const setup = async (args = ['setup', '--local'], { expected = 0, packagePath } = {}) => {
     assertFixtureClients(env, ws.path);
     const result = await run(process.execPath, [packagePath ? join(packagePath, 'bin/memory.mjs') : harness, ...args], { env, cwd: ws.path });
@@ -260,7 +260,7 @@ test('fixture client guard rejects leaked Node bin and escaping clients before e
   assert.equal(accepted.code, 0, accepted.stderr); assert.equal(await readFile(marker, 'utf8'), 'ran');
 });
 
-for (const interactive of [false, true]) test(`packed default capture, notice once, idempotence and status (${interactive ? 'interactive' : 'noninteractive'})`, { timeout: 150000 }, async t => {
+for (const interactive of [false, true]) test(`packed legacy default capture, notice once, idempotence and status (${interactive ? 'interactive' : 'noninteractive'})`, { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const clients = process.platform === 'darwin' ? ['claude'] : ['claude', 'codex'];
   const f = await fixture(t, { interactive, codex:clients.includes('codex') });
@@ -290,7 +290,7 @@ for (const interactive of [false, true]) test(`packed default capture, notice on
   if (clients.includes('codex')) assert.equal((await readFile(f.calls.codex, 'utf8')).split('\n').filter(line => line.includes('generate-json-schema')).length, probeCount);
 });
 
-test('packed Codex zero-history off/on and engine qualification status never probes', { timeout: 150000, skip: process.platform === 'darwin' && 'Codex automatic saving requires Linux /proc host qualification.' }, async t => {
+test('packed legacy Codex zero-history off/on and engine qualification status never probes', { timeout: 150000, skip: process.platform === 'darwin' && 'Codex automatic saving requires Linux /proc host qualification.' }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t); await f.setup(['setup', '--local', '--no-capture']);
   await f.setup(['config', '--local-capture', 'on', '--client', 'codex']);
@@ -320,7 +320,7 @@ test('packed Codex zero-history off/on and engine qualification status never pro
   assert.ok(probes(await readFile(f.calls.codex, 'utf8')) > before);
 });
 
-test('packed Traditional Chinese notice appears once and describes controls and limits', { timeout: 150000 }, async t => {
+test('packed legacy Traditional Chinese notice appears once and describes controls and limits', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false });
   const output = await f.setup(['setup', '--local', '--lang', 'zh']);
@@ -329,7 +329,7 @@ test('packed Traditional Chinese notice appears once and describes controls and 
   assert.doesNotMatch(await f.setup(['setup', '--local', '--lang', 'zh']), /明文 Raw/);
 });
 
-test('packed failed Codex qualification keeps setup usable, reports waiting, status never probes', { timeout: 150000, skip: process.platform === 'darwin' && 'Codex automatic saving requires Linux /proc host qualification.' }, async t => {
+test('packed legacy failed Codex qualification keeps setup usable, reports waiting, status never probes', { timeout: 150000, skip: process.platform === 'darwin' && 'Codex automatic saving requires Linux /proc host qualification.' }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { failedQualification: true });
   assert.match(await f.setup(), /Codex capture waits for format qualification/);
@@ -363,7 +363,7 @@ test('packed failed Codex qualification keeps setup usable, reports waiting, sta
   assert.equal(probes(await readFile(f.calls.codex, 'utf8')), probes(afterFailure));
 });
 
-test('packed --no-capture, config on/off/on and uninstall/setup preserve searchable Raw and identity', { timeout: 150000 }, async t => {
+test('packed legacy --no-capture, config on/off/on and uninstall/setup preserve searchable Raw and identity', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false }); await f.setup(['setup', '--local', '--no-capture']);
   assert.match(await f.setup(['status']), /local capture: off/);
@@ -386,7 +386,7 @@ test('packed --no-capture, config on/off/on and uninstall/setup preserve searcha
   assert.doesNotMatch(await f.setup(), /Conversation text from this tool/);
 });
 
-test('packed real Claude hook reaches MCP Raw search; forget by save time hides source', { timeout: 150000 }, async t => {
+test('packed legacy real Claude hook reaches MCP Raw search; forget by save time hides source', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false }); await f.setup();
   const transcript = join(f.home, '.claude/projects/synthetic.jsonl'); await writeFile(transcript, '', { mode: 0o600 });
@@ -398,7 +398,7 @@ test('packed real Claude hook reaches MCP Raw search; forget by save time hides 
   await reader.close();
 });
 
-test('packed Claude transcript created after SessionStart captures its first turn', { timeout: 150000 }, async t => {
+test('packed legacy Claude transcript created after SessionStart captures its first turn', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false }); await f.setup();
   const transcript = join(f.home, '.claude/projects/created-later.jsonl');
@@ -413,7 +413,7 @@ for (const mode of [
   { name: 'darwin Claude-only, Codex absent', codex: false, platform: 'darwin', claudeOnly: true },
   { name: 'darwin Claude-only, Codex present', codex: true, platform: 'darwin', claudeOnly: true },
   { name: 'darwin both registered, Codex capture blocked', codex: true, platform: 'darwin', setupCode: 2 },
-]) test(`packed hook → raw list → preview → delete → MCP empty → re-sent copies fenced (${mode.name})`, { timeout: 150000 }, async t => {
+]) test(`packed legacy hook → raw list → preview → delete → MCP empty → re-sent copies fenced (${mode.name})`, { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, mode); await f.setup(['setup', '--local', '--owner', 'synthetic-raw-owner', '--project', 'synthetic-raw-project',
     ...(mode.claudeOnly ? ['--client', 'claude'] : [])], { expected: mode.setupCode ?? 0 });
@@ -475,7 +475,7 @@ for (const mode of [
   assert.equal((await fences()).sessions, 2, 'UUID-fenced copy terminally fences its fork session');
 });
 
-test('packed installer forwards multi-pass deletion progress for 320 Claude UUID messages', { timeout: 150000 }, async t => {
+test('packed legacy installer forwards multi-pass deletion progress for 320 Claude UUID messages', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false }); await f.setup();
   const transcript = join(f.home, '.claude/projects/large-delete.jsonl');
@@ -523,7 +523,7 @@ test('packed raw management refuses an absent local installation', async t => {
   await assert.rejects(lstat(join(f.root, 'data')), { code: 'ENOENT' });
 });
 
-for (const store of ['ordinary', 'attested lineage 0']) test(`packed ${store}: 0.6.5 reads captured Raw, keeps hidden search fenced, and reinstalls`, { timeout: 150000 }, async t => {
+for (const store of ['ordinary', 'attested lineage 0']) test(`packed legacy ${store}: 0.6.5 reads captured Raw, keeps hidden search fenced, and reinstalls`, { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false });
   const old = await oldPackage(f);
@@ -553,7 +553,7 @@ for (const store of ['ordinary', 'attested lineage 0']) test(`packed ${store}: 0
   await assertDowngradeSearch(f, t);
 });
 
-test('packed attested base-33 lineage-1 store refuses 0.6.5 after Raw open; reinstall restores access', { timeout: 150000 }, async t => {
+test('packed legacy attested base-33 lineage-1 store refuses 0.6.5 after Raw open; reinstall restores access', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { codex: false });
   await f.setup(['setup','--local','--no-capture']);
@@ -576,7 +576,7 @@ test('packed attested base-33 lineage-1 store refuses 0.6.5 after Raw open; rein
   const restored = await mcp(f, t); await searchCaptured(restored); await restored.close();
 });
 
-for (const action of ['setup-opt-out', 'config-off']) test(`packed ${action} prints only off capture status and retains it in status`, { timeout:150000 }, async t => {
+for (const action of ['setup-opt-out', 'config-off']) test(`packed legacy ${action} prints only off capture status and retains it in status`, { timeout:150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t);
   const initial = await f.setup(['setup', '--local', '--no-capture']);
@@ -593,7 +593,7 @@ for (const action of ['setup-opt-out', 'config-off']) test(`packed ${action} pri
   assert.doesNotMatch(status, /local capture: blocked|approve the new entries/);
 });
 
-for (const lang of ['en', 'zh']) test(`packed macOS Codex stays unavailable with the Claude setup hint (${lang})`, {
+for (const lang of ['en', 'zh']) test(`packed legacy macOS Codex stays unavailable with the Claude setup hint (${lang})`, {
   timeout:150000, skip:process.platform !== 'darwin' && 'Requires the real macOS installer and engine.'
 }, async t => {
   if (!needCache(t)) return;

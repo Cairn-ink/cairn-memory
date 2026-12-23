@@ -92,15 +92,16 @@ process.exitCode = await main(process.argv.slice(2), {
     const question = output.split('\n').indexOf('? Connect Claude Code? (Y/n)');
     assert.notEqual(question, -1, output);
     const beforeQuestion = output.split('\n').slice(0, question).join(' ').replace(/\s+/gu, ' ');
-    for (const paragraph of disclosures) assert.ok(beforeQuestion.includes(paragraph), paragraph);
-    assert.ok(beforeQuestion.indexOf(disclosures[0]) < beforeQuestion.indexOf(disclosures[1]));
-    assert.deepEqual(disclosures.map(paragraph => flat.split(paragraph).length - 1), [1, 1]);
+    const fresh = [disclosures[0], disclosures[1].replace(
+      'After you confirm the cutover, the upgraded local engine', 'After the upgrade, the local engine')];
+    for (const paragraph of fresh) assert.ok(beforeQuestion.includes(paragraph), paragraph);
+    assert.ok(beforeQuestion.indexOf(fresh[0]) < beforeQuestion.indexOf(fresh[1]));
+    assert.deepEqual(fresh.map(paragraph => flat.split(paragraph).length - 1), [1, 1]);
   });
-  await t.test('a fresh setup closes with the step that finishes the upgrade', () => {
-    assert.deepEqual(output.split('\n').filter(line => line.startsWith('Next: ')), [
-      'Next: run setup --local again. It starts the upgrade, or says why it cannot.',
-    ]);
-    assert.equal(output.trimEnd().split('\n').at(-1).trim(), 'npx @cairn-ink/memory setup --local');
+  await t.test('a fresh setup closes with a restart on the current engine', () => {
+    assert.deepEqual(output.split('\n').filter(line => line.startsWith('Next: ')), []);
+    assert.equal(output.trimEnd().split('\n').at(-1),
+      'Local memory is ready on the current local engine. Restart your MCP clients.');
   });
   await t.test('repeat setup still asks to reopen Claude Code alone', () => {
     const repeat = operator(fixture, ['setup'], { code: 0 });

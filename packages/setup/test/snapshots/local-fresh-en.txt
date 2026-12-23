@@ -1,0 +1,52 @@
+Cairn.ink Memory setup <version>
+Memory stays on this computer. Setup sends no user data.
+Setup installs the previous local engine with an empty store, then upgrades it
+  to the current engine in the same run. If the upgrade cannot finish, setup
+  keeps the previous engine and says so.
+Until the upgrade finishes: The installed local engine uses a key from the MCP
+  server’s environment. Saved conversations go to OpenAI only with
+  --raw-semantic or an explicit --context-embedder configuration. The
+  --no-context-semantic option turns off embeddings only. With a key, recall
+  and other model features can still send memory text to OpenAI.
+After the upgrade, the local engine sends memory text to OpenAI for embeddings
+  when saving or correcting memories. Semantic recall sends the recall query
+  for embeddings. These requests require recorded consent and an OpenAI key in
+  the Cairn MCP server’s environment. Conversation capture builds Cards
+  locally. No saved conversation text is sent for extraction. Keyless installs
+  send nothing to OpenAI. Run setup --local with OPENAI_API_KEY to record
+  consent. If you add the key later, run setup --local again with the key to
+  enable embeddings. Semantic search costs up to an estimated US$1 per day per
+  running Cairn server.
+Installing the local memory engine…
+✓ Claude Code connected to local memory (cairn-local)
+✓ Codex connected to local memory (cairn-local)
+Claude Code local capture: on by default. Conversation text from this tool's
+  sessions on this computer is saved as plaintext Raw in the local store,
+  without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting
+  or correcting a memory hides conversations with messages within 30 minutes of
+  its save time; this can include unrelated conversations and miss other
+  conversations about the same subject. To remove one, use raw list, then raw
+  delete <conversation-id> (preview); add --yes to delete. Turn off with setup
+  --local --no-capture or config --local-capture off. If you chose off on first
+  install, turn it on with setup --local --capture. Otherwise, before
+  upgrading, you can turn capture back on with config --local-capture on. After
+  upgrading, you cannot turn it back on.
+Claude Code local capture: on (on). Raw cap: 200,000,000 bytes.
+Codex local capture: on by default. Conversation text from this tool's sessions
+  on this computer is saved as plaintext Raw in the local store, without a key
+  or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a
+  memory hides conversations with messages within 30 minutes of its save time;
+  this can include unrelated conversations and miss other conversations about
+  the same subject. To remove one, use raw list, then raw delete
+  <conversation-id> (preview); add --yes to delete. Turn off with setup --local
+  --no-capture or config --local-capture off. If you chose off on first
+  install, turn it on with setup --local --capture. Otherwise, before
+  upgrading, you can turn capture back on with config --local-capture on. After
+  upgrading, you cannot turn it back on.
+Codex: approve the new entries in /hooks.
+Codex local capture: on (on). Raw cap: 200,000,000 bytes.
+Codex: approve the new entries in /hooks.
+Codex format qualification: qualified (qualified).
+Last observed Codex format qualified. If capture stops after a Codex update,
+  rerun setup.
+Local memory is ready on the current local engine. Restart your MCP clients.
