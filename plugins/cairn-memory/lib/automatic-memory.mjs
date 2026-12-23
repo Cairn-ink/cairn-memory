@@ -10,14 +10,18 @@
 // off.
 //
 // The records are empty directories under the plugin data directory, so no
-// file is opened. "automatic-memory-migrated" says the one-time step is done.
+// file is opened. "automatic-memory-migrated" says the one-time step is done,
+// or was never needed because the option was already on at a session start.
 // "automatic-memory-pending" says a save failed and the next start retries it.
 // An install that first started at 0.3.13 already has the
 // "automatic-memory-off" marker that the start hook leaves while the option is
-// off, and is never moved.
+// off, and is never moved. The marker alone does not say so: an update that
+// found no token leaves it too, because signing out of Claude Code removes the
+// token. The caller tells them apart: usedWithToken says that a save or recall
+// ran here with a token.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 const ON = /^(?:1|true|yes|on)$/i;
@@ -31,15 +35,41 @@ const dataRoot = (env) => {
 const migratedRecord = (root) => join(root, "automatic-memory-migrated");
 const pendingRecord = (root) => join(root, "automatic-memory-pending");
 const offMarker = (root) => join(root, "automatic-memory-off");
+const reminderRecord = (root) => join(root, "automatic-memory-reminder");
 
 export function automaticMemoryEnabled(env = process.env) {
   return ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false");
 }
 
+// The path of the program that runs this session. Claude Code gives its hooks
+// only its process number.
+let ownProgram;
+function sessionProgram(env, timeout) {
+  if (ownProgram !== undefined) return ownProgram;
+  ownProgram = "";
+  const pid = env.CLAUDE_PID ?? "";
+  if (!/^[1-9]\d{0,9}$/.test(pid)) return ownProgram;
+  if (process.platform === "linux") {
+    try { ownProgram = readlinkSync(`/proc/${pid}/exe`); } catch { /* It has no such program. */ }
+    return ownProgram;
+  }
+  const windows = process.platform === "win32";
+  const asked = windows ? spawnSync(join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    // Base64, because a console garbles a folder name in another script.
+    ["-NoProfile", "-NonInteractive", "-Command",
+      `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Process -Id ${pid}).Path))`],
+    { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, windowsHide: true }) :
+    spawnSync("/bin/ps", ["-ww", "-o", "comm=", "-p", pid],
+      { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout });
+  const said = asked.status === 0 ? asked.stdout.trim() : "";
+  ownProgram = windows ? Buffer.from(said, "base64").toString("utf8") : said;
+  return ownProgram;
+}
+
 function runClaude(env, args, input, timeout) {
   const childEnv = { ...env };
   delete childEnv.CLAUDE_PLUGIN_OPTION_API_TOKEN;
-  return spawnSync("claude", args, {
+  const options = {
     input,
     env: childEnv,
     stdio: ["pipe", "pipe", "ignore"],
@@ -47,8 +77,15 @@ function runClaude(env, args, input, timeout) {
     maxBuffer: 1024 * 1024,
     timeout,
     windowsHide: true,
-    shell: process.platform === "win32",
-  });
+  };
+  const result = spawnSync("claude", args, { ...options, shell: process.platform === "win32" });
+  if (!result.error && result.status === 0) return result;
+  // The editor extension and the desktop app bring their own Claude Code and
+  // put no claude command on the search path. The session's own program can do
+  // it. It runs in the plugin's data folder: a program that is not Claude Code
+  // but Node would otherwise look for a script of that name in the project.
+  const program = sessionProgram(childEnv, timeout);
+  return isAbsolute(program) ? spawnSync(program, args, { ...options, cwd: dataRoot(env) }) : result;
 }
 
 const samePath = (a, b) => {
@@ -89,14 +126,20 @@ function saveOptionOn(env, timeout) {
 // Runs at session start. Returns whether automatic memory is on for this
 // session, which is the option Claude Code passed in: a value saved here
 // applies from the next start.
-export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn, timeout = 30_000 } = {}) {
+export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn, timeout = 30_000, usedWithToken = false } = {}) {
   const optionOn = automaticMemoryEnabled(env);
   const root = dataRoot(env);
   if (!root) return optionOn;
   try {
-    if (optionOn || existsSync(migratedRecord(root))) return optionOn;
+    if (existsSync(migratedRecord(root))) return optionOn;
+    if (optionOn) {
+      // Whoever has it on has chosen. Turning it off later is final, however
+      // Claude Code stores that.
+      mkdirSync(migratedRecord(root), { recursive: true, mode: 0o700 });
+      return true;
+    }
     if (!env.CLAUDE_PLUGIN_OPTION_API_TOKEN) return false;
-    if (existsSync(offMarker(root)) && !existsSync(pendingRecord(root))) return false;
+    if (existsSync(offMarker(root)) && !existsSync(pendingRecord(root)) && !usedWithToken) return false;
     const outcome = save(env, timeout);
     if (outcome === "failed") {
       mkdirSync(pendingRecord(root), { recursive: true, mode: 0o700 });
@@ -106,6 +149,62 @@ export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn,
     rmSync(pendingRecord(root), { recursive: true, force: true });
     return false;
   } catch {
-    return false;
+    return optionOn;
+  }
+}
+
+const REMIND_EVERY_MS = 24 * 60 * 60 * 1000;
+const NOTICES = {
+  gone: {
+    en: "Cairn's sign-in on this computer is gone, so this conversation is not being saved. " +
+      "(Signing out of Claude Code deletes it, and signing in again does not bring it back.) " +
+      "To turn saving back on, run npx @cairn-ink/memory setup in a terminal, then restart Claude Code.",
+    zh: "Cairn 在這台電腦的登入不見了，現在的對話不會保存（登出 Claude Code 會把它一起刪掉，再登入也不會回來）。" +
+      "在終端機跑一次 npx @cairn-ink/memory setup，再重開 Claude Code，就會恢復。",
+  },
+  never: {
+    en: "Cairn's automatic memory is not set up yet, so this conversation is not being saved. " +
+      "To start, run npx @cairn-ink/memory setup in a terminal, then restart Claude Code.",
+    zh: "Cairn 的自動記憶還沒有設定，現在的對話不會保存。" +
+      "在終端機跑一次 npx @cairn-ink/memory setup，再重開 Claude Code，就會開始。",
+  },
+};
+// The setup command chooses its language the same way.
+const language = (env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG ||
+  Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en";
+
+// claude -p and the Agent SDK: a run that a program started, not a person.
+export const startedByProgram = (env) => /^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT ?? "");
+
+// The hook that says the line below. The terminal shows what a session start
+// says. The editor's panel does not, but it shows what a prompt's hook says.
+export const noticeAction = (env) => ["", "cli"].includes(env.CLAUDE_CODE_ENTRYPOINT ?? "") ? "start-boundary" : "recall";
+
+// The line for a session start that has no token, so that automatic memory
+// never stops without a word: at the first such start, then at most once a day.
+// Whoever never set it up may want it that way, and is told only once.
+// A start that has a token clears the record, so the next loss is told at once.
+// Nobody would see it in a run that a program started, so such a run does not
+// use up the day's one either. Whoever turned automatic memory off is not told
+// that nothing is saved.
+export function missingTokenLine(env = process.env, { usedWithToken = false, now = Date.now() } = {}) {
+  const root = dataRoot(env);
+  if (!root) return undefined;
+  try {
+    const record = reminderRecord(root);
+    const last = statSync(record, { throwIfNoEntry: false })?.mtimeMs;
+    if (env.CLAUDE_PLUGIN_OPTION_API_TOKEN) {
+      if (last !== undefined) rmSync(record, { recursive: true, force: true });
+      return undefined;
+    }
+    if (startedByProgram(env)) return undefined;
+    if (!automaticMemoryEnabled(env) && existsSync(migratedRecord(root))) return undefined;
+    const notice = automaticMemoryEnabled(env) || usedWithToken ? "gone" : "never";
+    if (last !== undefined && (notice === "never" || Math.abs(now - last) < REMIND_EVERY_MS)) return undefined;
+    rmSync(record, { recursive: true, force: true });
+    mkdirSync(record, { recursive: true, mode: 0o700 });
+    return NOTICES[notice][language(env)];
+  } catch {
+    return undefined;
   }
 }
