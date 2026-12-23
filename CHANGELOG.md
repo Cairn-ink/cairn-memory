@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed: on the new local engine, a conversation that starts while another conversation of the same tool is being saved is now saved too. Before, its start could be dropped at that moment. A Claude Code conversation was then not saved at all, and a Codex conversation lost its first message. The start now waits until the other save is finished, at most 30 seconds.
+- Fixed: on the new local engine, saving Codex conversations no longer stops when Codex updates itself. The hook now checks the new Codex program, and a conversation that was being saved continues where it stopped. The first message after an update can wait about a second for this check. Until the check passes, `status` says that Codex saving is waiting. Before, saving stopped without a message until you ran setup again.
+- Fixed: on the new local engine, `status` called a Codex that was installed with `sudo` unsafe until its first conversation started, and running setup again did not help.
+- Fixed: when `setup --local` stopped half way, `status` still called the local setup active, although nothing was saved or recalled. It now says that the setup did not finish, and which command finishes it.
 - **The new local engine can now include mid-size linked document cards in full instead of showing an excerpt.** This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
 
 ## 0.7.7 — 2026-12-20

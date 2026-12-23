@@ -172,8 +172,8 @@ export async function codexCaptureNeedsQualification(root, context, { requireQua
 async function codexQualificationScript(module, config, env) {
   const home = await clientConfigDirectory('codex', env).catch(() => null);
   const server = home && join(home, 'packages/app-server-daemon/current/bin/codex');
-  const observed = join(dirname(config), 'qualification/observed-app-server.json');
-  return `const q=await import(${JSON.stringify(module)}), {realpath,utimes}=await import('node:fs/promises');
+  const observed = kind => JSON.stringify(join(dirname(config), `qualification/observed-${kind}.json`));
+  return `const q=await import(${JSON.stringify(module)}), {realpath,stat,utimes}=await import('node:fs/promises');
     const config=${JSON.stringify(config)}, hosts=[await q.resolveCLI(process.env)];
     try {
       const binaryPath=await realpath(${JSON.stringify(server)});
@@ -185,8 +185,9 @@ async function codexQualificationScript(module, config, env) {
       verdict=await q.qualifyBinary(config,host);
     }
     if(hosts[1]) {
-      const last=new Date(Date.now()+1);
-      await utimes(${JSON.stringify(observed)},last,last).catch(()=>{});
+      const cli=await stat(${observed('cli')}).then(info=>Math.ceil(info.mtimeMs),()=>0);
+      const last=new Date(Math.max(Date.now(),cli)+1);
+      await utimes(${observed('app-server')},last,last).catch(()=>{});
     }`;
 }
 async function qualification(root, receipt, context) {
@@ -234,6 +235,15 @@ export async function noteUnsavedConversations(root, context) {
   if (unsaved.length) {
     context.write(context.t('local_capture_unsaved', { clients: unsaved.length > 1 ? context.t('shared_clients') : unsaved[0] }));
   }
+}
+// The engine reports the last Codex program that setup or a hook met. An older
+// engine has no report, and its status stays as it was.
+export async function currentCodexCheck({ executable, supportPath }, node, context) {
+  const module = join(dirname(executable), 'capture-codex-check.mjs');
+  if (!await exists(module)) return;
+  const script = `const {codexCheckStatus}=await import(${JSON.stringify(pathToFileURL(module).href)});
+    console.log(JSON.stringify(await codexCheckStatus(${JSON.stringify(supportPath)})));`;
+  return engineChild(node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
 }
 async function requestFor(root, descriptor, client, receipt, context) {
   const nativeHome = await clientConfigDirectory(client, context.env, { create: true });

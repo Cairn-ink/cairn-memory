@@ -29,6 +29,9 @@ export const KNOWN_FORMATS = Object.freeze([
   '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
+// The previous engine, and a version with another list of formats, keep their
+// notes about unfinished checks in the same folder. Each has its own names.
+export const attemptName = identity => sha(policy + identity) + '.local-attempt.json';
 export const validVersion = value => typeof value==='string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/u.test(value) && value.length<=100;
 export async function binaryIdentity(binaryPath) {
   if (typeof binaryPath!=='string' || !binaryPath.startsWith('/') || binaryPath.includes('\0')) throw new Error('invalid_binary');
