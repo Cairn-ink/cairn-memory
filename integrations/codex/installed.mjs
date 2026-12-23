@@ -13,7 +13,8 @@ import { detectRunningHost, cachedQualification, observeHost, qualifyBinary, val
   scheduleQualification, finishQualification, hasQualifiedCreator } from './qualification.mjs';
 import { readInstallation, readCredential, clientOptions, childEnvironment, promptRecallEnabled } from './installed-state.mjs';
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
-import { captureStopNotice, finishedQualification, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
+import { captureStopNotice, finishedQualification, markFailedCheck, noFailedCheck, pendingCaptureNotice,
+  recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
 import { FORMAT } from './parser.mjs';
 
@@ -30,9 +31,9 @@ export async function currentHost(configPath,{detect=detectRunningHost,launch=la
     // Read diagnostic evidence before a retry replaces an expired marker.
     // Finished history remains independent of who scheduled the first probe.
     verdict.pendingNotice=await pendingCaptureNotice(configPath,host,{now});
-    // A check that was given up stays an attempt without a result: the retry replaces its marker.
-    if(verdict.pendingNotice)await recordQualificationAttempt(configPath,host,{now});
-    await scheduleQualification(configPath,host,launch);
+    // A retry replaces the marker of a check that was given up.
+    if(!verdict.pendingNotice || await markFailedCheck(configPath,host))
+      await scheduleQualification(configPath,host,launch);
   }
   return {...verdict,host};
 }
@@ -83,9 +84,12 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     if(!validHost(host))return '';
     let verdict;
     try {verdict=await qualifyBinary(configPath,host);} finally {
-      await finishQualification(configPath,host);
       // From here on, the screen says that memory is paused until this program has passed.
-      if(verdict?.status!=='qualified') await recordQualificationAttempt(configPath,host,{now:noticeOptions.now});
+      if(verdict?.status!=='qualified') {
+        await markFailedCheck(configPath,host);
+        await recordQualificationAttempt(configPath,host,{now:noticeOptions.now});
+      }
+      await finishQualification(configPath,host);
     }
     return '';
   }
@@ -114,7 +118,8 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // setup. Its first turn does not wait for the check. The prompt sets a boundary without
     // content, which counts for this program alone and only if this first check passes. The end
     // of the turn starts a worker, which waits for the check before it opens the conversation.
-    const checking = !['SessionStart', 'worker'].includes(event) && qualification.status === 'pending' && host !== undefined &&
+    const program = host !== undefined && await noFailedCheck(configPath,host) ? host.identity : undefined;
+    const checking = !['SessionStart', 'worker'].includes(event) && qualification.status === 'pending' && program !== undefined &&
       qualification.pendingNotice !== true && (host.execSession !== true || config.captureExec === true);
     if((qualification.status!=='qualified' && !checking) || signal.aborted) {
       if (event !== 'SessionStart' || signal.aborted) return '';
@@ -122,7 +127,6 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       if (validateHook(input).event !== event) return '';
       return captureStopNotice(configPath,config,input,qualification,{...noticeOptions,signal});
     }
-    const program = checking || !await pendingCaptureNotice(configPath,host) ? host.identity : undefined;
     input??=await readHookInput(stream,{deadlineMs:300});
     let sessionToken;
     if (event === 'SessionStart') {

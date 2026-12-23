@@ -24,7 +24,7 @@ import { readControlState, setPaused } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
 import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { cursorPath, readCursor } from '../cursor.mjs';
-import { finishedQualification, recordQualificationAttempt, writePromptRecall } from '../installed-state.mjs';
+import { finishedQualification, markFailedCheck, noFailedCheck, recordQualificationAttempt, writePromptRecall } from '../installed-state.mjs';
 import { currentHost, runInstalled } from '../installed.mjs';
 import { FORMAT } from '../parser.mjs';
 import { binaryIdentity, canonical, KNOWN_FORMATS } from '../qualification.mjs';
@@ -105,8 +105,8 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, runtime
   const check = async (status = 'qualified') => {
     if (status !== 'no result') await put(await qualification('.json'), { identity: (await host()).identity, version, status,
       policy: createHash('sha256').update(canonical(KNOWN_FORMATS)).digest('hex'), fingerprint: KNOWN_FORMATS[0] });
+    if (status !== 'qualified') await markFailedCheck(config, await host());
     await rm(await qualification('.pending'), { force: true });
-    if (status !== 'qualified') await recordQualificationAttempt(config, await host());
   };
   // A check that was killed leaves its marker. Ten minutes later the screen says that memory is
   // paused, and the next hook starts another check.
@@ -413,14 +413,14 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
     assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 300 })).status, 'pending');
     assert.ok(performance.now() - began >= 300);
     // Without another limit it is 30 seconds.
-    const { now } = performance;
-    let later = 0, ended = false;
-    const clock = t.mock.method(performance, 'now', () => now.call(performance) + later);
-    const waiting = finishedQualification(f.config, await f.host()).finally(() => { ended = true; });
-    later = 20000;
+    const host = await f.host(), start = performance.now();
+    let passed = 0, ended = false;
+    const clock = t.mock.method(performance, 'now', () => start + passed);
+    const waiting = finishedQualification(f.config, host).finally(() => { ended = true; });
+    passed = 29999;
     await delay(500);
     assert.equal(ended, false);
-    later = 30001;
+    passed = 30000;
     assert.equal((await waiting).status, 'pending');
     clock.mock.restore();
     await f.check('no result');
@@ -429,13 +429,15 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
     assert.ok(performance.now() - again < 30000);
   });
 
-  await t.test('only a check that did not pass is kept as history', { timeout: 60000 }, async t => {
+  await t.test('only a check that did not pass is kept', { timeout: 60000 }, async t => {
     const f = await installation(t, shared, { prompted: false }), history = join(dirname(f.config), 'codex-qualification-attempt.json');
     await f.run('qualify', await f.host());
     await assert.rejects(stat(history), { code: 'ENOENT' });
+    assert.equal(await noFailedCheck(f.config, await f.host()), true);
     await rm(join(dirname(f.config), 'qualification', (await f.host()).identity + '.json'));
     await f.run('qualify', await f.host());
     assert.equal(JSON.parse(await readFile(history)).identity, (await f.host()).identity);
+    assert.equal(await noFailedCheck(f.config, await f.host()), false);
   });
 
   await t.test('a program that is being checked does nothing for an exec run or after a failed check', { timeout: 60000 }, async t => {

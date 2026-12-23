@@ -212,8 +212,9 @@ which waits up to 30 seconds for the verdict before it opens the conversation. T
 carries a token for that binary alone (`armWhileChecked` in `worker.mjs`). It is void when
 the first probe ends without a pass or is given up after ten minutes, when another binary
 passes, and after a pause or a new generation; the next hook then sets a new one. Exec runs
-get neither. Only a probe that did not pass is kept as history, because a session start then
-says that memory is paused. Setup removes that history. Setup/status also qualify outside
+get neither. A probe without a pass leaves an empty `<identity>.failed` next to the verdicts,
+also when `status` or setup ran it, because the screen then says that memory is paused; it
+makes every such boundary of that binary void. Setup removes these files. Setup/status also qualify outside
 the hook hot path, in disposable HOME/CODEX_HOME with no model calls. Detached workers
 re-check the originating binary’s identity/verdict before capture. Unknown rollout
 creators require trusted current-host or current-policy cached creator format

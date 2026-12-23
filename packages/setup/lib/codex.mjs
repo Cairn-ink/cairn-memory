@@ -291,7 +291,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     }
     // Changed or unavailable format evidence keeps automatic paths closed.
     // Status reports the actual observed app-server separately from this CLI.
-    await installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose,platform});
+    await installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose,platform,dryRun:flags.includes('--dry-run')});
     if (action === 'status' || flags.includes('--dry-run')) {
       if (flags.includes('--dry-run')) {
         write(t('dry_run'));

@@ -72,8 +72,27 @@ export async function recordQualificationAttempt(configPath, host, {now = Date.n
     await privateWrite(attemptPath(configPath), JSON.stringify({version:1,identity:host.identity,finishedAt}));
   } catch { /* Attempt history must never change qualification or its cache. */ }
 }
-// A new installation has made no attempt yet.
-export const forgetQualificationAttempt = configPath => unlink(attemptPath(configPath)).catch(() => {});
+// A boundary of the time before the first check of a program counts only when that check
+// passes. After a check that did not, or that was given up, the screen says that memory is
+// paused, and this empty file of the program makes such a boundary void for good.
+const checkFiles = configPath => join(dirname(configPath),'qualification');
+const failedCheck = (configPath, host) => join(checkFiles(configPath),host.identity+'.failed');
+export async function markFailedCheck(configPath, host) {
+  try {
+    if (!validIdentity(host?.identity)) return false;
+    await privateWrite(failedCheck(configPath,host),'');
+    return true;
+  } catch { return false; }
+}
+export async function noFailedCheck(configPath, host) {
+  try { return !await checkedPath(failedCheck(configPath,host),{missing:true}); } catch { return false; }
+}
+// A new installation has checked nothing yet.
+export async function forgetFailedChecks(configPath) {
+  const names = await readdir(checkFiles(configPath)).catch(() => []);
+  for (const path of [attemptPath(configPath), ...names.filter(name => name.endsWith('.failed')).map(name => join(checkFiles(configPath),name))])
+    await unlink(path).catch(() => {});
+}
 // A turn can end while the check of its program is still running. Its worker waits for the
 // result here, and leaves itself time for one full request. The verdict is there before the
 // marker goes, so the marker is read first.

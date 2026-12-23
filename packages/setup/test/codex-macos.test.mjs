@@ -8,7 +8,8 @@ import { pathToFileURL } from 'node:url';
 import { fixture } from './clients.test.mjs';
 import { messages, translator } from '../lib/messages.mjs';
 import { opaqueProjectId } from '../runtime/integrations/client/pairing.mjs';
-import { recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
+import { markFailedCheck, noFailedCheck, recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
+import { binaryIdentity } from '../runtime/integrations/codex/qualification.mjs';
 
 const library = process.env.CAIRN_SETUP_TEST_PACKAGE ?
   pathToFileURL(join(process.env.CAIRN_SETUP_TEST_PACKAGE, 'lib/')) : new URL('../lib/', import.meta.url);
@@ -124,16 +125,28 @@ for (const lang of ['en', 'zh']) {
   });
 }
 
-// The hooks say that memory is paused after a check of Codex without a result.
-test('setup starts without the earlier checks of Codex', async c => {
-  const f = await fixture(c), directory = join(f.codexHome, 'cairn'), history = join(directory, 'codex-qualification-attempt.json');
-  const setup = async () => {
-    const result = await f.run({ args: ['setup', '--client', 'codex'] });
+// After a check of Codex without a pass, a screen has said that memory is paused.
+test('setup starts without the earlier checks of Codex, and status keeps its own', async c => {
+  const f = await fixture(c), directory = join(f.codexHome, 'cairn'), installation = join(directory, 'installation.json');
+  const run = async (...args) => {
+    const result = await f.run({ args: [...args, '--client', 'codex'] });
     assert.equal(result.code, 0, result.stdout + result.stderr);
+    return result.stdout;
   };
-  await setup();
-  await recordQualificationAttempt(join(directory, 'installation.json'), { identity: 'a'.repeat(64) });
+  const old = { identity: 'a'.repeat(64) }, history = join(directory, 'codex-qualification-attempt.json');
+  await run('setup');
+  await recordQualificationAttempt(installation, old);
+  await markFailedCheck(installation, old);
   await stat(history);
-  await setup();
+  await run('setup');
   await assert.rejects(stat(history), { code: 'ENOENT' });
+  assert.equal(await noFailedCheck(installation, old), true);
+  // Codex updated itself, and the new program does not answer.
+  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
+  await f.setCodexState({ failSchema: true });
+  const host = { identity: await binaryIdentity(join(f.bin, 'codex')) };
+  assert.match(await run('setup', '--dry-run'), /memory is paused/u);
+  assert.equal(await noFailedCheck(installation, host), true);
+  assert.match(await run('status'), /memory is paused/u);
+  assert.equal(await noFailedCheck(installation, host), false);
 });

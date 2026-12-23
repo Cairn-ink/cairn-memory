@@ -20,7 +20,7 @@ import { conforms } from '../runtime/integrations/client/hosted-contract.mjs';
 import { stateLock } from '../runtime/integrations/client/state-lock.mjs';
 import { hostedPauseStatus } from '../runtime/integrations/client/hosted-pause.mjs';
 import { readLastCapture, readInstallation, validateInstallation, readCredential, writeCredential, clientOptions,
-  promptRecallEnabled, writePromptRecall, forgetQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
+  promptRecallEnabled, writePromptRecall, forgetFailedChecks, markFailedCheck } from '../runtime/integrations/codex/installed-state.mjs';
 import { observedHosts, qualifyBinary, refreshObservedHost, qualificationStatus, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
@@ -231,7 +231,7 @@ async function rotateBoundary(root) {
   await rotateAutomaticBoundary(root);
 }
 
-export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform}) {
+export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform,dryRun=false}) {
   if (platform==='darwin') {
     // The hooks find the running Codex through /proc, so on macOS they save and recall nothing.
     write(`Codex ${hostVersion}`);write(t('codex_macos'));
@@ -260,6 +260,8 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     const values={version:item.version??t('unknown')};
     if (item.verdict.status !== 'qualified') {
       const format = ['changed', 'unavailable'].includes(item.verdict.status) ? item.verdict.status : 'pending';
+      // This says that memory is paused. The hooks then save nothing from before their own check has passed.
+      if (installed && !dryRun) await markFailedCheck(path,item.host);
       write(t('codex_format_' + format, values));
     }
     if (verbose && item.verdict.status === 'qualified') {
@@ -511,7 +513,7 @@ export async function setupInstalledCodex(context) {
   const {action,flags,home,hostVersion,write,t,snapshot,unchanged,before,configPath,existing,usable,
     interactive,prompt,endpointOverride,neutral,get,SetupError,signal,authOptions,browse,progress={}} = context;
   if (action==='status' || flags.includes('--dry-run')) {
-    await installedStatus(context);
+    await installedStatus({...context,dryRun:flags.includes('--dry-run')});
     if (flags.includes('--dry-run')) write(t('codex_hooks_dry'));
     return 0;
   }
@@ -635,7 +637,7 @@ export async function setupInstalledCodex(context) {
     // delivery; finish identity readiness before fallible policy/hook publication.
     if (previous) await rotateBoundary(previous.root);
     await privateWrite(path,JSON.stringify(config));progress.install=true;
-    await forgetQualificationAttempt(path);
+    await forgetFailedChecks(path);
     if (identity.complete) {
       const delivered = await readInstallation(path);
       if (delivered.root!==identity.root || delivered.pairingRecord!==identity.pairingRecord) throw new Error('codex_pairing_unavailable');

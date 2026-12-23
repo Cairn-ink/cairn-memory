@@ -188,7 +188,7 @@ const durabilityRuntimeChanges = new Map([
     previousCallerDeadline: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
     // A capture hook that cannot write in time hands the same facts to its worker, and the
     // first turn of a program that is being checked has its boundary.
-    current: 'e7618f289bb5665a88af708f5c50576aac9790e083a54f9714ffab8e62bdbd67',
+    current: '2b06978c23e6367709d02b2f207e4c001a9b365b958593238a17672aa4772085',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',
