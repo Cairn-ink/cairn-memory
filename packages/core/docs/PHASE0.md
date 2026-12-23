@@ -2084,7 +2084,10 @@ The adapter keeps `original` beside `content` and empties it in the same write
 as every change to `content`, also when an earlier version of the software
 makes that write. `load` returns it, because the archive at the end of a
 capture receives the loaded messages. A read returns it only while
-`original.normalize("NFKC") === content`.
+`original.normalize("NFKC") === content`. When one message of a waiting capture
+is emptied, the others may lose their `original` too. A capture that is done
+keeps none. The first spelling stays: a message or a card that arrives again
+with the same `content` does not replace the stored `original`.
 
 A document card built from a message with `original` carries
 `original: { title?, body }` when its body still differs from the converted

@@ -41,9 +41,9 @@ export interface DocumentCardRecord {
   readonly origin?: "router" | "import" | "manual";
   title: string;
   body: string;
-  /** The title and the body as they were written, except for line ends and spaces at the end of a line. Set when the body differs from
-   * the one above. `title` is there when it differs too and converts exactly to the one above. A store returns and empties both like
-   * `CaptureMessage.original`. `sentences` index into `body` above. */
+  /** The title and the body as they were written, except for line ends and spaces at the end of a line. Core sets it when the body
+   * differs from the one above. `title` is there when it differs too and converts exactly to the one above. A store returns and empties
+   * both like `CaptureMessage.original`. When only the title is left, it returns the body above. `sentences` index into `body` above. */
   original?: { title?: string; body: string };
   contentHash: string;
   /** Source message time in milliseconds since the epoch, or null when unknown. */

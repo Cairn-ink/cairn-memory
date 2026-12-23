@@ -4,6 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { assemblyClock, fixtureCount } from "@cairn-ink/conformance/context-assembly";
 import { ORIGINAL_TEXT_CASES } from "@cairn-ink/conformance/original-text";
+import { CoreError } from "../../core/src/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import * as pg from "../src/index.mjs";
 import { raceFixture } from "./capture-race-fixture.mjs";
@@ -13,22 +14,26 @@ import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 // The database empties those columns with the converted text, because an older version does not know them.
 const dbTest = { ...migrationDbTest, timeout: 120_000 };
 const cleanups = [];
-let pool, uow, migrations;
+let pool, uow, migrations, tables;
 before(async () => {
   if (migrationDbTest.skip) return;
   const database = await migrationDatabase({ after: fn => cleanups.push(fn) });
   ({ pool, migrations } = database);
+  tables = (await pool.query(`SELECT table_name AS name FROM information_schema.columns
+    WHERE table_schema = 'public' AND column_name = 'user_id' ORDER BY table_name`)).rows.map(({ name }) => name);
+  assert.ok(tables.length > 20);
   await pool.query("ALTER TABLE suppressions ADD COLUMN subject_kind text");
   uow = pg.createPostgresUnitOfWork(database.source);
 });
 after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); });
 
-const ownerRows = async (table, owner) => (await pool.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE user_id = $1`, [owner])).rows.map(({ row }) => row);
-const tables = ["capture_events", "raw_messages", "document_cards", "memories", "core_memory_receipts", "suppressions", "core_forgotten_sources"];
+const ownerRows = async (table, owner, database = pool) =>
+  (await database.query(`SELECT to_jsonb(t) AS row FROM ${table} t WHERE user_id = $1`, [owner])).rows.map(({ row }) => row);
 
-async function open() {
+async function open(database = pool, unitOfWork = uow) {
   const lineageSecret = randomUUID();
-  const { owner, storage, key, sessionKey } = await raceFixture(pool, uow, true, { keepSiblingMemories: true, originalText: true, lineageSecret });
+  const { owner, storage, key, sessionKey } = await raceFixture(database, unitOfWork, true,
+    { keepSiblingMemories: true, originalText: true, lineageSecret });
   // The same store in a version of the software that does not know the columns.
   const options = { lineageSecret, nearDuplicate: false, keepSiblingMemories: true, fingerprintKeys: () => [key], hashSessionKey: sessionKey };
   const archive = { ...options, fingerprintKeys: () => [{ key, pipeline: "core" }] };
@@ -36,8 +41,8 @@ async function open() {
   const older = { ...storage, sessionLineage, raw: { ...raw, ...pg.createPostgresRawReads(options) },
     capture: pg.createPostgresCapturePorts(archive), documentCards: pg.createPostgresDocumentCardStore({ ...options, sessionKey }) };
   return {
-    owner, older, storage: { ...storage, capabilities: { ...storage.capabilities, originalText: true } },
-    rawTexts: async () => (await ownerRows("raw_messages", owner)).map(({ session_id, message_id, content, written }) =>
+    owner, database, older, storage: { ...storage, capabilities: { ...storage.capabilities, originalText: true } },
+    rawTexts: async () => (await ownerRows("raw_messages", owner, database)).map(({ session_id, message_id, content, written }) =>
       [session_id, message_id, content, written]),
     everything: async () => JSON.stringify(await Promise.all(tables.map(table => ownerRows(table, owner)))),
   };
@@ -59,19 +64,20 @@ function vector(text) {
   return values;
 }
 
-/** The service on one version of the software. It makes one memory of each short message. */
-function versionOf({ owner }, storage) {
+/** The service on one version of the software. It makes one memory of each short message, after the first `failures` calls. */
+function versionOf({ owner, database }, storage, failures = 0) {
   const scope = { owner, namespace: null };
   const service = createMemoryService({
     storage, config: { documentCards: { enabled: true } }, clock: assemblyClock(), gate: { async assertOpen() {} },
     tokens: { countTokens: fixtureCount },
     model: { model: "fixture", countTokens: fixtureCount, contextWindow: 32_768, async call(_, { input }) {
+      if (failures-- > 0) throw new CoreError("provider_error");
       return { items: input.messages.filter(({ content }) => content.length < 100).map(({ index, content }) =>
         ({ kind: "fact", content, confidence: 0.9, sourceIndices: [index] })) };
     } },
     embedder: { model: "fixture", dimensions: 1536, embed: async texts => texts.map(vector) },
   });
-  const memory = async text => (await ownerRows("memories", owner)).find(row => row.text === converted(text));
+  const memory = async text => (await ownerRows("memories", owner, database)).find(row => row.text === converted(text));
   const admit = async (sessionId, ...messages) => {
     const event = { client, sessionId, eventId: randomUUID() };
     assert.equal((await service.enqueueCapture(scope, { ...event, messages })).status, "accepted");
@@ -208,6 +214,50 @@ test("a waiting capture keeps the texts as they were written until its messages 
     assert.deepEqual((await uow.run(owner, { readOnly: true }, tx => store.storage.capture.load(tx, { scope: newer.scope, ...event }))).messages
       .map(message => [message.id, message.content, message.original ?? null]), [[id, converted(seats), seats], ["plain", "A plain sentence.", null]]);
   }
+});
+
+test("a capture that runs again after a failure still archives the texts as they were written", dbTest, async () => {
+  const store = await open(), { service, scope, admit } = versionOf(store, store.storage, 1);
+  const event = await admit("talk", said("seats", seats));
+  assert.notEqual((await service.runCapture(scope, event)).status, "done");
+  assert.deepEqual((await waiting(store, event)).written, [seats]);
+  assert.equal((await service.runCapture(scope, event)).status, "done");
+  assert.deepEqual([await store.rawTexts(), (await waiting(store, event)).written], [[["talk", "seats", converted(seats), seats]], null]);
+});
+
+test("a text that does not convert to the stored one is never read", dbTest, async () => {
+  const store = await open(), { scope, say, admit } = versionOf(store, store.storage);
+  const { owner, storage } = store;
+  await say("notes", said("card", cardText));
+  const event = await admit("later", said("seats", seats), said("rent", rent));
+  const read = run => uow.run(owner, { readOnly: true }, run);
+  const [{ id }] = await ownerRows("document_cards", owner);
+  const originals = async () => [(await read(tx => storage.documentCards.get(tx, scope, id))).original,
+    ...(await read(tx => storage.capture.load(tx, { scope, ...event }))).messages.map(message => message.original)];
+  assert.deepEqual(await originals(), [{ title: cardTitle, body: cardText }, seats, rent]);
+  // The database accepts these, because the stored texts do not change.
+  await pool.query("UPDATE document_cards SET written_title = '別的場地', written_body = '別的字' WHERE user_id = $1", [owner]);
+  await pool.query("UPDATE capture_events SET written = $3::jsonb WHERE user_id = $1 AND event_id = $2", [owner, event.eventId, JSON.stringify([rent, rent])]);
+  assert.deepEqual(await originals(), [undefined, undefined, rent]);
+});
+
+test("without the option, this version also runs on a database that does not have the columns yet", dbTest, async t => {
+  const { pool: earlier, source, migrations: all } = await migrationDatabase(t, { migrate: false });
+  await pg.applyMigrations(source, all.filter(({ id }) => id < "0037"));
+  await earlier.query("ALTER TABLE suppressions ADD COLUMN subject_kind text");
+  const store = await open(earlier, pg.createPostgresUnitOfWork(source));
+  const { service, scope, say, admit, forget } = versionOf(store, store.older);
+  await say("talk", said("seats", seats));
+  await say("notes", said("card", cardText), said("rent", rent));
+  const event = await admit("later", said("again", seats), said("rent-later", rent));
+  await forget(seats);
+  assert.equal((await service.runCapture(scope, event)).status, "done");
+  assert.equal((await service.importRawMessages(scope, [{ client: "archive", sessionId: "old", messages: [said("old", rent)] }])).imported, 1);
+  assert.deepEqual((await store.rawTexts()).map(([session, id, content, written]) => [session, id, content, written]).sort(), [
+    ["later", "rent-later", converted(rent), undefined], ["notes", "card", converted(cardText), undefined],
+    ["notes", "rent", converted(rent), undefined], ["old", "old", converted(rent), undefined]]);
+  assert.deepEqual((await ownerRows("document_cards", store.owner, earlier)).map(row => [row.body, Object.hasOwn(row, "written_body")]),
+    [[converted(cardText), false]]);
 });
 
 test("no write of this version touches the column that a later version will fill", dbTest, async () => {
