@@ -8,9 +8,9 @@ and keep data. Before upgrading, `config --local-capture on` re-enables capture
 (optionally `--client claude|codex`) and read-only status shows on/off/blocked
 with the reason. After upgrading, capture that is off stays off. Check the off
 command’s output for each client.
-Codex requires approval in `/hooks`; if its format is unqualified, capture waits
-for qualification with its hooks installed. After a Codex update, capture resumes
-once background qualification passes; rerun setup if it stays pending or failed.
+Codex requires approval in `/hooks`. After a Codex update, capture goes on while
+Cairn checks the new version. It stops only if Codex changed something that Cairn
+reads; `status` says so, and running setup again updates Cairn.
 Status reads the engine's last observed qualification state and reason without
 launching qualification. New Claude sessions capture from their first turn.
 A fork or resume of a hidden conversation stays hidden; Codex forks aren't saved
