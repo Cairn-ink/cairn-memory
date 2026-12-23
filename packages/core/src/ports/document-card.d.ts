@@ -41,7 +41,9 @@ export interface DocumentCardRecord {
   readonly origin?: "router" | "import" | "manual";
   title: string;
   body: string;
-  /** The title and the body as they were written, under the rules of `CaptureMessage.original`. */
+  /** The title and the body as they were written, except for line ends and spaces at the end of a line. Set when the body differs from
+   * the one above. `title` is there when it differs too and converts exactly to the one above. A store returns and empties both like
+   * `CaptureMessage.original`. `sentences` index into `body` above. */
   original?: { title?: string; body: string };
   contentHash: string;
   /** Source message time in milliseconds since the epoch, or null when unknown. */
@@ -142,8 +144,8 @@ export interface DocumentCardStore<Card extends StoredDocumentCardRecord = Docum
   /**
    * A sourceMessage or session selector also hides amendments with a matching source.
    * Purge uses stored bindings, including entries excluded by the reader and prior hides
-   * that retained text. Physically erase the card title, body, sentences, and amendment
-   * payloads. Reads exclude the tombstone and put of the same ID returns "tombstoned".
+   * that retained text. Physically erase the card title, body, `original`, sentences, and
+   * amendment payloads. Reads exclude the tombstone and put of the same ID returns "tombstoned".
    * With neither option set, use the adapter's ordinary hide behaviour. Purge takes
    * precedence over retainText.
    * `hidden` counts newly hidden cards plus newly hidden amendments. The owner index

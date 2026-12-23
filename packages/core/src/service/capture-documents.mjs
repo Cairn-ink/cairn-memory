@@ -209,7 +209,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           id: card.id, scope, origin: /** @type {const} */ ("router"), title: card.title, body: card.body,
           contentHash: "sha256:" + await sha256Hex(card.body), date: card.date, sourceMessage, sourceMemories,
           sentences: card.sentences.map(({ start, end }) => ({ start, end, source: sourceMessage })), stale: [],
-          ...(card.original && { original: card.original }),
+          ...(capabilities.originalText === true && card.original && { original: card.original }),
         };
         const { status } = embedding ? await cards.put(tx, scope, record, embedding) : await cards.put(tx, scope, record);
         if (status === "inserted" || status === "replaced" || status === "unchanged") {

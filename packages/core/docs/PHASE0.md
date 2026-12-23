@@ -2062,17 +2062,23 @@ above it explains why counts still add exactly (`packaging/core-local/wire-tools
 
 Core stores captured text in its NFKC form, so `20 m²` becomes `20 m2` and
 `，` becomes `,`. An adapter that declares `originalText: true` also receives
-`CaptureMessage.original`, the text as it was written. The flag is optional
-like the write-parity flags and stays outside the `Capability` union. Without
-it, core passes the same messages as before.
+`CaptureMessage.original`, the text as it was written. NUL is removed from it
+as from `content`. A lone surrogate becomes U+FFFD in an import, and a capture
+still refuses it. The flag is optional like the write-parity flags and stays
+outside the `Capability` union. An adapter keeps it the same for the lifetime
+of a service, because core checks it on the objects that it got when the
+service was created. Without it, core passes the same new messages and cards
+as before.
 
 Core sets `original` in `enqueueCapture` and `importRawMessages` only when the
-conversion alone changed the text and neither form holds a secret. Callers
-cannot pass it. A message withheld at admission has an empty `content` and no
-`original`.
+conversion alone changed the text and neither form holds a secret. A caller
+cannot set it: `enqueueCapture` refuses the key and an import ignores it. A
+message withheld at admission has an empty `content` and no `original`.
 
 `original` is only for showing text to a person. Digests, comparisons with
-forgotten text, search, embeddings, models and receipts use `content`.
+forgotten text, search, embeddings, models and receipts use `content`. The raw
+text that core compares with forgotten text, such as `originals` in
+`recordForgottenImportSources`, is separate and is never stored.
 
 The adapter keeps `original` beside `content` and empties it in the same write
 as every change to `content`, also when an earlier version of the software
@@ -2081,4 +2087,10 @@ capture receives the loaded messages. A read returns it only while
 `original.normalize("NFKC") === content`.
 
 A document card built from a message with `original` carries
-`original: { title?, body }` under the same rules.
+`original: { title?, body }` when its body still differs from the converted
+one. Line ends and spaces at the end of a line are cleaned in both, and core
+checks both bodies for secrets. `title` is set only together with `body`, when
+the first line, or the part of it that was kept, differs from the converted
+title and converts exactly to it. A title that was cut is not checked for
+secrets again. Sentence offsets index into the converted `body`. A purge erases
+both forms.
