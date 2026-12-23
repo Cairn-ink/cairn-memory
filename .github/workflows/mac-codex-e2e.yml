@@ -96,13 +96,41 @@ jobs:
           node tools/testing/run.mjs --script packaging/prepare-cache.mjs
       - name: run
         run: bash probe/checks/run-list.sh source probe/checks/mac-list.txt ${{ matrix.part }} 2
+  # The files that were red on a real Mac, as they are on the main branch: which of them were red before this work.
+  control:
+    name: control on macOS
+    if: github.ref_name == 'ci/mac-codex-mac'
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: probe
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          path: source
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.2'
+      - name: packages
+        working-directory: source
+        run: |
+          git rev-parse HEAD
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
+          CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      - name: run
+        run: bash probe/checks/run-list.sh source probe/checks/control-list.txt 1 1
   run:
     name: ${{ matrix.os }} ${{ matrix.mode }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 2 }}
+      max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 1 }}
       matrix:
         os: ${{ fromJSON(github.ref_name == 'ci/mac-codex-linux' && '["ubuntu-latest"]' || github.ref_name == 'ci/mac-codex-mac' && '["macos-15-intel"]' || '["macos-latest"]') }}
         mode: [local, upgrade, cloud]

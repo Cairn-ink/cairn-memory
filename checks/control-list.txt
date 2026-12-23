@@ -1,0 +1,7 @@
+iso integrations/codex/test/qualification.test.mjs
+iso integrations/codex/test/session-source.test.mjs
+iso integrations/client/test/local-transport.test.mjs
+iso integrations/client/test/local-hook-start-recovery.test.mjs
+setup packages/setup/test/codex-capture-status.test.mjs
+setup packages/setup/test/local-cutover-withdraw-consent-daemon.test.mjs
+setup packages/setup/test/local-cutover-card-vector-consent-v2.test.mjs

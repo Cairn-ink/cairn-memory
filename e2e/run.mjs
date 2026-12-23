@@ -123,11 +123,14 @@ if (asked === 'upgrade' || (mode === 'cloud' && mac && process.env.PROBE_EARLIER
   if (earlier.code !== 0) console.log(earlier.text.slice(-1200));
   await check('set up by an earlier installer', mac ? [false] : null, () => talk(1));
   if (mode === 'cloud') {
-    // In cloud mode the new one asks before that changes, and a no keeps it.
-    const told = (await setup('status', '--lang', 'en')).text.includes('automatic memory now works on macOS, but it is not on here yet');
-    const refused = await setup({ no: question }, 'setup', ...flags, '--lang', 'en');
-    console.log(`ASKED ${told && refused.code === 0 && refused.text.includes(question) && refused.text.includes('nothing was changed') ? 'ok' : 'DIFF ' + refused.text.slice(-900)}`);
-    await check('the question answered with no', [false], () => talk(1));
+    // In cloud mode the new one asks before that changes, however it is run, and a no keeps it.
+    // Codex from npm got no hooks from the earlier one, only the memory tools.
+    for (const [how, ...args] of [['with --client codex', ...flags], ['without --client', ...flags.slice(0, flags.indexOf('--client'))]]) await check('the question answered with no, ' + how, [false], async () => {
+      const told = (await setup('status', '--lang', 'en')).text, refused = await setup({ no: question }, 'setup', ...args, '--lang', 'en');
+      if (!/Automatic memory is not installed|automatic memory now works on macOS, but it is not on here yet/u.test(told)) throw new Error('status says ' + told.slice(-600));
+      if (refused.code !== 0 || !refused.text.includes(question) || !refused.text.toLowerCase().includes('nothing was changed')) throw new Error('setup says ' + refused.text.slice(-900));
+      return talk(1);
+    });
   }
 }
 // Codex's own background servers of this run, with their managers.
@@ -186,13 +189,13 @@ if (program) console.log(`LATER ${asked} the turn of the program is ${saved(prog
 await check('a folder with a space in its name', [true], () => talk(1, ['--no-daemon', '-C', spaced]));
 const command = { begin: 'exec format error in the synthetic lantern' };
 await check('a question that begins with exec', [true], () => talk(1, ['--no-daemon'], command));
-// The background server is a child of the program that starts it, and so is every conversation in it.
+// The background server and its manager are children of the program that starts them, and every conversation in the server has it above.
 for (const [label, begin] of [['the same question starts the background server', command.begin], ['a question that reads like exec resume starts it', 'exec format error, resume the synthetic lantern']]) {
   await check(label, [true, true], async () => {
     const old = await stopServers(), told = at('tree.json'), row = await talk(2, [], { begin, between: `'${process.execPath}' '${join(here, 'tree.mjs')}' '${codexHome}' '${told}'` });
-    const starters = JSON.parse(readFileSync(told, 'utf8')), text = JSON.stringify(starters);
-    if (!starters.length || starters.some(({ program, word }) => program !== 'codex' || word !== 'exec')) throw new Error('the manager was not started by that terminal: ' + text);
-    return { ...row, note: `(servers ${old}, then ${servers().length}, manager started by ${text})` };
+    const text = readFileSync(told, 'utf8'), { server, manager } = JSON.parse(text);
+    if (server.length !== 1 || manager.length !== 1 || [...server, ...manager].some(({ program, word }) => program !== 'codex' || word !== 'exec')) throw new Error('that terminal did not start the server and the manager: ' + text);
+    return { ...row, note: `(servers ${old}, then ${servers().length}, started by ${text})` };
   });
 }
 await check('codex exec starts no background server', [false], async () => {
@@ -207,6 +210,9 @@ await check('both words behind an option without a value', [true], () => talk(1,
 await check('both words behind an option with a value', [!mac], () => counted(() => talk(1, ['--no-daemon', '-C', work], both)));
 await check('a question that reads like exec resume', [!mac], () => counted(() => talk(1, ['--no-daemon'], { begin: 'exec format error, resume the synthetic lantern' })));
 // A tool of codex exec goes on with the conversation of a person, in a terminal or in a server of its own.
+// Status counts a conversation once, so each of these needs a new one.
+const mine = label => check('a new conversation, ' + label, [true], () => talk(1, ['--no-daemon']));
+await mine('for the next case');
 await check('a terminal that a program started', [false], () => counted(() => talk(1, ['--no-daemon', 'resume', '--last'], { typed: true, byScript: true })));
 const known = () => {
   const list = (folder, found = []) => { for (const entry of readdirSync(folder, { withFileTypes: true })) { const path = join(folder, entry.name); if (entry.isDirectory()) list(path, found); else if (/^rollout-.*\.jsonl$/u.test(entry.name)) found.push(path); } return found; };
@@ -220,6 +226,7 @@ const goesOn = options => server(join(bin, 'codex'), async api => {
   await api.wait('turn/completed', note => note.turn.id === turn.id); await sleep(4000);
   return { words: [value] };
 }, options);
+await mine('for the server');
 await check('a server that a program started', [false], () => counted(() => goesOn({ byScript: true })));
 await check('the same server without that program', [true], () => goesOn());
 for (const [label, program] of others.map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) {
