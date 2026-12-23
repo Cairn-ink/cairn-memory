@@ -86,11 +86,11 @@ export async function resolveCLI(env=process.env) {
       const launcher=await realpath(resolve(directory||'.','codex'));
       // Official npm launcher: resolve the same platform package as codex.js.
       if(basename(launcher)==='codex.js') {
-        const mac=process.platform==='darwin',arm=process.arch==='arm64',triple=(arm?'aarch64':'x86_64')+(mac?'-apple-darwin':'-unknown-linux-musl');
-        const packageName=`@openai/codex-${mac?'darwin':'linux'}-${arm?'arm64':'x64'}`;
+        const mac=process.platform==='darwin',arm=process.arch==='arm64',packageName=`@openai/codex-${mac?'darwin':'linux'}-${arm?'arm64':'x64'}`;
         let vendor;
         try {vendor=join(dirname(createRequire(launcher).resolve(packageName+'/package.json')),'vendor');}
         catch {vendor=join(dirname(launcher),'..','vendor');}
+        const triple=(arm?'aarch64':'x86_64')+(mac?'-apple-darwin':'-unknown-linux-musl');
         const binaryPath=await realpath(join(vendor,triple,'bin','codex'));
         return {binaryPath,identity:await binaryIdentity(binaryPath),kind:'cli'};
       }
