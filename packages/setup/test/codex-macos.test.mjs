@@ -152,8 +152,10 @@ test('setup starts without the earlier checks of Codex, and every screen keeps i
   // Setup of both tools looks at the program itself and leaves the installed hooks as they are.
   await forgetFailedChecks(installation);
   assert.equal(await noFailedCheck(installation, host), true);
-  const both = await f.run();
+  const signIns = () => f.server.requests.filter(({ route }) => route === 'device-authorizations').length, before = signIns();
+  const both = await f.run({ args: ['setup', '--endpoint', f.server.endpoint] });
   assert.equal(both.code, 0, both.stdout + both.stderr);
+  assert.equal(signIns(), before + 1, 'The test server did not get this sign-in');
   assert.match(both.stdout, /does not support automatic memory/u);
   assert.equal(await noFailedCheck(installation, host), false);
 });
