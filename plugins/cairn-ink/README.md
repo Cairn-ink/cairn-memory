@@ -1,9 +1,8 @@
 # Cairn.ink Memory
 
-Cairn gives Claude a memory you own. Ask Claude to remember something and it is saved to your
-Cairn account. Later, ask for it in any Claude app, or in any other AI tool connected to the same
-account. Each result shows when you saved it. A save stays private unless you name a team or
-collection.
+Cairn gives Claude a memory you own. Ask Claude to save something to Cairn. Later, ask for it in
+any Claude app, or in any other AI tool connected to the same Cairn account. Each result shows when
+you saved it. A save stays private unless you name a team or collection.
 
 This is the edition of the plugin for the Claude directory. It contains only the Cairn connector
 and a skill, and it runs no code on your computer.
@@ -22,8 +21,8 @@ and a skill, and it runs no code on your computer.
   `handoff_` or `duet_` let your own AI assistants send each other messages and one-off tasks. They
   work only after you approve messaging for this connection on cairn.ink. Until then they send and
   read nothing. By default, Claude Code lists only the four memory tools.
-- **Cairn skill**: tells Claude which tool fits a request such as "remember this" or "what did I
-  save about…".
+- **Cairn skill**: tells Claude which tool fits a request such as "save this to Cairn" or "what did
+  I save about…".
 
 ## Setup
 
@@ -31,14 +30,17 @@ and a skill, and it runs no code on your computer.
 2. Connect the Cairn connector: open the plugin's **Connectors** tab, or run `/mcp` in Claude Code.
    You sign in to Cairn.ink in your browser and approve the connection. The approval page lists what
    the connection can do, and you can leave AI messaging out. A free Cairn account works.
-3. Ask Claude to remember something.
+3. Ask Claude to save something to Cairn.
 
 ## Try it
 
-- "Remember that I'm training for a half marathon in March."
-- "What did I save about the launch checklist?"
-- "Save this plan as a card titled Launch checklist."
-- "Forget the memory about the half marathon."
+- "Save this to Cairn: I'm training for a half marathon in March."
+- "What did I save in Cairn about the launch checklist?"
+- "Save this plan to Cairn as a card titled Launch checklist."
+- "Forget the half marathon memory in Cairn."
+
+Claude also keeps a memory of its own, and a plain "remember this" may go there. Name Cairn when you
+want something saved to, found in or removed from your Cairn account.
 
 ## What it sends
 
