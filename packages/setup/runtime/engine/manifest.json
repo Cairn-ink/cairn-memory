@@ -4,8 +4,8 @@
     "name": "cairn-memory-local-preview",
     "version": "0.0.0-preview.1"
   },
-  "sha256": "604fb0b7687f6fadccee6ee6d2369fe2955fc44dce9c07301b14894a4e1085c4",
-  "bytes": 1514216,
+  "sha256": "be37ea0427986044cf402921b672c00c74016874f23e8a803dd752f6663458e8",
+  "bytes": 1514404,
   "files": [
     "LICENSE",
     "README.md",
@@ -660,7 +660,7 @@
     "integrations/client/raw/local-host-rearm.mjs": "c06e8d5341d42950cc3454b8ba0ea923f85c76ce49810750fbace595b684780f",
     "integrations/client/raw/local-rearm-state.mjs": "c436e9d537438baaa324a75a8a22b275427d4276d402c8d3a497821c8087b95e",
     "integrations/client/raw/local-host-cli.mjs": "a9edb3615a795b811a61c08979041ed9fda584fe10c025f35d03e5e198721c7b",
-    "integrations/client/raw/claude.mjs": "5c298d4e7e15cbfb8b62f40c98ab7538b6e14281349ccc45fa5e8b6cbcc3d258",
+    "integrations/client/raw/claude.mjs": "e008fa7a093368cbfbe6657fe237ccb5711609751a1b5d5087412ef46f317c64",
     "integrations/client/raw/codex.mjs": "d6d8cc3f6e76ad39cb57744254bc6187d0e2e4edf3dac565aa177b7ef72f6b0a",
     "integrations/client/raw/json-stream.mjs": "ca166a5f6de10a4842a311ac866ae06ef02088c05a93dc8c4653d81b58720c2a",
     "integrations/client/raw/message.mjs": "79ca7bddcd599aab45401aff81c64c91caad7add63a2fc5e54a67acf8cbfa805",
@@ -682,8 +682,8 @@
     "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
     "docs/raw-local-journal.md": "6ab0f1bf61c0905a2e90c1b2362d8f7e2e89f2812067603f34a51472932da5b1",
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
-    "docs/context-read-local.md": "ed03a617db3850f2eba622f42f0513fb9537e7759ff36868dfece40444250ea8",
-    "docs/defaults.md": "02c935ccf23bb1986d1181f88e2a1820c1f6aaba0e418085e7f59ab9f7afd83f",
+    "docs/context-read-local.md": "713c7cbe74a194add7e749b66dd5d6a210103277a9ba1f42864de64f9f14efd9",
+    "docs/defaults.md": "e59d9b251044b716e539cc5140bf7987c64c47c95a7608277ed78c8e883c5a17",
     "docs/method-packages-local.md": "3912f7d95956e74be91d031c6eeba1ead4ca194fdb15854d0ded05de196a3815",
     "docs/assets-local.md": "4553ca1854b9d4862ac76ae25ce90e451c6ee875d806b84c51d4c00e6b828c5c",
     "docs/v1-preview-integration.md": "d5e5e95fb971224ff1e6b530f7fbb91b8e523dd200729454ded02eaaa07b03b9",
@@ -838,6 +838,6 @@
   "generatedHashes": {
     "package.json": "e255ff4d23e921de9bed8e058c64e57aed3e1bc6a8ed242cee52a716add2d69c",
     "npm-shrinkwrap.json": "1bcaa3995fdde15843828c31616051431ce95fff4bf5350f887f5bf2a66e9dc8",
-    "engine-build.json": "0e06a06fee66890b8b959f7a937a3d64fd45a8b962e7d62ed25ac131101a2051"
+    "engine-build.json": "9ac1083756d8d0c9824069277417d190a5c66031f9b9bf5fed7f5b6dfaa15cfb"
   }
 }

@@ -2,7 +2,8 @@ import { collectCardEmbeddingBacklog, documentCardVisible, usableCardEmbedding,
   validateCardEmbeddingTarget } from "../../core/src/routing/index.mjs";
 import { advanceCardGeneration, cardColumns, cardWhere, copyCardSource, decodeCard, decodeCardAmendment,
   decodeCardVector, deleteCardVectors, DOCUMENT_CARD_SEARCH_TEXT_VERSION, encodeCardVector, putCardVector,
-  readCardAmendments, readCardLinks, readCardRow, readCardSource, sourceKeys, unionCardLinks, writeCardLinks } from "./document-card-rows.mjs";
+  cardsOfMemory, eachOnce, readCardAmendments, readCardLinks, readCardRow, readCardSource, readCardVectorCheck, recordCardVectorCheck,
+  sourceKeys, unionCardLinks, writeCardLinks } from "./document-card-rows.mjs";
 import { maskedOutcome, sourceDisposition } from "./masked-read.mjs";
 import { decodeJson, readEntry } from "./memory-rows.mjs";
 import { opaqueSessionHash } from "./migrate/raw-privacy.mjs";
@@ -18,7 +19,7 @@ import { isNativeSqliteError } from "./errors.mjs";
 /** @import { CardPlacementVisibility, DocumentCardHideSelector, DocumentCardSourceMessage, DocumentCardStore,
  * ItemRef, Scope, StoredDocumentCardRecord, Tx } from "@cairn-ink/core/ports" */
 /** @import { MaskCheck } from "./masked-read.mjs" */
-/** @import { CardWrite } from "./document-card-rows.mjs" */
+/** @import { CardKey, CardWrite, CheckItem, MemoryKey } from "./document-card-rows.mjs" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @typedef {ReturnType<typeof import("./document-card-visibility.mjs").createCardVisibility>} Visibility */
 /** @typedef {ReturnType<typeof import("./index-revisions.mjs").createIndexRevisions>} Index */
@@ -27,6 +28,8 @@ import { isNativeSqliteError } from "./errors.mjs";
 /** @typedef {{ cards: Set<string>, amendments: Map<string, Set<string>> }} Selection */
 
 const write = { write: true };
+// A saved message checks vectors for this long.
+const VECTOR_CHECK_MS = 100;
 
 /** @param {Connection} db @param {Scope} scope @param {CardWrite["sourceMemories"]} links */
 function rejectFutureLinks(db, scope, links) {
@@ -199,6 +202,7 @@ export function scrubMigratedReceiptCards(db, scope, memoryId, address, addressD
 }
 
 /** @param {Port} port @param {Index} index @param {Visibility} visibility @param {() => number} now
+ * @param {() => number} monotonicMs
  * @param {(db: Connection, scope: Scope, id: string) => unknown} dropPlacement
  * @param {boolean} supportsCardVectors
  * @param {import("./suppressions.mjs").SessionHasher} [legacyHashSession]
@@ -207,7 +211,7 @@ export function scrubMigratedReceiptCards(db, scope, memoryId, address, addressD
  * @param {typeof import("./capture.mjs").assertCaptureCardSources} [assertCardSources] Passed in rather than
  * imported: an import of capture.mjs here closes a module cycle that changes the adapter's load order.
  */
-export function createDocumentCards(port, index, visibility, now, dropPlacement, supportsCardVectors,
+export function createDocumentCards(port, index, visibility, now, monotonicMs, dropPlacement, supportsCardVectors,
   legacyHashSession, invalidateCardVectors, amendmentSourceDenied, assertCardSources) {
   const access = placementPort(port);
 
@@ -673,35 +677,86 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     hide(db, tx, scope, selection, "source_memory_forgotten", true);
   }
 
-  /** @param {Connection} db @param {string} owner @param {Scope} [textScope] */
-  function eraseWithheldSourceVectors(db, owner, textScope) {
-    // A forgotten Raw root can withhold a source in a different namespace.
-    const textNamespace = textScope ? scopeKey(textScope)[1] : null;
-    const rows = db.prepare(`SELECT DISTINCT v.namespace_key, v.card_id AS id
-      FROM cairn_document_card_vectors v WHERE v.owner_id = ? AND (
-      v.namespace_key = ? OR
+  /** @param {Connection} db @param {string} owner @param {readonly string[]} textNamespaces */
+  function vectorChecker(db, owner, textNamespaces) {
+    /** @type {{ key: string, scope: Scope,
+     * withheld: ReturnType<Visibility["vectorSourceReader"]>,
+     * withholdsPayload?: ReturnType<Visibility["vectorPayloadReader"]> } | undefined} */
+    let current;
+    /** @param {string} key */
+    function rules(key) {
+      if (!current || current.key !== key) {
+        const scope = { owner, namespace: /** @type {Scope["namespace"]} */ (decodeJson(key)) };
+        current = { key, scope, withheld: visibility.vectorSourceReader(db, scope, true),
+          withholdsPayload: textNamespaces.includes(key) ? visibility.vectorPayloadReader(db, scope, true) : undefined };
+      }
+      return current;
+    }
+    return {
+      /** @param {CardKey} card */
+      eraseWithheld({ namespace_key, card_id }) {
+        const { scope, withheld, withholdsPayload } = rules(namespace_key);
+        const row = readCardRow(db, scope, card_id);
+        const card = row?.state === "active" ? decodeCard(db, scope, row) : undefined;
+        if (!card || withheld(card) || withholdsPayload?.(card)) {
+          deleteCardVectors(db, scope, card_id);
+          invalidateCardVectors?.();
+        }
+      },
+      /** The cards that a memory withholds. The first revision is judged by the strictest rules.
+       * @param {MemoryKey} memory */
+      cardsWithheldBy(memory) {
+        const { withheld } = rules(memory.namespace_key);
+        return withheld({ sourceMessage: null, sentences: [], sourceMemories: [{ id: memory.memory_id, revision: 1 }] })
+          ? cardsOfMemory(db, owner, memory) : [];
+      },
+    };
+  }
+
+  /** @param {Connection} db @param {string} owner @param {readonly string[]} textNamespaces
+   * @param {string[]} [after] @param {number} [limit] */
+  function cardsWithVectors(db, owner, textNamespaces, after = ["", ""], limit = -1) {
+    return /** @type {CardKey[]} */ (db.prepare(`SELECT DISTINCT v.namespace_key, v.card_id
+      FROM cairn_document_card_vectors v WHERE v.owner_id = ? AND (v.namespace_key, v.card_id) > (?, ?) AND (
+      v.namespace_key IN (SELECT value FROM json_each(?)) OR
       EXISTS (SELECT 1 FROM cairn_document_card_sources s WHERE
         (s.owner_id, s.namespace_key, s.card_id) = (v.owner_id, v.namespace_key, v.card_id)) OR
       EXISTS (SELECT 1 FROM cairn_document_card_memories m WHERE
         (m.owner_id, m.namespace_key, m.card_id) = (v.owner_id, v.namespace_key, v.card_id)))
-      ORDER BY v.namespace_key, v.card_id`).all(ownerKey(owner), textNamespace);
-    /** @type {{ key: import("node:sqlite").SQLOutputValue, scope: Scope,
-     * withheld: ReturnType<Visibility["vectorSourceReader"]>,
-     * withholdsPayload?: ReturnType<Visibility["vectorPayloadReader"]> } | undefined} */
-    let current;
-    for (const { namespace_key, id } of rows) {
-      if (!current || current.key !== namespace_key) {
-        const scope = { owner, namespace: /** @type {Scope["namespace"]} */ (decodeJson(namespace_key)) };
-        current = { key: namespace_key, scope, withheld: visibility.vectorSourceReader(db, scope, true),
-          withholdsPayload: namespace_key === textNamespace ? visibility.vectorPayloadReader(db, scope, true) : undefined };
-      }
-      const row = readCardRow(db, current.scope, String(id));
-      const card = row?.state === "active" ? decodeCard(db, current.scope, row) : undefined;
-      if (!card || current.withheld(card) || current.withholdsPayload?.(card)) {
-        deleteCardVectors(db, current.scope, String(id));
-      }
-    }
+      ORDER BY v.namespace_key, v.card_id LIMIT ?`).all(ownerKey(owner), ...after, JSON.stringify(textNamespaces), limit));
   }
 
-  return { store, visibilityInputs, purgeSources, purgeForgottenSpan, purgeErasedMemory, eraseWithheldSourceVectors };
+  /** @param {Connection} db @param {string} owner @param {readonly Scope[]} [textScopes] */
+  function eraseWithheldSourceVectors(db, owner, textScopes = []) {
+    // A forgotten Raw root can withhold a source in a different namespace.
+    const textNamespaces = textScopes.map(scope => scopeKey(scope)[1]);
+    cardsWithVectors(db, owner, textNamespaces).forEach(vectorChecker(db, owner, textNamespaces).eraseWithheld);
+    recordCardVectorCheck(db, owner, { done: true, queue: [] });
+  }
+
+  /** Check these cards and memories, then go on with a round through all cards that an update, an import or an earlier
+   * version of the program made necessary. One saved message gives it only so much time, so no save waits for all of it.
+   * @param {Connection} db @param {string} owner @param {readonly CheckItem[]} items */
+  function checkCardVectors(db, owner, items) {
+    let { done, queue, after, again } = readCardVectorCheck(db, owner) ?? { done: false, queue: [] };
+    queue = eachOnce([...queue, ...items]);
+    if (done && !queue.length) return;
+    const checker = vectorChecker(db, owner, []), end = monotonicMs() + VECTOR_CHECK_MS;
+    // Each pass takes one item from the queue and one card of the round, so that neither waits for the other to end.
+    do {
+      const item = queue.shift();
+      if (item && "card_id" in item) checker.eraseWithheld(item);
+      else if (item) queue = eachOnce([...checker.cardsWithheldBy(item), ...queue]);
+      if (!done) {
+        const [card] = cardsWithVectors(db, owner, [], after, 1);
+        if (card) checker.eraseWithheld(card);
+        else if (again) again = false;
+        else done = true;
+        after = card && [card.namespace_key, card.card_id];
+      }
+    } while ((!done || queue.length) && monotonicMs() < end);
+    recordCardVectorCheck(db, owner, { done, queue, after, again });
+  }
+
+  return { store, visibilityInputs, purgeSources, purgeForgottenSpan, purgeErasedMemory, eraseWithheldSourceVectors, checkCardVectors };
 }
