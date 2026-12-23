@@ -124,6 +124,11 @@ export async function privateRemove(path) {
     if (error.code !== "ENOENT") throw error;
   }
 }
+// The file that a path named, and the file that opening it gave. On new Windows
+// versions, Node 22.12 to 22.16 and 24.0 to 24.1 report device 0 for every path.
+export function sameFile(named, opened) {
+  return named.ino === opened.ino && (named.dev === opened.dev || (process.platform === "win32" && named.dev === 0));
+}
 export async function privateRead(path, { missing = false, portable = false } = {}) {
   // Atomic metadata replacement can race the read-only discovery preceding a
   // setup lock. Retry a changed inode, but never relax ownership or permissions.
@@ -142,7 +147,7 @@ export async function privateRead(path, { missing = false, portable = false } = 
     }
     try {
       const after = await file.stat();
-      if (after.ino !== before.ino || after.dev !== before.dev) continue;
+      if (!sameFile(before, after)) continue;
       if (
         !after.isFile() ||
         (typeof process.getuid === "function" && after.uid !== process.getuid()) ||
@@ -188,7 +193,7 @@ export function privateReadSync(path, { missing = false } = {}) {
     }
     try {
       const after = fstatSync(file);
-      if (after.ino !== before.info.ino || after.dev !== before.info.dev) continue;
+      if (!sameFile(before.info, after)) continue;
       if (!after.isFile() || (typeof process.getuid === "function" && after.uid !== process.getuid()) ||
           (after.mode & 0o777) !== 0o600) throw new Error("state_changed");
       if (after.size > 64 * 1024) throw new Error("state_too_large");
