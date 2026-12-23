@@ -107,7 +107,7 @@ try {
     }
   };
   await stoppedLegacy(source, async (request, notify) => {
-    assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), golden.exchanges.initialize.response);
+    assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), golden.exchanges.initialize.legacyResponse);
     notify('notifications/initialized');
     assert.deepEqual(await request('ping'), golden.exchanges.ping.response);
   });

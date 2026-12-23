@@ -250,7 +250,7 @@ async function qualifyCorrect(baseline, candidate) {
   });
 }
 
-async function sharedDaemon(f, pkg, vectors) {
+async function sharedDaemon(f, pkg, vectors, initialized = golden.exchanges.initialize.response) {
   const command = action => JSON.parse(f.run(pkg, ['daemon', action, '--local']));
   const wait = async (predicate, timeout = 8000) => {
     const deadline = performance.now() + timeout;
@@ -265,7 +265,7 @@ async function sharedDaemon(f, pkg, vectors) {
   const attached = n => wait(rows => rows.length === 1 && rows[0].running &&
     rows[0].attached_sessions === n && rows[0]);
   const session = ([exe, ...args], work) => withStdio(exe, args, f.parent, async (request, notify) => {
-    assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), golden.exchanges.initialize.response);
+    assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), initialized);
     notify('notifications/initialized');
     await work(request);
   });
@@ -427,7 +427,7 @@ async function qualifySharedDaemon(baseline, candidate) {
   const vectors = f => [claudeVector(f), JSON.parse(execute(join(f.environment.PATH, 'codex'),
     ['mcp', 'get', 'cairn-local', '--json'], { environment: f.environment, cwd: f.parent })).transport.args];
   const observed = await Promise.allSettled([
-    sharedDaemon(old, baseline, vectors(old)), sharedDaemon(next, candidate, vectors(next)),
+    sharedDaemon(old, baseline, vectors(old), golden.exchanges.initialize.legacyResponse), sharedDaemon(next, candidate, vectors(next)),
   ]);
   const failures = observed.filter(entry => entry.status === 'rejected').map(entry => entry.reason);
   if (failures.length) throw new AggregateError(failures, 'Installed daemon lifecycle');
@@ -514,7 +514,7 @@ async function qualify(baseline, candidate, filed) {
   const source = descriptor.database.path;
   try {
     await withStdio(legacyExecutable, args, f.parent, async (request, notify) => {
-      assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), golden.exchanges.initialize.response);
+      assert.deepEqual(await request('initialize', golden.exchanges.initialize.params), golden.exchanges.initialize.legacyResponse);
       notify('notifications/initialized');
     });
   } finally {
