@@ -549,6 +549,17 @@ Capture clients may supply these optional time and window fields:
   group starts at the frozen range's offset; subsequent groups start at their
   first batch's record offset. All groups inherit the range's `initial` value.
   Frozen retries preserve IDs, numbering and `initial` even if the file grows.
+- A user message's `during_turn` says that the person said it while a turn was
+  running: `interjection` (typed in between), `choice` (the answer to a menu) or
+  `plan` (the answer to a plan). The message that opened the turn has no mark. The
+  question and the plan come just before the answer, as assistant messages without
+  a mark.
+- `window.marked: true` says that the client sets those marks. It is on every
+  request of such a client, also when nothing in it is marked. In a window without
+  it, a user message can be either.
+- `boundary: "PreCompact"` on a window's last request says that the save was made
+  before a compaction, in the middle of a turn. `window.final: true` then ends the
+  save and not the turn.
 
 Claude sets `initial` when the range began without a cursor or a SessionStart
 byte boundary, including when only a first-prompt time was available. A synchronous
@@ -582,7 +593,9 @@ control output lines are also withheld. Its local capture cursor retains
 an `ownSkillTurn: true` boolean for continued answers alongside session boundary
 and frozen-window metadata; these cursor fields are not wire fields.
 The parser still keeps every record the 0.1.0 text parser emitted when computing
-24-record batch boundaries and `event_id`. Only the withheld subset is removed
+24-record batch boundaries and `event_id`. From plugin 0.3.15, what the person says
+during a turn counts too, at its place in the transcript; a window that an earlier
+version froze is finished without it. Only the withheld subset is removed
 from `messages`; an entirely withheld batch needs no request. A frozen retry
 retains both its original byte bounds and its starting skill-turn state. See
 [Privacy](privacy.md#data-flow) for marker rules and limitations.

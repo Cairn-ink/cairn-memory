@@ -4,6 +4,17 @@
 
 - **The new local engine can now include mid-size linked document cards in full instead of showing an excerpt.** This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
 
+## 0.3.15 — 2026-12-27: what you tell Claude during a turn is saved too
+
+- **What you say while Claude is working is now saved:** text you type in between, your choices in Claude's menus together with the question, and plans you approve or send back with your reason. Before, only the message that started the turn and Claude's own words were saved, so a decision you made in a menu was missing. From a menu, only the question, the options you chose and what you typed are sent, never the other options, their descriptions or previews. From other tools nothing is sent, as before. Known credential formats are masked on your computer first.
+- **Runs that a program starts (`claude -p` or the Agent SDK) are no longer saved.** What a program tells Claude to do is not your conversation. Cairn still adds memories to their prompts, and nothing that was saved before is deleted. To save something from such a run, let it call Cairn's own tools.
+- Each memory that Cairn adds to a prompt now shows the day it was saved, so that Claude can tell an old one from a new one.
+- A save now ends with its turn, also when you have already sent the next message.
+- **What one account could not save is never sent to another account, now on Linux and macOS too.** When you restart Claude Code under another account, an open conversation is saved from the next turn on. A new token counts as another account, for example after you signed out of Claude Code and ran `npx @cairn-ink/memory setup` again: turns that were not saved before stay unsaved. On Windows the next turn is now saved as well; before, it was skipped.
+- Claude Code on the web no longer shows the notice about a missing token, because setup cannot run there.
+- Fixed: on Windows 11 24H2 and Windows Server 2025 with Node.js 22.12 to 22.16, 23.11, 24.0 or 24.1, automatic memory did nothing at all.
+- Known limits: menus and plans are saved only with Claude Code versions that record who answered them (seen from 2.1.307). What you type after a slash command, and the reason you type when you refuse an ordinary action, are not saved yet.
+
 ## 0.3.14 — 2026-12-23: Windows saves the first turn, and saving no longer stops without a word
 
 - **On Windows, a new conversation is now saved from its first turn.** Before, the first turn was skipped, so a conversation with a single question was not saved at all. Resumed and forked conversations still start from where they are, and turns that were skipped before this version are not added afterwards.

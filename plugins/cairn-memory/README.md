@@ -65,9 +65,11 @@ While it is on:
   protocol's length limit, is sent to Cairn to find related memories, which Claude Code adds to the
   context.
 - **After each turn and before compaction**, the text of your messages and Claude's replies from
-  that turn, with known credential formats masked, is sent to Cairn to be saved. Tool calls and
-  tool results are not sent. Text you paste into a message, such as file contents or terminal
-  output, is part of the message and is sent.
+  that turn, with known credential formats masked, is sent to Cairn to be saved. This includes what
+  you type while Claude is working, your answers in Claude's menus with the question, and plans you
+  approve or send back. Other tool calls and tool results are not sent. Text you paste into a
+  message, such as file contents or terminal output, is part of the message and is sent.
+- **Runs that a program starts** (`claude -p` or the Agent SDK) are not saved.
 - The project's folder path is hashed on your computer into an opaque id and only that id is sent.
 - Content-free usage events (event name, plugin version, platform and a random install id) are
   sent unless you turn off **Anonymous product telemetry**.

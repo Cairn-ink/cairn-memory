@@ -1899,6 +1899,20 @@ source fidelity or installed MCP/Hermes reliability. A larger cohort requires
 a new frozen selection and resource check after the failed feasibility gate,
 not reuse of these six.
 
+## What the Claude plugin reads during a turn (0.3.15)
+
+- **It follows Claude Code's record format.** Text typed in between, menus and
+  plans were checked with Claude Code 2.1.356 in the terminal, in the VS Code
+  extension and in runs that a program starts. A menu or plan counts only when
+  the record names the person as the one who decided. Versions up to 2.1.286 do
+  not write that; there these answers are not saved. If a later version changes
+  the format, they are left out without a message until the plugin is updated.
+- **Not saved:** what you type after a slash command, and the reason you type
+  when you refuse an ordinary action.
+- **A pause between a question and its answer** leaves out both.
+- **The order** follows the transcript: a menu's question stands where you
+  answered it, not where Claude asked.
+
 ## Claude plugin 0.1.1 filter rests on narrow evidence
 
 Plugin 0.1.1 stops sending user-role records that Claude Code writes itself (the

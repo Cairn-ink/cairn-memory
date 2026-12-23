@@ -32,11 +32,14 @@ const make = async (root, directory, name) => {
 export const dueSession = (sessionId) => shortHash(sessionId);
 export const dueAuthority = (generation, account) => shortHash(JSON.stringify([generation, account]));
 
-/** Records that everything now in the transcript is due. Returns its size. */
-export async function markDue(root, event, authority) {
-  const { size } = await stat(event.transcript_path);
-  if (size > 0) await make(root, dueDirectory, `${dueSession(event.session_id)}.${size}.${authority}`);
-  return size;
+/** How long a transcript is now, or undefined. */
+export const transcriptSize = (event) => stat(event.transcript_path).then(({ size }) => size, () => undefined);
+
+/** Records that the transcript is due up to `end`, by default all of it. Returns that end. */
+export async function markDue(root, event, authority, end) {
+  end ??= (await stat(event.transcript_path)).size;
+  if (end > 0) await make(root, dueDirectory, `${dueSession(event.session_id)}.${end}.${authority}`);
+  return end;
 }
 
 /** Everything due up to `end` was saved, or was refused for good. */

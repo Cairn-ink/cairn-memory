@@ -1,0 +1,211 @@
+// One save holds one turn: where it ends, what it says about itself, and that a
+// program's run is not saved.
+import assert from 'node:assert/strict';
+import { cp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import test from 'node:test';
+import { captureCursorPath } from '../lib/capture-cursor.mjs';
+import { setPaused } from '../lib/control-state.mjs';
+import { conforms } from '../lib/hosted-contract.mjs';
+import { captureEventId, legacyTranscriptMessages } from '../lib/transcript.mjs';
+import { assistant, bytes, computer, jsonl, now, plugin, recorded, user } from './turn-capture-harness.mjs';
+
+test('every batch is marked, and what the person said during the turn says how', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const talk = Array.from({ length: 24 }, (_, index) => assistant(`Synthetic step ${index}`, 'tool_use'));
+  await f.write([...now(recorded['menu-several']), ...talk, ...now(recorded.between), ...now(recorded['plan-feedback'])]);
+  await f.launch(); await f.settled();
+  assert.equal(f.bodies.length, 2);
+  for (const body of f.bodies) {
+    assert.equal(body.window.marked, true);
+    assert.equal(body.boundary, undefined);
+    assert.equal(conforms('capture-request', body), true);
+  }
+  assert.deepEqual(f.bodies.flatMap(({ messages }) => messages).filter(({ during_turn }) => during_turn)
+    .map(({ role, during_turn, content }) => [role, during_turn, content]), [
+    ['user', 'choice', 'Blue, "Red, dark"'], ['user', 'choice', 'Friday'],
+    ['user', 'interjection', 'typed in between: also the kettle'], ['user', 'plan', 'Approved.\ntyped remark: buy tape first'],
+  ]);
+  assert.deepEqual(f.bodies.map(({ window }) => window.final), [false, true]);
+});
+
+test('the launcher tells its worker where the turn ended and which hook it was', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  f.plugin = join(f.workspace.path, 'plugin');
+  for (const directory of ['lib', 'scripts']) await cp(join(plugin, directory), join(f.plugin, directory), { recursive: true });
+  const seen = join(f.workspace.path, 'payload.json');
+  await writeFile(join(f.plugin, 'scripts/hook.mjs'), `import { renameSync, writeFileSync } from 'node:fs'; let text = '';
+    for await (const chunk of process.stdin) text += chunk;
+    writeFileSync(${JSON.stringify(seen)} + '.new', text); renameSync(${JSON.stringify(seen)} + '.new', ${JSON.stringify(seen)});`);
+  const turn = [user('Synthetic question'), assistant('Synthetic answer')];
+  await f.write(turn);
+  await f.launch('PreCompact');
+  let payload;
+  for (let i = 0; !payload && i < 400; i++) payload = await readFile(seen, 'utf8').then(JSON.parse, () => new Promise(resolve => setTimeout(resolve, 25)));
+  assert.deepEqual(payload, { session_id: f.session, transcript_path: f.transcript, cwd: '/synthetic/project',
+    capture_generation: 'initial', turn_size: bytes(turn), hook_event_name: 'PreCompact' });
+});
+
+test('a save ends with its turn, also when the next one has begun', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const measured = [user('First question')], late = [assistant('First answer')];
+  const next = [user('Second question'), assistant('Second, on the way', 'tool_use')], last = [assistant('Second answer')];
+  await f.write([...measured, ...late, ...next]);
+  await f.save(bytes(measured)); // The host wrote the last line after the launcher looked.
+  await f.write(last);
+  await f.save(bytes([...measured, ...late, ...next, ...last]));
+  assert.deepEqual(f.texts(), [['First question', 'First answer'], ['Second question', 'Second, on the way', 'Second answer']]);
+  const between = bytes([...measured, ...late]);
+  assert.deepEqual(f.bodies.map(({ window: { start, end, final } }) => ({ start, end, final })), [
+    { start: 0, end: between, final: true }, { start: between, end: between + bytes([...next, ...last]), final: true },
+  ]);
+  assert.deepEqual(await readdir(join(f.dataDir, 'capture-due')), []);
+});
+
+test('a save that comes after a later one loses and repeats nothing', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const first = [user('First question'), assistant('First answer')], second = [user('Second question'), assistant('Second answer')];
+  const third = [user('Third question'), assistant('Third answer')];
+  await f.write([...first, ...second, ...third.slice(0, 1)]);
+  await f.save(bytes([...first, ...second]));
+  await f.save(bytes(first)); // Slower, and for the turn before.
+  await f.write(third.slice(1));
+  await f.save(bytes([...first, ...second, ...third]));
+  assert.deepEqual(f.texts(), [['First question', 'First answer', 'Second question', 'Second answer'], ['Third question', 'Third answer']]);
+});
+
+test('a transcript that became shorter starts again at its end', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  await f.write([user('First question'), assistant('First answer')]);
+  await f.save((await readFile(f.transcript)).length);
+  await writeFile(f.transcript, jsonl([user('Rewritten')]));
+  await f.save((await readFile(f.transcript)).length);
+  const kept = (await readFile(f.transcript)).length;
+  assert.equal((await f.state()).offset, kept);
+  await f.write([user('Later question'), assistant('Later answer')]);
+  await f.save((await readFile(f.transcript)).length);
+  assert.deepEqual(f.texts().at(-1), ['Later question', 'Later answer']);
+  assert.equal(f.bodies.length, 2);
+});
+
+test('a save before a compaction says so only in the middle of a turn', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const half = [user('Synthetic question'), ...Array.from({ length: 24 }, (_, index) => assistant(`Synthetic step ${index}`, 'tool_use'))];
+  await f.write([...half, { type: 'system', subtype: 'compact_boundary' }, user('Synthetic summary', { isCompactSummary: true, promptSource: undefined, origin: undefined })]);
+  await f.save(bytes(half), 'PreCompact');
+  assert.deepEqual(f.bodies.map(({ boundary, window: { final } }) => [boundary, final]), [[undefined, false], ['PreCompact', true]]);
+  assert.equal(f.bodies[1].window.end, bytes(half));
+  await f.write([assistant('Synthetic answer')]);
+  await f.save((await readFile(f.transcript)).length);
+  assert.equal(f.bodies[2].boundary, undefined);
+  assert.deepEqual(f.texts()[2], ['Synthetic answer']);
+  assert.equal(f.bodies[2].window.start, f.bodies[1].window.end);
+  assert.ok(f.bodies.every(body => conforms('capture-request', body)));
+  // Compacting after the answer: the turn is over.
+  f.bodies.length = 0;
+  await f.write([user('Another question'), assistant('Another answer')]);
+  await f.save((await readFile(f.transcript)).length, 'PreCompact');
+  assert.deepEqual(f.bodies.map(({ boundary, window: { final } }) => [boundary, final]), [[undefined, true]]);
+});
+
+test('a repeated save says the same, whichever hook repeats it', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const half = [user('Synthetic question'), assistant('Synthetic step', 'tool_use')];
+  await f.write(half);
+  f.up = false; await f.save(bytes(half), 'PreCompact');
+  await f.write([assistant('Synthetic answer')]);
+  f.up = true; await f.save((await readFile(f.transcript)).length, 'Stop');
+  const [failed, repeated, rest] = f.bodies.map(({ sent_at, ...body }) => body);
+  assert.deepEqual(repeated, failed);
+  assert.equal(repeated.boundary, 'PreCompact');
+  assert.equal(rest.boundary, undefined);
+  assert.deepEqual(rest.messages.map(({ content }) => content), ['Synthetic answer']);
+  assert.equal(f.bodies.length, 3);
+  const { windowMarked, windowBoundary } = await f.state();
+  assert.deepEqual({ windowMarked, windowBoundary }, { windowMarked: undefined, windowBoundary: undefined }, 'nothing left for the next window');
+});
+
+test('a save that an earlier version began is finished as it was', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const turn = now([...recorded.between, ...recorded['menu-one']]);
+  await f.write(turn);
+  f.up = false; await f.save(bytes(turn));
+  // The state file of 0.3.14 knows nothing of marks.
+  const { windowMarked, ...before } = await f.state();
+  assert.equal(windowMarked, true);
+  assert.equal(before.pendingEnd, bytes(turn));
+  await writeFile(captureCursorPath(f.dataDir, f.session), JSON.stringify(before));
+  f.bodies.length = 0; f.up = true;
+  await f.save(bytes(turn));
+  const [body] = f.bodies, messages = legacyTranscriptMessages(jsonl(turn), f.session);
+  assert.equal(body.window.marked, undefined);
+  assert.equal(body.event_id, captureEventId(f.session, messages));
+  assert.deepEqual(body.messages.map(({ id, role, content }) => ({ id, role, content })), messages);
+  assert.equal(JSON.stringify(body).includes('during_turn'), false);
+});
+
+test('a run that a program started is not saved, and its start is not recorded', { timeout: 60000 }, async t => {
+  for (const [entrypoint, saved] of [['sdk-cli', 0], ['sdk-ts', 0], ['sdk-py', 0], ['cli', 1], ['claude-vscode', 1]]) {
+    const f = await computer(t), env = { CLAUDE_CODE_ENTRYPOINT: entrypoint };
+    await f.start('startup', env);
+    await f.write([user('Synthetic question', { entrypoint, promptSource: 'sdk' }), assistant('Synthetic answer', 'end_turn', { entrypoint })]);
+    await f.launch('Stop', env); await f.settled();
+    await f.save((await readFile(f.transcript)).length, 'Stop', env);
+    assert.equal(f.bodies.length, saved, entrypoint);
+    if (!saved) assert.deepEqual([f.requests, await readdir(f.dataDir)], [0, []], `${entrypoint}: nothing asked, nothing written`);
+  }
+});
+
+test('in a conversation that both used, only the turns of the person are saved', { timeout: 60000 }, async t => {
+  const f = await computer(t), program = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
+  const turn = (name, entrypoint) => [user(`${name} question`, { entrypoint }), assistant(`${name} answer`, 'end_turn', { entrypoint })];
+  await f.start(); await f.ask();
+  await f.write(turn('First', 'cli')); await f.save((await readFile(f.transcript)).length);
+  await f.start('resume', program); await f.ask(program);
+  await f.write(turn('Program', 'sdk-cli')); await f.save((await readFile(f.transcript)).length, 'Stop', program);
+  await f.start('resume'); await f.ask();
+  await f.write(turn('Last', 'cli')); await f.save((await readFile(f.transcript)).length);
+  assert.deepEqual(f.texts(), [['First question', 'First answer'], ['Last question', 'Last answer']]);
+  // And one that a program began.
+  const g = await computer(t);
+  await g.start('startup', program); await g.ask(program);
+  await g.write(turn('Program', 'sdk-cli')); await g.save((await readFile(g.transcript)).length, 'Stop', program);
+  await g.start('resume'); await g.ask();
+  await g.write(turn('Last', 'cli')); await g.save((await readFile(g.transcript)).length);
+  assert.deepEqual(g.texts(), [['Last question', 'Last answer']]);
+});
+
+test('a fork sends nothing of what was said in the turns it copied', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start('fork'); await f.ask();
+  const old = structuredClone([...recorded['menu-several'], ...recorded['plan-feedback'], ...recorded.between])
+    .map(record => ({ ...record, timestamp: '2020-01-02T03:04:05.123Z' }));
+  await f.write([...old, ...now(recorded['menu-one'])]);
+  await f.save((await readFile(f.transcript)).length);
+  assert.deepEqual(f.texts(), [['Synthetic words CASE one', 'Synthetic comment 8.', 'Synthetic question 1: which shelf?', 'Upper shelf',
+    'Synthetic answer 9: the blue kettle is on the second shelf.']]);
+  assert.deepEqual(f.bodies[0].messages.map(({ during_turn }) => during_turn), [undefined, undefined, undefined, 'choice', undefined]);
+});
+
+test('a question asked before a pause and answered after it is not saved', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const [first, second] = [recorded['menu-one'], recorded['plan-yes']].map(now);
+  await f.write(first.slice(0, 3));
+  await setPaused(f.dataDir, true);
+  await setPaused(f.dataDir, false);
+  await f.write(first.slice(3));
+  await f.save((await readFile(f.transcript)).length);
+  assert.deepEqual(f.texts(), []);
+  await f.write(second);
+  await f.save((await readFile(f.transcript)).length);
+  assert.equal(f.bodies.length, 1);
+  assert.equal(JSON.stringify(f.bodies).includes('shelf?'), false);
+});

@@ -16,7 +16,7 @@ npx @cairn-ink/memory setup
 ```
 
 This checkout prepares installer **0.5.3**; publication is a separate step.
-Try it with `node packages/setup/bin/memory.mjs setup`. The plugin is 0.3.14.
+Try it with `node packages/setup/bin/memory.mjs setup`. The plugin is 0.3.15.
 Setup asks about new tools, updates connected tools, and uses one browser sign-in
 when connecting both. The default server is cairn.ink. Conflicting servers or
 memory IDs present a choice; non-interactive conflicts change nothing.
@@ -64,6 +64,10 @@ The bundled Cairn MCP server also exposes explicit `remember_memory`, `recall_me
   includes retries of a window 0.1.0 had queued before the upgrade. Anything 0.1.0 already delivered
   stays with the service. Assistant text is unchanged. Details and limits are in the repository's
   `docs/privacy.md`.
+- From 0.3.15, what you say while a turn is running is sent too: text you type in between, your
+  answers in menus with the question, and plans you approve or send back. See
+  [What is saved](#what-is-saved).
+- From 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not saved.
 - Supported credential shapes are replaced locally with `[REDACTED]` in capture text and automatic
   recall queries before transmission; unrecognized secrets may remain.
 - Automatic recall sends the redacted current prompt, bounded to the protocol query limit, to the
@@ -107,7 +111,7 @@ On native Windows, from 0.3.14, a new conversation can be captured from its star
 rules in the native Windows section below.
 Known gaps, which skip a turn and never send paused text: the first new session after
 a hosted resume, started before another session on this computer has seen the resume,
-loses its first turn (a one-turn `claude -p` right after a resume is not captured); and on
+loses its first turn; and on
 an account that has ever paused, the first pause check after installing or upgrading
 skips the turn then in progress in each open session. After a hosted resume, each open
 session's first turn may not be captured, and the first prompt may get no recalled memories.
@@ -158,9 +162,8 @@ hook records three things: a hash of the endpoint and token, the website pause
 generation last seen for that account, and the local pause generation. The first
 capture begins at the first byte only when all three are still the same. It begins at
 EOF, as before, after any pause, under another account, for a resumed or forked
-conversation or an unknown source, for a run that a program starts (`claude -p` or the
-Agent SDK), for a transcript that already existed, and when the start hook ran out of
-its one second. Generations only go up, so an unchanged number
+conversation or an unknown source, for a transcript that already existed, and when the
+start hook ran out of its one second. Generations only go up, so an unchanged number
 means that no pause happened in between. The number comes from `hosted-pause-seen.json`,
 which captures keep up to date; only the first use of an account on a computer asks the
 service once, inside the start hook's budget. A start is recorded only while automatic
@@ -177,15 +180,46 @@ failure. Windows coverage uses injection only. Non-HTTP local integrations are
 unchanged. See [privacy details](privacy.md) for the commit point and
 content-free journal recovery rules.
 
-Capture is handed to a detached worker so it survives both interactive sessions and `claude -p`
-teardown without delaying Claude's response. The launcher pipes only session id, transcript path,
-working directory, and a content-free control generation directly to the worker. From 0.3.14
+Capture is handed to a detached worker so it survives the end of the session without delaying
+Claude's response. The launcher pipes only session id, transcript path, working directory, a
+content-free control generation and, from 0.3.15, the transcript's size and the hook's name
+directly to the worker. From 0.3.14
 Claude Code waits up to ten seconds for the launcher (`timeout` in `hooks.json`) instead of one:
 on a busy computer Node alone can need longer than a second to start, and the save was then lost.
 It normally takes a fraction of a second. The worker environment adds `CAIRN_MEMORY_STATE_DIR` and, when supplied by the launcher, the
 pairing-record option; it does not carry conversation text. See the repository security policy
 before reporting a possible privacy issue. Unpaired hooks ignore that state-directory value; only
 paired launcher handoffs validate it.
+
+### What is saved
+
+A save takes one turn: from your message to the end of Claude's answer. It ends there even when you
+have already sent the next message. Before a compaction, Claude Code may ask for a save in the middle
+of a turn; the plugin says so, because the turn is not over.
+
+| In the conversation | What Cairn gets |
+| --- | --- |
+| Your message | your words |
+| Claude's answer, and what it writes along the way | Claude's words |
+| Text you type while Claude is working | your words |
+| A menu that you answer | the question as Claude's words; the options you chose and what you typed as yours |
+| A plan that you approve | the plan as Claude's words; "Approved." and what you typed as yours |
+| A plan that you send back with a reason | the plan as Claude's words; "Not approved." and your reason as yours |
+
+Not saved: every other tool call and result, the options you did not choose, option descriptions and
+previews, thinking, what a subagent does, and turns that use one of Cairn's own commands. Also not
+saved yet: what you type after another slash command, and the reason you type when you refuse an
+ordinary action. Menus and plans need a Claude Code version that records who answered them (seen from
+2.1.307).
+
+Each memory that Cairn adds to a prompt shows the day it was saved, by the calendar of your computer.
+
+### Runs that a program starts
+
+From 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not saved. What a program
+tells Claude to do is not your conversation. Cairn still adds memories to their prompts. To save
+something from such a run, let it call Cairn's own tools. When you and a program use the same
+conversation, only your turns are saved.
 
 ### Saves that did not get through
 
@@ -206,6 +240,18 @@ id. A launcher that never received its input leaves an empty directory with only
 `/cairn-memory:status` shows how many conversations still have a turn to be saved, and how many
 saves could not start in the last seven days.
 
+### When the account changes
+
+What one account could not save is never sent to another one. Every saved position names its account
+by a hash of the endpoint and token (native Windows from 0.3.14, every system from 0.3.15). When you
+restart Claude Code under another account and resume a conversation, Cairn goes on from the end of
+its transcript, so your next turn is the first one that the new account gets. If the start hook could
+not record that, the first save does it, and that turn is skipped too.
+
+Cairn sees only the token. A new token of the same account, for example after you signed out of
+Claude Code and ran setup again, counts as another account: turns that were not saved before stay
+unsaved. Running setup again while the token is still there keeps the token.
+
 ### When the token is missing
 
 Signing out of Claude Code deletes every plugin's saved secrets, including Cairn's token, and signing
@@ -214,8 +260,8 @@ one line, in English or Chinese, with what to do. In the editor's panel the line
 first message, because the panel does not show what a hook says at the start. It appears at most
 once in 24 hours, or only once if automatic memory was never set up (the empty directory
 `automatic-memory-reminder` keeps the time). Nothing is said with `CAIRN_MEMORY_CAPTURE=off`, in
-runs that a program starts (`claude -p` or the Agent SDK), or after you turned automatic memory off
-yourself.
+runs that a program starts (`claude -p` or the Agent SDK), in Claude Code on the web (from 0.3.15:
+nobody can run setup there), or after you turned automatic memory off yourself.
 
 If automatic memory was in use before 0.3.13, the update to 0.3.13 or later saves the
 **Automatic memory** option as on, once. From 0.3.14 this also works when the token was missing at

@@ -1,7 +1,7 @@
 {
   "name": "cairn-memory",
   "displayName": "Cairn.ink Memory",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "description": "Save, find and forget your own memories in Cairn from Claude, with optional automatic memory for Claude Code. Every memory keeps a source receipt.",
   "author": {
     "name": "Cairn.ink",

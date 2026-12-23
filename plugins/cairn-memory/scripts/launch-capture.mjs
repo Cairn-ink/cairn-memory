@@ -8,8 +8,8 @@ import { readHookInput } from "../lib/hook-input.mjs";
 import { normalizeEndpoint } from "../lib/config.mjs";
 import { resolveClient, parsePairingRecord } from "../lib/pairing.mjs";
 import { readControlState } from "../lib/control-state.mjs";
-import { automaticMemoryEnabled } from "../lib/automatic-memory.mjs";
-import { dueAuthority, markDue, noteMissed } from "../lib/capture-due.mjs";
+import { automaticMemoryEnabled, startedByProgram } from "../lib/automatic-memory.mjs";
+import { dueAuthority, markDue, noteMissed, transcriptSize } from "../lib/capture-due.mjs";
 
 let dataDir;
 let endpoint;
@@ -19,6 +19,8 @@ const token = process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN ?? "";
 // Automatic memory stays off until the user turns on the automatic_memory option.
 const automaticMemoryOn = automaticMemoryEnabled(process.env);
 if (!automaticMemoryOn || !token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
+// What a program asks Claude Code to do is not the person's conversation.
+if (startedByProgram(process.env)) process.exit(0);
 try {
   endpoint = normalizeEndpoint(
     process.env.CLAUDE_PLUGIN_OPTION_API_ENDPOINT ?? "https://cairn.ink",
@@ -51,19 +53,26 @@ if (!input) {
   if (!process.stdin.readableEnded) await noteMissed(recordDir).catch(() => {});
   process.exit(0);
 }
-let event;
+let event, hookName;
 try {
-  event = captureEvent(JSON.parse(input));
+  const value = JSON.parse(input);
+  event = captureEvent(value);
+  hookName = value.hook_event_name;
 } catch {
   process.exit(0);
 }
 if (!event) process.exit(0);
+// Claude Code waits for this process, so the next turn cannot begin before this
+// point of the transcript. The worker, which runs later, ends its save there.
+const turnSize = await transcriptSize(event);
 // Recorded before the worker starts: it stays until the worker settles it.
 await accountFingerprint(endpoint, token)
-  .then((account) => markDue(recordDir, event, dueAuthority(control.generation, account))).catch(() => {});
+  .then((account) => markDue(recordDir, event, dueAuthority(control.generation, account), turnSize)).catch(() => {});
 const payload = JSON.stringify({
   ...event,
   capture_generation: control.generation,
+  turn_size: turnSize,
+  hook_event_name: hookName,
 });
 
 try {
