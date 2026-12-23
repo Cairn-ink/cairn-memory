@@ -33,18 +33,20 @@ const command = words => {
   return words.length;
 };
 /**
- * How this Codex was started: unclear, new, app-server or other. Never a word of the text.
+ * How this Codex was started, in one fixed word and never in a word of the text.
  * Only the arguments show codex exec resume, a program that continues a person's conversation.
  * ps joins them with spaces, so it is never certain: a question can begin with the same words,
  * and behind an option every later word can be the command, because a folder with a space in
- * its name looks like more words. All that can be codex exec resume is unclear. new is codex
- * exec without resume, or a question that begins with that word: the conversation says which.
+ * its name looks like more words. All that can be codex exec resume is unclear. All else that
+ * can be codex exec is new, or maybe where an option hides the command: the conversation
+ * itself says whether a person began it.
  */
 export function launchKind(text) {
   const words=text.split(' ').filter(Boolean),at=command(words);
   const first=words[0]?.startsWith('-') && words[0]!=='--'?words.findIndex(isExec):isExec(words[at])?at:-1;
-  if(first!==-1 && words.includes('resume',first+1))return 'unclear';
-  return isExec(words[at])?'new':words[at]==='app-server'?'app-server':'other';
+  if(first===-1)return words[at]==='app-server'?'app-server':'other';
+  if(words.includes('resume',first+1))return 'unclear';
+  return isExec(words[at])?'new':'maybe';
 }
 
 export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
@@ -76,10 +78,13 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
       const {start,name}=names.get(id),now=after.get(id);
       return now?.start===start && (now.line===name || now.line.startsWith(name+' ')) ? launchKind(now.line.slice(name.length)) : undefined;
     });
-    const [closest,...above]=kinds;
+    const [closest]=kinds;
     if(!closest)return undefined;
-    // Further up, new means that a program started this Codex. So can one that has ended since.
-    const unclear=closest==='unclear' || above.some(kind=>!['app-server','other'].includes(kind));
+    // Codex runs terminal conversations in servers of its own, below the program that was started.
+    // Further up, all that can be codex exec is a program that started this Codex. What has ended
+    // since can have been anything.
+    const from=kinds.findIndex(kind=>kind!=='app-server'),started=from===-1?[]:kinds.slice(from);
+    const unclear=started.some((kind,index)=>!(index?['app-server','other']:['new','maybe','other']).includes(kind));
     return {identity:key,binaryPath,kind:closest==='app-server'?'app-server':'cli',pid,
       ...(closest==='new'?{newRun:true}:{}),...(unclear?{execSession:true,unclear:true}:{})};
   } catch {return undefined;}

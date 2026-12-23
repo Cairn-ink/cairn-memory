@@ -144,7 +144,16 @@ await check('codex exec resume', [false], async () => program = await single([],
 await check('the next turn of the person', [true], () => talk(1, ['resume', '--last'], { typed: true }));
 if (program) console.log(`LATER ${asked} the turn of the program is ${saved(program.words[0]) ? 'saved with the next turn of the person' : 'not saved'}`);
 await check('a folder with a space in its name', [true], () => talk(1, ['--no-daemon', '-C', spaced]));
-await check('a question that begins with exec', [true], () => talk(1, ['--no-daemon'], { begin: 'exec format error in the synthetic lantern' }));
+const command = { begin: 'exec format error in the synthetic lantern' };
+await check('a question that begins with exec', [true], () => talk(1, ['--no-daemon'], command));
+// The background server is a child of the program that starts it, and so is every conversation in it.
+await check('the same question starts the background server', [true], async () => {
+  const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8' }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number.parseInt(line, 10));
+  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
+  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
+  const row = await talk(1, [], command);
+  return { ...row, note: `(servers ${old.length}, then ${servers().filter(pid => !old.includes(pid)).length} new)` };
+});
 // Without the background server the hooks belong to the program that the person started, with its arguments.
 await check('without the background server, two turns', [true, true], () => talk(2, ['--no-daemon']));
 if (mac) await check('unclear arguments', [false], async () => {
