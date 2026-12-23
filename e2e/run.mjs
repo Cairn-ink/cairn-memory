@@ -142,7 +142,7 @@ const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,a
 
 // Local mode without --client: with it, a first install gets the former engine.
 let first = await setup('setup', ...flags, '--lang', 'en');
-if (asked === 'upgrade' && first.code === 2 && /still running|in use/u.test(first.text)) {
+if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(first.text)) {
   // The terminal is closed. Its background server goes on, and with it the memory tools of the earlier engine.
   console.log('BUSY ' + first.text.slice(0, 260) + '\n' + tree());
   const began = Date.now(), minutes = Number(process.env.PROBE_BUSY_MINUTES ?? 1);
