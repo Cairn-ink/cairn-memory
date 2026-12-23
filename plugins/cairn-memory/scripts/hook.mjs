@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
 import { open, readFile, stat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
-import { createHash, randomUUID, scrypt } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
-import { promisify } from "node:util";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { accountFingerprint as fingerprintOf } from "../lib/account.mjs";
 import { automaticMemoryEnabled, migrateAutomaticMemory } from "../lib/automatic-memory.mjs";
 
 const action = process.argv[2] ?? "status";
@@ -44,6 +44,7 @@ const captureStatusNote = (statusOffMarker && existsSync(statusOffMarker)
 // Arm before loading the client graph or resolving a binding. performance.now()
 // counts Node startup too; an exhausted startup budget exits before local work.
 const START_BOUNDARY_BUDGET_MS = 1000;
+const START_WRITE_RESERVE_MS = 150;
 function checkStartBoundary() {
   if (action === 'start-boundary' && performance.now() >= START_BOUNDARY_BUDGET_MS) process.exit(0);
 }
@@ -66,15 +67,9 @@ const contextReadEnabled = !hasOneLibuvWorker(process.env.UV_THREADPOOL_SIZE) &&
 const prepareContextRead = action === "recall" && token && contextReadEnabled && endpoint.startsWith("http");
 const contextReadStateModule = prepareContextRead
   ? import("../lib/context-read-state.mjs").catch(() => undefined) : undefined;
+let fingerprint;
+const accountFingerprint = () => fingerprint ??= fingerprintOf(endpoint, token);
 const contextReadFingerprint = prepareContextRead ? accountFingerprint().catch(() => undefined) : undefined;
-
-async function accountFingerprint() {
-  // Use a KDF for this token-derived value. Keep it in the lookup and save
-  // closures, with persistence limited to the 0600 cache file.
-  const key = await promisify(scrypt)(JSON.stringify([endpoint, token]), "cairn-context-read-account-v1", 32,
-    { N: 4096, r: 8, p: 1 });
-  return key.toString("hex");
-}
 
 const { captureEvent } = await import("../lib/capture-event.mjs");
 const { readHookInput } = await import("../lib/hook-input.mjs");
@@ -433,6 +428,24 @@ async function recall(hookInput) {
   // Optional recall-success telemetry must not extend the synchronous host hook.
 }
 
+// Windows keeps no durable pause record. Each background save leaves the pause
+// generation it saw active, with the account it belongs to. A session start can
+// then name its pause state without a request: generations only go up, so the
+// same number at the first save means that no pause happened in between.
+const portableHosted = () => Boolean(hostedConfig) && !hostedPauseMode(hostedConfig).barrier;
+const seenPausePath = () => join(dataDir, "hosted-pause-seen.json");
+async function seenPauseGeneration(account) {
+  try {
+    const seen = JSON.parse(await readFile(seenPausePath(), "utf8"));
+    if (seen?.version === 1 && seen.account === account &&
+        Number.isSafeInteger(seen.generation) && seen.generation >= 0) return seen.generation;
+  } catch { /* Missing or unreadable means not known. */ }
+}
+async function rememberPauseGeneration(account, generation) {
+  if (await seenPauseGeneration(account) === generation) return;
+  await writeCaptureCursor(seenPausePath(), { version: 1, account, generation });
+}
+
 // Claude-only extensions stay outside the frozen shared cursor parser.
 async function captureMarkers(path, { strict = false } = {}) {
   try {
@@ -457,7 +470,10 @@ function markersFromState(state) {
       ...(state.startPending === true && typeof state.startGeneration === "string" &&
         state.startGeneration.length > 0 && typeof state.startedAt === "string" &&
         Number.isFinite(Date.parse(state.startedAt)) ?
-        { startPending: true, startGeneration: state.startGeneration } : {}),
+        { startPending: true, startGeneration: state.startGeneration,
+          ...(Number.isSafeInteger(state.startHostedGeneration) && state.startHostedGeneration >= 0 ?
+            { startHostedGeneration: state.startHostedGeneration } : {}) } : {}),
+      ...(/^[a-f0-9]{64}$/.test(state.hostedAccount) ? { hostedAccount: state.hostedAccount } : {}),
       ...(typeof state.firstPromptAt === "string" && Number.isFinite(Date.parse(state.firstPromptAt)) ?
         { firstPromptAt: state.firstPromptAt } : {}),
       ...(state.captureSeen === true ? { captureSeen: true } : {}),
@@ -500,7 +516,7 @@ async function writeLocalActiveStartBoundary(path, state, guard) {
 async function writeActiveStartBoundary(path, state) {
   const writeLocal = guard => writeLocalActiveStartBoundary(path, state, guard);
   if (!hostedConfig) return;
-  // Start never observes the network. Only existing durable POSIX authority
+  // This start never observes the network. Only existing durable POSIX authority
   // can authorize birth; diagnostics and portable in-process state cannot.
   if (!hostedPauseMode(hostedConfig).barrier) return;
   let published;
@@ -514,6 +530,36 @@ async function writeActiveStartBoundary(path, state) {
   // our local control check and guarded atomic rename. Unknown means skip.
   await withHostedPauseGate(hostedConfig, published.generation, writeLocal,
     { deadlineMs: START_BOUNDARY_BUDGET_MS });
+}
+
+// The Windows start of a new conversation. It names everything the first save
+// must find unchanged: the account, the website pause generation and the local
+// generation. Only startup and clear begin an empty conversation: a fork copies
+// old text into its new file, and every other or unknown source keeps today's
+// rule, where the first save begins at the end of the file.
+async function writePortableStart(path, transcriptPath, source, markers) {
+  if (!token || !["startup", "clear"].includes(source)) return;
+  const hostedAccount = await accountFingerprint();
+  let startHostedGeneration = await seenPauseGeneration(hostedAccount);
+  if (startHostedGeneration === undefined) {
+    // First use of this account on this computer: ask once, inside the budget.
+    const deadlineMs = START_BOUNDARY_BUDGET_MS - START_WRITE_RESERVE_MS;
+    const remote = await observeHostedPause(hostedConfig, token,
+      AbortSignal.timeout(Math.max(1, Math.floor(deadlineMs - performance.now()))), { deadlineMs });
+    if (remote.paused) return;
+    startHostedGeneration = remote.generation;
+    await rememberPauseGeneration(hostedAccount, startHostedGeneration);
+  }
+  await writeLocalActiveStartBoundary(path, async ({ generation }) => {
+    // Checked last, so nothing in the file can be older than what is recorded.
+    const exists = await stat(transcriptPath).then(() => true, error => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    });
+    if (exists) return;
+    return { ...markers, startPending: true, startGeneration: generation, startedAt: observedAt,
+      startHostedGeneration, hostedAccount };
+  });
 }
 
 async function startCapture(hookInput) {
@@ -537,6 +583,10 @@ async function startCapture(hookInput) {
     try { size = (await stat(event.transcript_path)).size; }
     catch (error) {
       if (error.code !== "ENOENT") throw error;
+      if (portableHosted()) {
+        await writePortableStart(statePath, event.transcript_path, hookInput.source, markers);
+        return;
+      }
       await writeActiveStartBoundary(statePath, control => ({ ...markers,
         startPending: true, startGeneration: control.generation, startedAt: observedAt,
       }));
@@ -582,12 +632,16 @@ async function recordFirstPrompt(hookInput) {
         recallAuthority?.config === hostedConfig && recallAuthority.target === hostedTargetId(hostedConfig) &&
         Number.isSafeInteger(recallPromptOffset) && recallPromptOffset >= 0 &&
         !Object.hasOwn(current, 'hostedGeneration') && !Object.hasOwn(current, 'hostedTarget')) {
-      const tagged = await withHostedPauseGate(hostedConfig, recallAuthority.generation, async guard => {
+      const hostedAccount = await accountFingerprint();
+      // A recorded start that still holds covers the turn from its first byte.
+      const started = current.startPending === true && current.hostedAccount === hostedAccount &&
+        current.startHostedGeneration === recallAuthority.generation;
+      const tagged = !started && await withHostedPauseGate(hostedConfig, recallAuthority.generation, async guard => {
         // The byte fence replaces every old pending range. A partial record
         // after this offset is handled by the existing transcript parser.
         await writePortableFirstPrompt(path, { ...current, firstPromptAt: observedAt,
           offset: recallPromptOffset, discardUntilNewline: false, pendingEnd: undefined,
-          hostedGeneration: recallAuthority.generation, hostedTarget: recallAuthority.target,
+          hostedGeneration: recallAuthority.generation, hostedTarget: recallAuthority.target, hostedAccount,
         }, guard);
         return true;
       }, { signal: recallSignal, deadlineMs: recallEnd, observation: recallAuthority.observation }).catch(() => false);
@@ -660,6 +714,7 @@ async function capture(hookInput, requestedGeneration) {
     const observe = () => observeHostedPause(hostedConfig, token, signal, { deadlineMs });
     const remote = await observe();
     if (remote.paused) return;
+    if (portableHosted()) await rememberPauseGeneration(await accountFingerprint(), remote.generation).catch(() => {});
     hosted = { generation: remote.generation, observe, signal, deadlineMs };
   }
   if (hosted) await completeHostedPauseRotation(hostedConfig, hosted);
@@ -699,12 +754,13 @@ async function readSlice(path, offset, size) {
 async function captureLocked(hookInput, statePath, generation, hosted) {
   const transcriptPath = hookInput.transcript_path;
   let cursor = await readCaptureCursor(statePath);
-  const portableHosted = hosted && !hostedPauseMode(hostedConfig).barrier;
+  const portable = Boolean(hosted) && portableHosted();
+  const account = portable ? await accountFingerprint() : undefined;
   const writeCursor = (path, value) => {
     // A real cursor replaces pending-start authority, including EOF barriers.
-    const { startPending, startGeneration, ...cursorState } = value;
-    return writeCaptureCursor(path, portableHosted
-      ? { ...cursorState, hostedGeneration: hosted.generation, hostedTarget: hostedTargetId(hostedConfig) }
+    const { startPending, startGeneration, startHostedGeneration, ...cursorState } = value;
+    return writeCaptureCursor(path, portable
+      ? { ...cursorState, hostedGeneration: hosted.generation, hostedTarget: hostedTargetId(hostedConfig), hostedAccount: account }
       : cursorState);
   };
   // Read all Claude-only metadata together under the session capture lock.
@@ -715,7 +771,7 @@ async function captureLocked(hookInput, statePath, generation, hosted) {
   } catch { /* Missing/corrupt extensions carry no verified authority. */ }
   const { ownSkillTurn, windowInitial, hostedGeneration, hostedTarget, ...markers } = markersFromState(captureExtension);
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
-  if (cursor && portableHosted) Object.assign(cursor, { hostedGeneration, hostedTarget });
+  if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
   // This pre-decision marker must preserve authority, never refresh it.
   if (!markers.captureSeen) {
     markers.captureSeen = true;
@@ -733,16 +789,21 @@ async function captureLocked(hookInput, statePath, generation, hosted) {
   // Only portable hosted cursors carry remote authority. Missing/invalid tags
   // cannot establish that an old range belongs to this active target, even at
   // generation zero. POSIX retains its durable local generation barrier.
-  const knownHostedAuthority = portableHosted && Number.isSafeInteger(cursor?.hostedGeneration) &&
-    cursor.hostedGeneration >= 0 && cursor.hostedTarget === hostedTargetId(hostedConfig);
+  // Text waiting under one account is never sent to another one.
+  const knownHostedAuthority = portable && Number.isSafeInteger(cursor?.hostedGeneration) &&
+    cursor.hostedGeneration >= 0 && cursor.hostedTarget === hostedTargetId(hostedConfig) &&
+    (markers.hostedAccount === undefined || markers.hostedAccount === account);
 
   // Only a validated SessionStart in this generation can establish birth
   // after the barrier without a cursor. Unknown and older starts still skip.
   // capture() already rejected paused control state; dispatch rechecks it.
   const pendingStart = !cursor && markers.startPending === true && markers.startGeneration === generation;
+  // On Windows the start must also match the account and the pause generation.
+  const portableStart = pendingStart && portable && markers.hostedAccount === account &&
+    markers.startHostedGeneration === hosted.generation;
   if (
     (generation !== "initial" && (!cursor || cursor.generation !== generation) && !pendingStart) ||
-    (portableHosted && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation))
+    (portable && !portableStart && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation))
   ) {
     const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
     await writeCursor(statePath, {
