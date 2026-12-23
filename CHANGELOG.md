@@ -4,7 +4,7 @@
 
 - **The new local engine can now include mid-size linked document cards in full instead of showing an excerpt.** This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
 
-## 0.3.14 — 2026-12-24: Windows saves the first turn, and saving no longer stops without a word
+## 0.3.14 — 2026-12-23: Windows saves the first turn, and saving no longer stops without a word
 
 - **On Windows, a new conversation is now saved from its first turn.** Before, the first turn was skipped, so a conversation with a single question was not saved at all. Resumed and forked conversations still start from where they are, and turns that were skipped before this version are not added afterwards.
 - **If Cairn's token is missing, Claude Code now tells you when a conversation starts,** at most once a day, in English or Chinese, and says how to turn saving back on: run `npx @cairn-ink/memory setup` again and restart Claude Code. Signing out of Claude Code deletes the token, and signing in again does not bring it back. Before, automatic memory simply stopped. A similar line appears once if you installed the plugin but never set it up. Neither appears after you turned automatic memory off yourself.
