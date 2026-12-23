@@ -265,7 +265,7 @@ export const ORIGINAL_TEXT_CASES = [
       const before = talk.seen.length;
       for (const [n, text] of [area.content, converted(area.content), wide(area.content), wide(converted(area.content))].entries()) {
         await talk.say(`again-${n}`, [said(`again-${n}`, text)]);
-        const { event } = await talk.admit(`waiting-${n}`, [said(`waiting-${n}`, text), plain]);
+        const { event } = await talk.admit(`waiting-${n}`, [said(`waiting-${n}`, text), said(`plain-${n}`, plain.content)]);
         equal(both(await talk.load(event)), [["", null], [plain.content, null]], "A refused message is stored without its texts");
         await talk.service.importRawMessages(talk.scope, [{ client: "archive", sessionId: `old-${n}`, messages: [said(`old-${n}`, text)] }]);
       }
