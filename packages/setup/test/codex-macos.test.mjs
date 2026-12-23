@@ -242,14 +242,14 @@ for (const lang of ['en', 'zh']) {
     ends((await (await checkedLater(f))(setup)).screen, 'next_codex', 'optional_mcp');
   });
 
-  test(`setup sends nobody to a Claude Code plugin that is turned off (${lang})`, linux, async c => {
-    const f = await fixture(c), run = await normal(f);
+  test(`on macOS, setup sends nobody to a Claude Code plugin that is turned off (${lang})`, async c => {
+    const f = await fixture(c), run = await onMacOS(f);
     await run(setup);
     await f.setClaudeState({ ...await f.claudeState(), disabled: true });
     const { screen } = await run(setup);
     assert.ok(flat(screen).includes(fixed('plugin_disabled', lang)), screen);
     ends(screen, 'next_codex');
-    const alone = await fixture(c, { codex: false }), again = await normal(alone);
+    const alone = await fixture(c, { codex: false }), again = await onMacOS(alone);
     await again(setup);
     await alone.setClaudeState({ ...await alone.claudeState(), disabled: true });
     ends((await again(setup)).screen);

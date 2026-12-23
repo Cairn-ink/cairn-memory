@@ -205,8 +205,8 @@ export async function setupDetected(argv, context) {
   if (!code) {
     write('');
     // What was written decides, not what was planned. The step of a tool that has no automatic
-    // memory now has said what there is.
-    const claude = agreed.includes('claude') && !context.progress.claudeDisabled;
+    // memory now has said what there is. Elsewhere, a plugin that is turned off keeps its last lines.
+    const claude = agreed.includes('claude') && !(context.platform === 'darwin' && context.progress.claudeDisabled);
     const codex = agreed.includes('codex') && context.progress.install === true;
     if (shared && claude && codex) {
       write(t('done_shared'));
