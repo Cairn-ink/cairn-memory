@@ -30,9 +30,9 @@ async function installer(f, name, source) {
   for (const file of ['errors.mjs', 'transport.mjs']) await writeFile(join(directory, file), `export * from ${load(file)};\n`);
   await writeFile(join(directory, 'setup.mjs'), source(load));
   const module = pathToFileURL(join(directory, 'setup.mjs')).href;
-  return async (args, choices) => {
+  return async (args, choices, code = 0) => {
     const result = await f.run({ args, choices, module });
-    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.equal(result.code, code, result.stdout + result.stderr);
     return { screen: result.stdout, prompts: result.prompts.map(({ prompt }) => prompt) };
   };
 }
@@ -67,6 +67,7 @@ async function fromBefore(f) {
   await rm(join(runtime, 'integrations/codex/running-host-darwin.mjs'));
 }
 const files = async f => Promise.all([f.installation, join(f.codexHome, 'hooks.json'), join(f.codexHome, 'config.toml')].map(path => readFile(path, 'utf8')));
+const toolsConnected = async f => assert.match(await readFile(join(f.codexHome, 'config.toml'), 'utf8'), /^\[mcp_servers\.cairn\]\nurl = "[^"]+\/api\/mcp"$/mu);
 
 for (const lang of ['en', 'zh']) {
   const t = translator(lang), start = messages.codex_macos_start[lang];
@@ -95,6 +96,7 @@ for (const lang of ['en', 'zh']) {
         never(screen, ...waiting);
         assert.ok(!prompts.includes(start));
       }
+      await toolsConnected(f);
     });
 
     test(`on macOS, setup asks before Codex conversations are saved, when an earlier one said that they are not (${which})`, async c => {
@@ -135,6 +137,18 @@ for (const lang of ['en', 'zh']) {
       // Claude Code does save on macOS, and it shares the pause switch.
       if (only) shows(resume, 'codex_macos_setting');
       else assert.ok(resume.includes(resumed('Claude Code')), resume);
+      // Whether runs by programs are saved needs the new program. Until then nothing is changed.
+      const { runtime } = JSON.parse(await readFile(f.installation, 'utf8'));
+      await appendFile(join(runtime, 'manifest.json'), '\n');
+      const before = await files(f);
+      for (const setting of ['on', 'off']) {
+        const { screen } = await run(['config', '--codex-capture-exec', setting, ...codex], {}, 2);
+        shows(screen, 'codex_macos', 'exec_runtime_update_required');
+        assert.ok(flat(screen).includes(flat(`setup --client codex --codex-capture-exec ${setting}`)), screen);
+        never(screen, 'codex_exec_enabled', 'codex_exec_skipped', 'codex_macos_setting');
+        assert.deepEqual(await files(f), before);
+      }
+      await toolsConnected(f);
     });
   }
 

@@ -66,6 +66,7 @@ jobs:
       - run: node integrations/client/testing/run.mjs --isolated-host packages/setup/test/local-capture-interrupted.test.mjs
       - run: node integrations/client/testing/run.mjs --isolated-host integrations/client/test/local-process.test.mjs
       - run: npm run test:local-host
+      - run: node integrations/client/testing/run.mjs --isolated-host integrations/codex/test/running-host*.test.mjs
       - name: Test engine storage on macOS
         shell: bash
         run: |
