@@ -186,8 +186,9 @@ const durabilityRuntimeChanges = new Map([
     previousGateContention: 'a054b5da392fc2b4dce7bc7b0e2c9e161ba1bc7beb5a3518247b1c8575f9997b',
     // Initial hosted observations and worker recovery share the installed process budget.
     previousCallerDeadline: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
-    // A capture hook that cannot write in time hands the same facts to its worker.
-    current: 'b7196bab36cbdfdcbeca937ffb54fe19cbfd74cce0f9e7fd71868b3cd47b6057',
+    // A capture hook that cannot write in time hands the same facts to its worker, and the
+    // first turn of a program that is being checked has its boundary.
+    current: '10985b15f20cf472aeb85df2af08d5d152a59c768f42a01f7aadb454584ab93a',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',

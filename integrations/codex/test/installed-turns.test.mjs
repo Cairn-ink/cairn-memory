@@ -1,6 +1,7 @@
 // Turns that were lost although nothing said so. A Stop hook writes how far its
 // worker may read, and Codex ends the hook after one second: when the hook cannot
-// write in that time, the worker does it.
+// write in that time, the worker does it. And Codex can run a program that Cairn is
+// still checking: its first turn has a boundary all the same.
 // These tests run the installed hook as Codex does: under a native-looking
 // program that ends it after its second. Every clock of the hook runs four times
 // slower, so that a busy test computer does not decide the result.
@@ -229,6 +230,24 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
     await f.during(() => damage(f));
     assert.equal(f.captured.length, 0);
     assert.equal(await f.place(), left);
+  });
+
+  await t.test('the first turn of a program that is being checked is saved', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false });
+    // The program of this test cannot pass the real check. Its result is written here.
+    await f.idle();
+    await f.say('FIRST');
+    // The check has not ended when the first turn ends: the turn waits for the next one.
+    await f.hook('Stop');
+    await f.idle();
+    assert.equal(f.captured.length, 0);
+    await f.check();
+    await f.hook('UserPromptSubmit');
+    await f.say('SECOND');
+    await f.hook('Stop');
+    await until(() => f.sent('SECOND_ANSWER'), 'both turns');
+    await f.idle();
+    for (const word of ['FIRST_QUESTION', 'FIRST_ANSWER', 'SECOND_QUESTION']) assert.equal(f.sent(word), 1);
   });
 
   await t.test('a slow hook and its late hand-over start one worker', { timeout: 60000 }, async t => {

@@ -204,7 +204,9 @@ identity; changed evidence stays closed with an explicit status message.
 Hooks detect the closest native Codex ancestor through `/proc` and distinguish
 `app-server` from CLI. They only stat identity/read a private verdict; no schema
 subprocess or binary hashing blocks a hook. Pending qualification schedules one
-background probe and withholds automatic work. Setup/status also qualify outside
+background probe and withholds automatic work. Only `UserPromptSubmit` still records the
+content-free boundary of its session, so the first turn after setup or after an update of
+Codex is saved once the probe has passed. Setup/status also qualify outside
 the hook hot path, in disposable HOME/CODEX_HOME with no model calls. Detached workers
 re-check the originating binary’s identity/verdict before capture. Unknown rollout
 creators require trusted current-host or current-policy cached creator format

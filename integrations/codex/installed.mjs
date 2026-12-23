@@ -102,7 +102,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     } else qualification=await currentHost(configPath,{detect:detectHost,
       // This record is diagnostic. On a slow disk it must not hold up recall or capture.
       ...(event === 'SessionStart' ? {} : {observe:async (_path,host)=>{pendingHost=host;}})});
-    if(qualification.status!=='qualified' || signal.aborted) {
+    // Codex can run a new program before its check has finished, for example right after setup.
+    // The boundary of the first turn holds no content and does not wait for the check: Stop
+    // then saves the turn if the check has passed by that time.
+    const checking = event === 'UserPromptSubmit' && qualification.status === 'pending' && qualification.host !== undefined;
+    if((qualification.status!=='qualified' && !checking) || signal.aborted) {
       if (event !== 'SessionStart' || signal.aborted) return '';
       input=await readHookInput(stream,{deadlineMs:300});
       if (validateHook(input).event !== event) return '';
@@ -116,7 +120,7 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       catch { return captureStopNotice(configPath,config,input,qualification,{...noticeOptions,signal}); }
     }
     const qualifyCreator = version => hasQualifiedCreator(configPath,version,{signal});
-    const session = await sessionSource(event === 'worker' ? input?.path : input?.transcript_path,
+    const session = checking || await sessionSource(event === 'worker' ? input?.path : input?.transcript_path,
       event === 'worker' ? input?.sessionId : input?.session_id,
       { qualifiedCreatorVersion: qualification.version, qualifyCreator });
     // Apply the same gate in the launcher and detached worker; old installations
@@ -125,7 +129,7 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // automation. Resume appends to the old rollout without replacing its source
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
-    if (!session || ((!session.interactive || qualification.host.execSession === true) &&
+    if (!session || (!checking && (!session.interactive || qualification.host.execSession === true) &&
         config.captureExec !== true) || signal.aborted) return '';
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
@@ -154,7 +158,7 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       // prompt. A session first seen here gets its boundary before its coming turn,
       // which Stop then captures, whether or not prompt recall is on.
       await promptBoundary({ root: config.root, targetId, projectId, sessionId: hook.sessionId, path: hook.path });
-      if (!await promptRecallEnabled(configPath) || signal.aborted) return '';
+      if (checking || !await promptRecallEnabled(configPath) || signal.aborted) return '';
       const token = await readCredential(configPath, config.endpoint);
       return await recallContext(input, config, token, projectId, signal, async () => await promptRecallEnabled(configPath) && Boolean(await boundBinary(qualification.host)), publishHost, deliver, { deadlineMs: recallDeadline });
     }
