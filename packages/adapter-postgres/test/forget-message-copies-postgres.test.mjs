@@ -19,7 +19,7 @@ const said = you("m1", "We settle on 橘子港 for the name, because it is short
 const water = you("m2", "Water the office plants on Thursdays from now on.");
 // The memory has no word in common with these, so only their IDs and texts show that a branch repeats them.
 const reply = ai("m3", "Noted: 橘子港 it is, and the sign painter starts next week."), agreed = you("m4", "Yes, do it the way you said.");
-const talk = [said, water, reply, agreed];
+const talk = [said, water, reply, agreed], painter = you("b1", "The painter comes on Monday, by the way.");
 const first = [you("a1", "What should we call the shop? I like 橘子港."), you("a2", "The plants look dry. Thursdays are good for that.")];
 const lineageSecret = "fixture-lineage-secret";
 
@@ -98,6 +98,9 @@ async function open({ keyed = true, siblings = true, originalText = false } = {}
     denied: () => texts("SELECT session_id || ':' || message_id AS text FROM core_forgotten_sources WHERE user_id = $1"),
     marks: () => texts(`SELECT session_id || ':' || message_id || ' ' || role AS text FROM core_memory_receipts
       WHERE user_id = $1 AND forgotten_at IS NOT NULL`),
+    /** How many messages of a conversation have a record, and how many of these prove the text. */
+    records: async sessionId => (await pool.query(`SELECT count(*)::int AS messages, count(content_mac)::int AS proofs
+      FROM capture_raw_lineage WHERE user_id = $1 AND session_id = $2`, [owner, sessionId])).rows[0],
   };
 }
 
@@ -191,6 +194,10 @@ test("a message that the host withheld without a memory is not stored from a bra
   assert.deepEqual(await f.memories(), [plants]);
   assert.deepEqual(await f.ledger(), [...all("second"), "branch:m2", "branch:m3", "branch:m4"].sort());
   assert.deepEqual(await f.marks(), ["branch:m1 user", "second:m1 user"]);
+  assert.deepEqual(await uow.run(f.owner, { pauseLock: true }, tx => f.storage.raw.importArchive(tx, f.scope,
+    { client: "capture", sessionId: "imported" }, [{ ...said, occurredAtMs: 5000 }])), { archived: 0, existing: 0, withheld: 1 });
+  assert.deepEqual([await f.marks(), await f.records("imported")],
+    [["branch:m1 user", "imported:m1 user", "second:m1 user"], { messages: 1, proofs: 1 }]);
 });
 
 test("only the same client branches a conversation", dbTest, async () => {
@@ -204,13 +211,13 @@ test("only the same client branches a conversation", dbTest, async () => {
 const session = { client: "capture", sessionId: "branch" };
 const stored = talk.map((message, at) => ({ ...message, content: message.content.normalize("NFKC"), occurredAtMs: 5000 + at }));
 const [settled, watering, ...answers] = stored, copies = [settled, ...answers];
-for (const [way, store, result, marks, left = rest("branch")] of [
-  ["an admission", ({ storage }, tx, key) => storage.capture.admit(tx, key, stored), { status: "admitted" }, gone("branch")],
-  ["an archive", ({ storage }, tx, key) => storage.raw.archive(tx, key, stored), { archived: 1, withheld: 3 }, []],
+for (const [way, store, result, marks, left, proofs] of [
+  ["an admission", ({ storage }, tx, key) => storage.capture.admit(tx, key, stored), { status: "admitted" }, gone("branch"), rest("branch"), 0],
+  ["an archive", ({ storage }, tx, key) => storage.raw.archive(tx, key, stored), { archived: 1, withheld: 3 }, [], rest("branch"), 0],
   ["an import", ({ storage, scope }, tx) => storage.raw.importArchive(tx, scope, session, stored),
-    { archived: 1, existing: 0, withheld: 3 }, gone("branch")],
+    { archived: 1, existing: 0, withheld: 3 }, gone("branch"), rest("branch"), 4],
   ["an import with nothing new in it", ({ storage, scope }, tx) => storage.raw.importArchive(tx, scope, session, copies),
-    { archived: 0, existing: 0, withheld: 3 }, gone("branch"), []],
+    { archived: 0, existing: 0, withheld: 3 }, gone("branch"), [], 3],
 ]) {
   test(`${way} alone finds the copies too`, dbTest, async () => {
     const f = await saidTwice();
@@ -220,9 +227,39 @@ for (const [way, store, result, marks, left = rest("branch")] of [
     assert.deepEqual(await uow.run(f.owner, { pauseLock: true }, tx => store(f, tx, key)), result);
     assert.deepEqual([...await f.raw(), ...await f.ledger()].filter(address => address.startsWith("branch")), left);
     assert.deepEqual((await f.marks()).filter(address => address.startsWith("branch")), marks);
+    assert.deepEqual(await f.records("branch"), { messages: proofs, proofs });
     assert.equal(await revision(), before + 1);
   });
 }
+
+for (const [way, bring] of [
+  ["sent", async f => assert.equal(await f.say("branch", [said, painter]), "done")],
+  ["imported", async ({ owner, storage, scope }) => assert.deepEqual(await uow.run(owner, { pauseLock: true }, tx => storage.raw.importArchive(tx, scope,
+    session, [stored[0], { ...painter, occurredAtMs: 6000 }])), { archived: 1, existing: 0, withheld: 1 })],
+]) {
+  test(`a branch that is ${way} later still goes with its conversation when they share only the forgotten message`, dbTest, async () => {
+    const f = await open();
+    assert.equal(await f.say("first", [first[0]], [[harbor, ["a1"]]]), "done");
+    assert.equal(await f.say("second", [said], [[harbor, ["m1"]]]), "done");
+    assert.equal(await f.say("second", [water], [care]), "done");
+    assert.equal(await f.forget(harbor), "forgotten");
+    await bring(f);
+    assert.deepEqual(await f.raw(), ["branch:b1", "second:m2"]);
+    // This memory was said first in the second conversation, so forgetting it erases that one and its branches.
+    assert.equal(await f.forget(plants), "forgotten");
+    assert.deepEqual([await f.raw(), await f.ledger()], [[], []]);
+  });
+}
+
+test("a message that is erased for what it says before it is recorded leaves no proof of its text", dbTest, async () => {
+  const f = await saidTwice(), sent = [{ ...said, id: "new", content: harbor, occurredAtMs: 5000 }, stored[0], { ...painter, occurredAtMs: 5002 }];
+  const key = { scope: f.scope, ...session, eventId: "event", payloadDigest: "0".repeat(64) }, write = run => uow.run(f.owner, { pauseLock: true }, run);
+  assert.deepEqual(await write(tx => f.storage.capture.admit(tx, key, sent)), { status: "admitted" });
+  assert.equal(await f.forget(harbor), "forgotten");
+  await write(tx => f.storage.raw.recordLineage(tx, key, sent));
+  assert.deepEqual((await f.ledger()).filter(address => address.startsWith("branch")), ["branch:b1"]);
+  assert.deepEqual(await f.records("branch"), { messages: 3, proofs: 2 });
+});
 
 test("a forget while the model reads a branch keeps its answer out", dbTest, async () => {
   const f = await saidTwice();
