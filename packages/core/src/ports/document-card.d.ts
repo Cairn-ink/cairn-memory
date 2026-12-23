@@ -41,6 +41,8 @@ export interface DocumentCardRecord {
   readonly origin?: "router" | "import" | "manual";
   title: string;
   body: string;
+  /** The title and the body as they were written, under the rules of `CaptureMessage.original`. */
+  original?: { title?: string; body: string };
   contentHash: string;
   /** Source message time in milliseconds since the epoch, or null when unknown. */
   date: number | null;

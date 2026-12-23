@@ -43,7 +43,7 @@ export interface ImportMemory {
 export interface ImportRawSession {
   client: string;
   sessionId: string;
-  messages: CaptureMessage[];
+  messages: Omit<CaptureMessage, "original">[];
 }
 
 export interface ImportResult {
@@ -779,7 +779,7 @@ export interface MemoryService {
    * and stores no memory or Raw. A transaction that has passed its last check is awaited and reported as it ended.
    * After an `AbortSignal.timeout` the capture can be run again. Any other abort reason closes a claimed capture.
    */
-  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: CaptureMessage[] },
+  enqueueCapture(scope: Scope, capture: { client: string; sessionId: string; eventId: string; messages: Omit<CaptureMessage, "original">[] },
     options?: { signal?: AbortSignal }): Promise<{ status: "accepted" | "duplicate" | "paused" | "blocked" }>;
   /** Procedural and relation options require their corresponding storage ports. */
   save(scope: Scope, text: string, source: SourceRef, kind?: MemoryKind, options?: SaveOptions): Promise<

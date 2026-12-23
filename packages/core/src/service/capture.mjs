@@ -10,7 +10,9 @@ import { fingerprintMemoryPassages, fingerprintSigningKeyProbe } from "../privac
 import { hasLegacyPassageDigest, legacyPassageMatcher, prepareMaskedShaRead } from "../privacy/legacy-passages.mjs";
 import { hasMaskEvidence } from "../privacy/mask-evidence.mjs";
 import { redactCore } from "../privacy/redact.mjs";
-import { cleanContent, exceedsMaskedMemoryLimit, normalizeForHash, prepareCoreText, prepareMemoryText } from "../privacy/text.mjs";
+import {
+  cleanContent, exceedsMaskedMemoryLimit, normalizeForHash, prepareCaptureText, prepareCoreText, prepareMemoryText,
+} from "../privacy/text.mjs";
 import { passageWithholding, prepareMaskedTextRead, requiresLegacyMacDomain, withholdsAnyPassage } from "../privacy/withholds.mjs";
 import { RAW_MESSAGE_MAX_UNITS } from "../routing/card.mjs";
 import { classifyDocumentMessage, isExplicitSaveRequest } from "../routing/decision.mjs";
@@ -20,7 +22,7 @@ import { pauseResult } from "./pause.mjs";
 import { captureLockRetry } from "./write-lock-retry.mjs";
 import { prepareMaskedWrite, validWriteEmbedding } from "./writes.mjs";
 
-/** @import {CaptureKey, CaptureMessage, FinishItem, FinishResult, RetainedDigester, Tx} from "../ports/index.d.ts" */
+/** @import {CaptureKey, CaptureMessage, FinishItem, FinishResult, RetainedDigester, StorageAdapter, Tx} from "../ports/index.d.ts" */
 /** @import {CallOptions, Scope} from "../ports/common.d.ts" */
 /** @import {ModelPort, ModelRequest} from "../ports/model.d.ts" */
 /** @import {SuppressionSnapshot} from "../ports/privacy.d.ts" */
@@ -76,13 +78,23 @@ export function prepareMessageContent(cleanedContent) {
   return redactCore(cleanedContent.normalize("NFKC"));
 }
 
-/** @param {unknown} raw @param {number} maxUnits */
-function prepareMessage(raw, maxUnits) {
+/** The converted text of a message, and for a store that keeps it the text as it was written.
+ * @param {string} text @param {Pick<StorageAdapter["capabilities"], "originalText">} capabilities
+ * @returns {Pick<CaptureMessage, "content" | "original">} */
+export function prepareStoredText(text, { originalText }) {
+  return originalText === true ? prepareCaptureText(text) : { content: prepareMessageContent(cleanContent(text)) };
+}
+
+/** @param {unknown} raw @param {number} maxUnits @param {StorageAdapter["capabilities"]} capabilities */
+function prepareMessage(raw, maxUnits, capabilities) {
   const message = validateMessage(raw, maxUnits);
   const originalContent = message.content;
   if (!isWellFormedText(originalContent)) throw new CoreError("invalid_input");
-  return { message: { ...message, content: prepareMessageContent(cleanContent(originalContent)) }, originalContent };
+  return { message: { ...message, ...prepareStoredText(originalContent, capabilities) }, originalContent };
 }
+
+/** The text as it was written goes with the text. @param {CaptureMessage} message @returns {CaptureMessage} */
+const withoutText = ({ id, role, occurredAtMs }) => ({ id, role, content: "", occurredAtMs });
 
 /** @param {SuppressionSnapshot["passages"]} passages @param {Scope} [scope]
  * @param {{failClosed?: boolean}} [options] */
@@ -552,7 +564,7 @@ export function captureMethods(deps) {
       const client = identifier(inputClient);
       const sessionId = identifier(inputSession);
       const eventId = identifier(inputEvent);
-      const incoming = validateDenseArray(messages, 1, 24).map(message => prepareMessage(message, maxUnits));
+      const incoming = validateDenseArray(messages, 1, 24).map(message => prepareMessage(message, maxUnits, capabilities));
       const prepared = incoming.map(({ message }) => message);
       if (new Set(prepared.map(message => message.id)).size !== prepared.length) {
         throw new CoreError("invalid_input");
@@ -604,7 +616,7 @@ export function captureMethods(deps) {
         }
         // A three-argument capture wrapper can recover preparation by batch
         // identity. A scrubbed copy must still be classified on its own.
-        const admitted = allowed.size === prepared.length ? prepared : prepared.map((message, index) => allowed.has(index) ? message : { ...message, content: "" });
+        const admitted = allowed.size === prepared.length ? prepared : prepared.map((message, index) => allowed.has(index) ? message : withoutText(message));
         checkCaptureAbort(signal);
         const { status } = await admit.call(capture, tx, key, admitted, preparation);
         switch (status) {

@@ -37,7 +37,10 @@ export const READ_CONTRACT_CAPABILITIES = Object.freeze([
   "inspect", // exact-scope Memory and receipt paging
 ]);
 
-export const WRITE_PARITY_CAPABILITIES = Object.freeze(["proceduralTags", "receiptAttachAdvancesRevision", "hostWriteHooks"]);
+export const WRITE_PARITY_CAPABILITIES = Object.freeze([
+  "proceduralTags", "receiptAttachAdvancesRevision", "hostWriteHooks",
+  "originalText", // the text of a message as it was written, kept beside the converted text
+]);
 
 const optionalCapabilities = [...READ_CONTRACT_CAPABILITIES, ...WRITE_PARITY_CAPABILITIES];
 const registeredCapabilities = [...CAPABILITIES, ...optionalCapabilities];

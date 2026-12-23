@@ -2057,3 +2057,28 @@ keeps the memory pack for delivery under Addendum 55
 The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
 Its `compactBlockParts` also cuts long spans at more boundaries. The comment
 above it explains why counts still add exactly (`packaging/core-local/wire-tools.mjs:16`).
+
+## Addendum 59 — Captured text as it was written (2026-12-23)
+
+Core stores captured text in its NFKC form, so `20 m²` becomes `20 m2` and
+`，` becomes `,`. An adapter that declares `originalText: true` also receives
+`CaptureMessage.original`, the text as it was written. The flag is optional
+like the write-parity flags and stays outside the `Capability` union. Without
+it, core passes the same messages as before.
+
+Core sets `original` in `enqueueCapture` and `importRawMessages` only when the
+conversion alone changed the text and neither form holds a secret. Callers
+cannot pass it. A message withheld at admission has an empty `content` and no
+`original`.
+
+`original` is only for showing text to a person. Digests, comparisons with
+forgotten text, search, embeddings, models and receipts use `content`.
+
+The adapter keeps `original` beside `content` and empties it in the same write
+as every change to `content`, also when an earlier version of the software
+makes that write. `load` returns it, because the archive at the end of a
+capture receives the loaded messages. A read returns it only while
+`original.normalize("NFKC") === content`.
+
+A document card built from a message with `original` carries
+`original: { title?, body }` under the same rules.

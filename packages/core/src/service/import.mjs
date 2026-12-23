@@ -2,12 +2,13 @@ import { detach, identifier, isWellFormedText, validateObject } from "../capture
 import { CoreError, toCoreError } from "../errors.mjs";
 import { decideWrite } from "../memory-policy/index.mjs";
 import { cleanContent, prepareCoreText } from "../privacy/text.mjs";
-import { captureTextWithholding, prepareMessageContent } from "./capture.mjs";
+import { captureTextWithholding, prepareStoredText } from "./capture.mjs";
 import { entryError, scopeOf } from "./entry.mjs";
 import { pauseResult } from "./pause.mjs";
 import { fullWriteWithholds, memoryKindOf, prepareWriteText, sourceOf, writeEmbedding } from "./writes.mjs";
 
 /** @import {CaptureMessage} from "../ports/capture.d.ts" */
+/** @import {StorageAdapter} from "../ports/index.d.ts" */
 /** @import {ImportMemory, ImportResult, MemoryService} from "../ports/host.d.ts" */
 
 const batchSize = 100;
@@ -166,19 +167,20 @@ function validRawIdentifier(value) {
   return isWellFormedText(value) && value.length > 0 && !value.includes("\0");
 }
 
-/** @param {unknown} value @returns {{message: CaptureMessage, originalContent: string} | null} */
-function prepareRawMessage(value) {
+/** @param {unknown} value @param {StorageAdapter["capabilities"]} capabilities
+ * @returns {{message: CaptureMessage, originalContent: string} | null} */
+function prepareRawMessage(value, capabilities) {
   if (value == null) return null;
   const { id, role, content, occurredAtMs } = /** @type {Partial<Record<keyof CaptureMessage, unknown>>} */ (value);
   if (!validRawIdentifier(id) || id.length > 512 ||
       (role !== "user" && role !== "assistant") || typeof content !== "string" ||
       (occurredAtMs !== null && (typeof occurredAtMs !== "number" || !Number.isSafeInteger(occurredAtMs) ||
         occurredAtMs < firstTimestampMs || occurredAtMs > lastTimestampMs))) return null;
-  return { message: { id, role, content: prepareMessageContent(cleanContent(content)), occurredAtMs }, originalContent: content };
+  return { message: { id, role, ...prepareStoredText(content, capabilities), occurredAtMs }, originalContent: content };
 }
 
-/** @param {unknown} input */
-function snapshotRawSessions(input) {
+/** @param {unknown} input @param {StorageAdapter["capabilities"]} capabilities */
+function snapshotRawSessions(input, capabilities) {
   let remaining = rawMessageLimit;
   let invalid = 0;
   const sessions = snapshotBatch(input, (batch, index) => {
@@ -187,7 +189,7 @@ function snapshotRawSessions(input) {
     const client = identifier(rawClient);
     if (!validRawIdentifier(rawSessionId)) throw new CoreError("invalid_input");
     const sessionId = rawSessionId;
-    const rows = snapshotBatch(rawMessages, (messages, index) => importItem(messages, index, prepareRawMessage), remaining);
+    const rows = snapshotBatch(rawMessages, (messages, index) => importItem(messages, index, message => prepareRawMessage(message, capabilities)), remaining);
     remaining -= rows.length;
     const messages = rows.filter(message => message !== null);
     invalid += rows.length - messages.length;
@@ -238,7 +240,7 @@ export function importRawMethod({ storage }) {
   return async (input, inputSessions) => {
     try {
       const scope = scopeOf(detach(input, "invalid_input"));
-      const { sessions, invalid } = snapshotRawSessions(inputSessions);
+      const { sessions, invalid } = snapshotRawSessions(inputSessions, capabilities);
       const importArchive = raw?.importArchive;
       const recordForgottenImportSources = raw?.recordForgottenImportSources;
       if (!capabilities.rawArchive || typeof importArchive !== "function") {

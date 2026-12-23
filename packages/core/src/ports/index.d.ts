@@ -39,6 +39,8 @@ export interface StorageAdapter<Card extends StoredDocumentCardRecord = Document
     proceduralTags?: boolean;
     hostWriteHooks?: boolean;
     receiptAttachAdvancesRevision?: boolean;
+    /** The store keeps `CaptureMessage.original` beside `content`. Without it, core does not pass it. */
+    originalText?: boolean;
   }>;
   readonly uow: UnitOfWork;
   readonly hostWriteHookPort?: import("./host-write-hooks.d.ts").HostWriteHookPort;
