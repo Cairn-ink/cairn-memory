@@ -29,10 +29,10 @@ import { createRetainedReceiptVerdict } from "./raw-visibility.mjs";
  * @param {{times: (number | null)[], proofs: Proof[]}} [lease]
  * @param {VisibilityFactReader} [readFact]
  * @param {boolean} [retained] The address already passed the stored receipt delivery check.
- * @param {Keys} [fingerprintKeys] @param {ReceiptEvidence} [batch]
+ * @param {Keys} [fingerprintKeys] @param {ReceiptEvidence} [batch] @param {boolean} [wholeDocuments]
  */
 export async function assertReceiptSource(query, scope, receipt, signer, hashSessionKey, admitted = [], lease, readFact, retained = false,
-  fingerprintKeys, batch) {
+  fingerprintKeys, batch, wholeDocuments) {
   const { client, sessionId, messageId, role } = receipt;
   const source = { scope, client, sessionId };
   if (!batch && await hasRawFence(query, source)) throw new CoreError("lineage_fenced");
@@ -51,7 +51,7 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
       ? (await readVisibilityFacts(query, scope.owner, { textOnly: true })).filter(({ fact }) => fact.namespace == null)
       : []);
     const excerptVerdict = excerptFacts.length ? createRetainedReceiptVerdict(scope, excerptFacts,
-      { hashSessionKey, fingerprintKeys }) : undefined;
+      { hashSessionKey, fingerprintKeys, wholeDocuments }) : undefined;
     // An address with no archived turn has no text to compare against marked facts.
     if (!rows.length && excerptVerdict?.hasMaskedFacts) throw new CoreError("suppressed");
     /** @type {ReturnType<typeof createRetainedReceiptVerdict> | undefined} */
@@ -81,7 +81,7 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
             if (!rawVerdict) {
               const rawFacts = batch ? batch.rawFacts :
                 (await readVisibilityFacts(query, scope.owner, { rawSpans: true })).filter(({ fact }) => fact.namespace == null);
-              rawVerdict = createRetainedReceiptVerdict(scope, rawFacts, { hashSessionKey, fingerprintKeys });
+              rawVerdict = createRetainedReceiptVerdict(scope, rawFacts, { hashSessionKey, fingerprintKeys, wholeDocuments });
             }
             originalVisible ??= await rawVerdict.visible(original);
             return originalVisible && await rawVerdict.visible(candidate);
@@ -108,10 +108,11 @@ export async function assertReceiptSource(query, scope, receipt, signer, hashSes
 
 /** @param {Query} query @param {Scope} scope @param {Receipt} receipt @param {Signer | undefined} signer
  * @param {CaptureOptions["hashSessionKey"]} hashSessionKey @param {VisibilityFactReader | undefined} readFact
- * @param {Keys} [fingerprintKeys] @param {ReceiptEvidence} [batch] */
-export async function retainedReceiptVisible(query, scope, receipt, signer, hashSessionKey, readFact, fingerprintKeys, batch) {
+ * @param {Keys} [fingerprintKeys] @param {ReceiptEvidence} [batch] @param {boolean} [wholeDocuments] */
+export async function retainedReceiptVisible(query, scope, receipt, signer, hashSessionKey, readFact, fingerprintKeys, batch, wholeDocuments) {
   try {
-    await assertReceiptSource(query, scope, receipt, signer, hashSessionKey, undefined, undefined, readFact, true, fingerprintKeys, batch);
+    await assertReceiptSource(query, scope, receipt, signer, hashSessionKey, undefined, undefined, readFact, true,
+      fingerprintKeys, batch, wholeDocuments);
     return true;
   } catch (error) {
     if (error instanceof CoreError && ["suppressed", "lineage_fenced", "raw_lineage_unavailable"].includes(error.code)) return false;
@@ -217,7 +218,7 @@ const sourcePage = `SELECT a.position, r.*,
     AS input(position int, client text, clients text[], session_id text, message_id text)) a
   LEFT JOIN LATERAL (${archived} OFFSET 0) r ON true`;
 
-/** @typedef {{ signer?: Signer, hashSessionKey?: CaptureOptions["hashSessionKey"], fingerprintKeys?: Keys }} ReceiptOptions */
+/** @typedef {{ signer?: Signer, fingerprintKeys?: Keys } & Pick<CaptureOptions, "hashSessionKey" | "wholeDocuments">} ReceiptOptions */
 
 /** Exact batched retainedReceiptVisible for active receipts in one scope.
  * Every owner gets address, role, correction, suppression and lineage checks.
@@ -225,7 +226,7 @@ const sourcePage = `SELECT a.position, r.*,
  * @param {Query} query @param {Scope} scope @param {string[]} ids @param {Visibility} visibility
  * @param {ReceiptOptions} options */
 export async function retainedReceipts(query, scope, ids, visibility, options) {
-  const { signer, hashSessionKey, fingerprintKeys } = options;
+  const { signer, hashSessionKey, fingerprintKeys, wholeDocuments } = options;
   /** @type {Map<string, Receipt[]>} */
   const receipts = new Map();
   const personal = scope.namespace === null;
@@ -256,7 +257,7 @@ export async function retainedReceipts(query, scope, ids, visibility, options) {
       const evidence = { rows: sources[index], texts, rawFacts,
         spans: spans.filter(({ fact }) => fact.kind === "rawSpan" && fact.messageKey === receipt.messageId) };
       if (denied.has(index)) return false;
-      return retainedReceiptVisible(run, scope, receipt, signer, hashSessionKey, undefined, fingerprintKeys, evidence);
+      return retainedReceiptVisible(run, scope, receipt, signer, hashSessionKey, undefined, fingerprintKeys, evidence, wholeDocuments);
     }
     const visible = await batchLineage(query, page.length, check);
     page.forEach(({ memoryId, receipt }, i) => {

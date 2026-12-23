@@ -56,6 +56,20 @@ export function lastMarkSpellings(text) {
   return stem === "" ? [] : ["", ".", "。", "!", "?"].map(mark => stem + mark).filter(spelling => spelling !== plain);
 }
 
+/** What a saved document is as a whole: its text with and without the title, and as a memory of the same text would be stored.
+ * A title is a first line without a full stop, and an empty line follows it.
+ * @param {string} text */
+export function wholeDocumentTexts(text) {
+  const texts = [text, text.replace(/^[^\r\n]*[^\r\n.。]\r?\n\r?\n(?=[^]*\S)/u, "")];
+  const masked = texts.map(cleanContent).flatMap(cleaned => {
+    const unmasked = unmaskedMemoryText(cleaned);
+    // No memory has a longer text with something to mask.
+    return unmasked.length > MASKED_MEMORY_MAX_UNITS ? [] :
+      MEMORY_MASK_RULES.map(({ mask }) => memoryMaskPasses(cleaned, mask).second).filter(spelling => spelling !== unmasked);
+  });
+  return [...new Set([...texts, ...masked])];
+}
+
 /** New-content pipeline. NFKC exposes fullwidth credential syntax before masking.
  * @param {unknown} raw
  */

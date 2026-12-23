@@ -46,7 +46,7 @@ const entryModes = {
   createDeferredRawVisibility: ["DEFERRED_READ", "masked: true, deferrable: true"],
   createOriginalRawVisibility: ["ORIGINAL_ONLY", "masked: false, deferrable: false"],
 };
-const readerOptions = ["fingerprintKeys", "hashSessionKey", "lineageSecret", "onLineageOverflow"];
+const readerOptions = ["fingerprintKeys", "hashSessionKey", "lineageSecret", "onLineageOverflow", "wholeDocuments"];
 const protectedFiles = [
   "raw-purge.mjs", "raw-import.mjs", "raw.mjs", "document-cards.mjs", hostHooks,
   "suppression-store.mjs", "reconcile-forgotten-sources.mjs", "capture.mjs",
@@ -200,7 +200,7 @@ test("masked comparison is restricted to reads and the classified Raw callers", 
     }
     const source = sources.get(visibility);
     assert.doesNotMatch(source, /export\s+(?:async\s+)?function\s+rawVisibilityReader\b|export\s*\{[^}]*\brawVisibilityReader\b/u);
-    // Each entry passes its own parameter and a fixed mode; the reader reads only the four named options.
+    // Each entry passes its own parameter and a fixed mode; the reader reads only the five named options.
     for (const [entry, [mode, flags]] of Object.entries(entryModes)) {
       assert.match(source, new RegExp(`const ${mode} = Object\\.freeze\\(\\{ ${flags} \\}\\);`, "u"), mode);
       const fn = functions.get(`${visibility}:${entry}`);
@@ -313,7 +313,8 @@ test("masked comparison is restricted to reads and the classified Raw callers", 
     const [evidence, input, stale, checked, transient, delivered] = checks;
     assert.equal(cardText(evidence.declarationList.declarations[0].initializer), "reader.input(card, false)");
     assert.equal(cardText(input), "const input = await (options?.throwOnError ? evidence : evidence.catch(() => null));");
-    assert.equal(cardText(stale), "if (!input || documentCardStaleness({ card, memoryStates: input.memoryStates })) return null;",
+    assert.equal(cardText(stale), "if (!input || documentCardStaleness({ card: { ...card, sourceMemories: input.card.sourceMemories }, " +
+      "memoryStates: input.memoryStates })) return null;",
       "fileability must pass unresolved evidence to the masked check");
     assert.equal(cardText(checked), "const verdict = await reader.checkFileable(input);", "each eligible card needs its own verdict");
     assert.equal(cardText(transient.expression),

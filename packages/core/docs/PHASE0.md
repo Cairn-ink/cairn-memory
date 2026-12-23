@@ -2061,3 +2061,27 @@ keeps the memory pack for delivery under Addendum 55
 The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
 Its `compactBlockParts` also cuts long spans at more boundaries. The comment
 above it explains why counts still add exactly (`packaging/core-local/wire-tools.mjs:16`).
+
+## Addendum 60 — Documents judged as a whole (2026-12-24)
+
+By default core withholds a captured message when one of its sentences is
+forgotten. That is right for a conversation. A document that somebody asked to
+save often says the same as another one, such as an earlier version. Core could
+then not save it.
+
+`SourceFilter.judgesWhole` is an optional method (`src/ports/capture.d.ts:101`).
+The adapter returns true for a source that is such a document. Core then withholds
+the message only if a forgotten text is the whole message, with or without the
+title and with any last mark (`src/service/capture.mjs:169`). A title is a first
+line that does not end in a full stop and has an empty line after it. The forgotten
+text can have contact details masked that the message says in full
+(`src/privacy/text.mjs:62`). Any other document goes to the model, to the archive
+and to its card as it is.
+
+Core still compares each memory of the document with every forgotten text and
+vector, like any other captured memory. One that matches, or has a forgotten text
+as one of its sentences (`src/service/capture.mjs:1213`), is not stored. It no longer
+takes the message with it (`src/service/capture.mjs:862`). The time at which the
+document came in does not matter.
+
+Without the method, nothing changes.

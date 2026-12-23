@@ -50,6 +50,15 @@ export async function verifyForgetGrams(facts, keys, texts) {
   return new Set(macByGram.keys());
 }
 
+/** Whether a text can be the one that these grams were made from.
+ * @param {string} text @param {ReadonlySet<string>} grams */
+export function startsLike(text, grams) {
+  return textVariants(text, prepareCoreText(text)).some(([spelling]) => {
+    const start = Array.from(/** @type {string & {toWellFormed(): string}} */ (normalizeForHash(spelling)).toWellFormed()).slice(0, 4);
+    return start.length < 4 || grams.has(start.join(""));
+  });
+}
+
 /** @param {string} content @param {(grams?: ReadonlySet<string>) => number} gramDomain
  * @param {(units: number) => boolean} [reserve] @param {ReadonlySet<string>} [defaultGrams] */
 function rowFingerprints(content, gramDomain, reserve, defaultGrams) {

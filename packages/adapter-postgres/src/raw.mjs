@@ -96,6 +96,12 @@ const CONVERSATION_MEMORIES = `WITH target AS (
         WHERE r.user_id = $1 AND r.memory_id = m.id AND r.forgotten_at IS NULL))
   )`;
 
+// What was made of saved documents. Its document no longer hides it. What somebody asked for in other words stays too.
+const DOCUMENT_MEMORIES = `SELECT m.id, m.text FROM memories m
+  WHERE m.user_id = $1 AND m.core_namespace IS NULL AND m.id IS DISTINCT FROM $2::text AND m.source_kind NOT IN ('mcp', 'web')
+    AND (starts_with(m.source_session_id, 'mcp-save:') OR m.id IN (SELECT r.memory_id FROM core_memory_receipts r
+      WHERE r.user_id = $1 AND starts_with(r.session_id, 'mcp-save:')))`;
+
 const DELETE = `DELETE FROM raw_messages r
   USING jsonb_to_recordset($2::jsonb) AS target(client text, session_id text)
   WHERE r.user_id = $1
@@ -128,8 +134,14 @@ async function suppressSessions(query, run, { owner }, sessions, forgotten, late
   const marked = !!forgotten && (await query(CAN_MARK, [owner, target])).rows[0].markable;
   const { rows } = await query(marked ? MARK : SUPPRESS, [owner, target]);
   if (!marked) return rows.length;
-  const { rows: memories } = await query(CONVERSATION_MEMORIES,
-    [owner, late ? JSON.stringify(rows) : target, forgotten.memoryId ?? null]);
+  await suppressMemories(query, run, owner, forgotten, CONVERSATION_MEMORIES, late ? JSON.stringify(rows) : target);
+  return rows.length;
+}
+
+/** Hide the other memories that say the forgotten text too. Their conversation or document does not hide them.
+ * @param {Query} query @param {Run} run @param {string} owner @param {ForgottenText} forgotten @param {string} statement @param {string[]} sessions */
+async function suppressMemories(query, run, owner, forgotten, statement, ...sessions) {
+  const { rows: memories } = await query(statement, [owner, ...sessions, forgotten.memoryId ?? null]);
   for (const { id: memoryId, text } of memories) {
     if (!await forgotten.says(text)) continue;
     /** @type {IdentityFact} */
@@ -138,7 +150,6 @@ async function suppressSessions(query, run, { owner }, sessions, forgotten, late
     fact.actionId = `forget:${incarnation}`;
     await storeFact(query, run, await buildFactStorage(fact), incarnation);
   }
-  return rows.length;
 }
 
 /** @param {Query} query @param {Run} run @param {Scope} scope @param {readonly Session[]} sessions
@@ -296,8 +307,9 @@ async function recoverImportDenials(session, batch, candidates, storedById, orig
 
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
-  const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards, keepSiblingMemories } = options ?? {};
-  const denialKeys = archiveDenialKeys(fingerprintKeys);
+  const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards, keepSiblingMemories,
+    wholeDocuments, forgottenDocuments, onDocuments } = options ?? {};
+  const denialKeys = archiveDenialKeys(fingerprintKeys, wholeDocuments);
   const recordOptions = { purgeCards, fingerprintKeys: denialKeys.fingerprintKeys };
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @type {WeakMap<ProvenClosure, {tx: Tx, sessions: readonly Session[]}>} */
@@ -448,7 +460,7 @@ export function createPostgresRawPorts(options) {
         return async (query, run) => {
           if (!batch.length || run.importDenialIneligibleNamespaces?.has(source.scope.namespace)) return { denied: 0 };
           const facts = await readVisibilityFacts(query, source.scope.owner, { textOnly: true });
-          const recovery = refusedImportSourceFilter(source.scope, facts, fingerprintKeys);
+          const recovery = refusedImportSourceFilter(source.scope, facts, fingerprintKeys, wholeDocuments);
           const denies = recovery?.denies;
           const candidates = importDenialCandidates(batch, forgotten, denies);
           if (!candidates.size) return { denied: 0 };
@@ -520,10 +532,14 @@ export function createPostgresRawPorts(options) {
           const deletedSources = includeDeletedSources || purgeCards ? [] : undefined;
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
-          const { rawDeleted, ledgerBlanked, ledgerChanged, denied, forgotten } = await purgeRawText(query, target, selected,
-            { fingerprintKeys, forgetTexts, scanFingerprints, keepSiblingMemories },
+          const { rawDeleted, ledgerBlanked, ledgerChanged, denied, forgotten, repeats, documents } = await purgeRawText(query, target, selected,
+            { fingerprintKeys, forgetTexts, scanFingerprints, keepSiblingMemories, wholeDocuments, forgottenDocuments },
             deletedSources, ledgerSources);
           run.forgottenText = forgotten;
+          if (wholeDocuments) onDocuments?.(documents);
+          if (wholeDocuments && forgotten) {
+            await suppressMemories(query, run, target.owner, { ...forgotten, says: repeats }, DOCUMENT_MEMORIES);
+          }
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);
           }

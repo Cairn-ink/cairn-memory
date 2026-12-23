@@ -13,7 +13,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
  * Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
  *   textMarks?: boolean, sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string,
  *   explicitSaveGraceMs?: number
- * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories">} SuppressionOptions */
+ * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories" | "wholeDocuments">} SuppressionOptions */
 
 const HEX64 = /^[0-9a-f]{64}$/u;
 const CREATED_AT_US = "trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us";

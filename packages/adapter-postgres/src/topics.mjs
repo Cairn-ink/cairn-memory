@@ -718,6 +718,7 @@ class WithoutDocumentCards {
  */
 export function createPostgresTopicStore({
   textMarks = false, now = Date.now, topicRetryAfterMs = 3_600_000, topicMaxAttempts = 3, hashSessionKey, documentCards, fingerprintKeys,
+  wholeDocuments,
 } = {}) {
   validateLimit(topicMaxAttempts, 3);
   if (!Number.isSafeInteger(topicRetryAfterMs) || topicRetryAfterMs < 0) throw new CoreError("invalid_input");
@@ -794,7 +795,7 @@ export function createPostgresTopicStore({
           FROM core_memory_receipts receipt JOIN raw_messages r ON r.user_id = receipt.user_id
             AND r.session_id = receipt.session_id AND r.message_id = receipt.message_id AND (${titleReceiptClients})
           WHERE receipt.user_id = $1 AND receipt.memory_id = ANY($2::text[])
-            AND receipt.forgotten_at IS NULL AND r.content <> ''
+            AND receipt.forgotten_at IS NULL AND r.content <> ''${wholeDocuments ? " AND NOT starts_with(receipt.session_id, 'mcp-save:')" : ""}
             AND ($3::text IS NULL OR r.id COLLATE "C" > $3)
           GROUP BY r.id ORDER BY r.id COLLATE "C" LIMIT $4`, [owner, batch, after, TITLE_RECEIPT_PAGE, keyed]);
         for (const { id: rawId, content, content_digest, receipts } of rows) {

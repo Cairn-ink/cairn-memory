@@ -183,7 +183,7 @@ export function createPostgresContextReadStore(config) {
         const receiptCounts = new Map();
         if (memories.size && visibility) {
           const { receipts } = await retainedReceipts(query, { owner: tx.owner, namespace: null }, [...memories.keys()],
-            visibility, { signer, hashSessionKey, fingerprintKeys: config.fingerprintKeys });
+            visibility, { signer, hashSessionKey, fingerprintKeys: config.fingerprintKeys, wholeDocuments: config.wholeDocuments });
           for (const [id, list] of receipts) receiptCounts.set(id, list.length);
         }
         /** @type {Map<string, MemoryEvidence>} */

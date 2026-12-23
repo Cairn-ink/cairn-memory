@@ -8,10 +8,13 @@ export declare function cleanContent(text: string): string;
 export declare function prepareHostedCaptureText(text: string): string;
 /** NFKC, lowercase, collapse whitespace, then trim. */
 export declare function normalizeForHash(text: string): string;
+
 /** A normalized text without the marks at its end. */
 export declare function withoutLastMark(text: string): string;
 /** A sentence with each other last mark, and without one. Only a forgotten text may match these. */
 export declare function lastMarkSpellings(text: string): string[];
+/** What a saved document is as a whole: its text with and without the title, and as a memory of the same text would be stored. */
+export declare function wholeDocumentTexts(text: string): string[];
 /** New-content pipeline: clean, NFKC, mask, collapse whitespace, then trim. */
 export declare function prepareCoreText(raw: string): string;
 export declare function receiptExcerpt(text: string): string;

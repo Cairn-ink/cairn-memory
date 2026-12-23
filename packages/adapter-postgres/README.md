@@ -194,6 +194,40 @@ has more sentences than the forgotten text. The message itself is still deleted.
 Every other match denies its message as before, and earlier denials stay. The
 default is off.
 
+A document is a text that somebody asked to save. Its session ID begins with
+`mcp-save:`, and its original is stored. By default it is treated like a
+conversation. One forgotten sentence hides all of it, and a forget deletes its
+text. Set `wholeDocuments: true` on every store, on the write hook port and in
+`reconcilePostgresForgottenSources` to judge a document as a whole:
+
+- It is hidden only when all of its text is forgotten, with or without the title and
+  with any last mark. The text is kept, so a host can still erase the document by its
+  session. Only one that still waits to be captured is emptied.
+- One that says something forgotten among other things stays, and so does its card.
+  The card no longer lists a memory that is forgotten or hidden, and it gets no more
+  amendments.
+- Every other memory that was made of a document and has the forgotten text in it word
+  for word is hidden, unless somebody asked to save it (`source_kind` is `mcp` or `web`).
+  A save that ends as `duplicate` does not change the kind. A memory that is only alike
+  can say something else, such as another day. Its vector decides, as for any memory.
+- It can also be saved after the forget. A memory of it that matches the forgotten
+  text is not stored, whenever the document came in. An import still refuses it.
+- `raw` with the intent `context` leaves such a document out, because nobody asked
+  for it.
+- A mark that an earlier forget made still hides its document.
+- Without a key, a forget finds the same text or the same sentences, but not a line of
+  a list. A sentence inside a longer text needs the same last mark too.
+
+A forget erases the documents that the forgotten memory cites. A host that wants to
+keep one of them has to delete the receipt and clear the source of the memory
+first. Set `forgottenDocuments` on `createPostgresRawPorts` to the session IDs of
+the documents that the forget is also about. It searches them like a conversation.
+`onDocuments` gets the session IDs of the other documents that say the forgotten
+text, or something very much like it, and stay. A host can use it to tell people that
+these documents may still say it. It is called once for each forget that has
+a text to look for, and again if the transaction is retried. The list can be empty, and
+it leaves out documents that a mark hides.
+
 The helper returns validated facts with the supplied owner and `actionId: "legacy"`.
 The copy supplies storage IDs and epochs. A read matches a legacy edit by
 physical `text_hash` equality alone. Full legacy facts also use digest and

@@ -1,6 +1,7 @@
 import { CoreError, prepareRowMatchFact } from "../../core/src/index.mjs";
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
 import { buildDocumentCard, documentCardVisible } from "../../core/src/routing/index.mjs";
 import { LIVE_CARD, PERSONAL_CARD, unionLinks } from "./document-card-rows.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
@@ -13,7 +14,7 @@ import { rawCorrectionAddress, visibleRawCorrection } from "../../core/src/servi
 import { decodePostgresCorrectionHistory, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { RAW_READ_COLUMNS, RAW_READ_FILTER, decodeRawSegment } from "./raw-read.mjs";
 import { prepareRawTextMatcher } from "./raw-purge.mjs";
-import { conversationSessionBatch, conversationSessions, rawSession } from "./raw-session.mjs";
+import { conversationSessionBatch, conversationSessions, isSavedDocument, rawSession } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { cachedMaskVerdict, maskDigest, maskKeyRingDigest } from "./regroup-mask-cache.mjs";
 import { createDeferredRawVisibility } from "./raw-visibility.mjs";
@@ -184,8 +185,10 @@ function createDefiniteMemoryMatch(row, receipts, memory, policy) {
 /** @param {DocumentCardOptions} options */
 export function createCardVisibility({
   textMarks = false, sessionKey = (client, sessionId) => JSON.stringify([client, sessionId]),
-  hashSessionKey, lineageSecret, fingerprintKey, fingerprintKeys, onLineageOverflow,
+  hashSessionKey, lineageSecret, fingerprintKey, fingerprintKeys, onLineageOverflow, wholeDocuments = false,
 }) {
+  /** @param {string} sessionId */
+  const judgedWhole = sessionId => wholeDocuments && isSavedDocument(sessionId);
   /** @param {string} owner */
   async function readKeys(owner) {
     const keys = (await fingerprintKeys?.(owner) ?? []).map(({ id, signingKey }) => ({ id, signingKey }));
@@ -195,7 +198,7 @@ export function createCardVisibility({
   }
   const captureProofs = lineageSecret === undefined ? null : createCaptureProofs(lineageSecret);
   const rawVisibility = lineageSecret === undefined ? null : createDeferredRawVisibility({
-    lineageSecret, hashSessionKey, onLineageOverflow, fingerprintKeys: async owner => (await readKeys(owner)).keys,
+    lineageSecret, hashSessionKey, onLineageOverflow, wholeDocuments, fingerprintKeys: async owner => (await readKeys(owner)).keys,
   });
 
   /** @param {Query} query @param {Scope} scope
@@ -345,6 +348,8 @@ export function createCardVisibility({
           }, { hashSessionKey });
           if (scoped.some(({ prepared }) => match(prepared) === true)) return true;
         }
+        // A forget that looks for its words leaves the text of a document as it is.
+        if (judgedWhole(sessionId)) continue;
         if (await cardTextWithheld(content)) return true;
       }
       return rows.some(row => row.client === physical.client && row.role === "user" && row.content) ? false : null;
@@ -563,6 +568,8 @@ export function createCardVisibility({
 
     /** @type {MaskedTextJudge | null | undefined} */
     let storedTextCheck;
+    /** @type {Promise<ReturnType<typeof forgetPassageMatcher>> | undefined} */
+    let forgottenSentences;
     /**
      * Delivery of an amendment by get and list: its source verdict with any queued masked checks,
      * then its own stored sentence and quote through the masked lane. The stored text is checked
@@ -571,6 +578,12 @@ export function createCardVisibility({
      */
     async function amendmentWithheld({ sourceMessage, sentence, quote }) {
       if (await withheld(sourceMessage, true) === true) return true;
+      if (judgedWhole(sourceMessage.sessionId)) {
+        // Without a key only whole sentences can be compared.
+        const says = await (forgottenSentences ??= facts().then(facts =>
+          forgetPassageMatcher(scope, textFacts(facts).map(({ fact }) => fact), { failClosed: false })));
+        for (const text of [sentence, quote]) if (says?.(text) || await cardTextWithheld(text)) return true;
+      }
       if (storedTextCheck === undefined) {
         storedTextCheck = createMaskedFactCheck(scope, await facts(),
           async () => (await (keys ??= readKeys(owner))).keys, "card") ?? null;
@@ -680,19 +693,23 @@ export function createCardVisibility({
 
     /** @param {CardWrite} card @param {boolean} [requireRaw] @returns {Promise<DocumentCardVisibilityInput>} */
     async function input(card, requireRaw = true) {
-      const { id, origin, sourceMessage, title, body, sourceMemories } = card;
+      const { id, origin, sourceMessage, title, body } = card;
       const policy = await selected();
       const text = selectedText ??= textFacts(policy);
       /** @type {SourceEvidence[]} */
       const verdicts = [];
       for (const source of bindings(card)) verdicts.push(await sourceEvidence(source));
-      const blocked = verdicts.includes(true) || (sourceMessage !== null && text.length > 0 &&
+      // The original decides about a document. What was forgotten of it, and every other memory of it, does not hide the rest.
+      const document = sourceMessage !== null && judgedWhole(sourceMessage.sessionId) && !verdicts.includes(MISSING_RAW);
+      const blocked = verdicts.includes(true) || (sourceMessage !== null && !document && text.length > 0 &&
         (await cardTextWithheld(title) || await cardTextWithheld(body)));
       const sourceWithheld = blocked ? true :
         verdicts.includes(null) || (requireRaw && verdicts.includes(MISSING_RAW)) ? null : false;
       /** @type {Map<string, DocumentCardMemoryState>} */
       const memoryStates = new Map();
-      for (const link of sourceMemories) memoryStates.set(link.id, await memoryState(link));
+      for (const link of card.sourceMemories) memoryStates.set(link.id, await memoryState(link));
+      const sourceMemories = !document ? card.sourceMemories : card.sourceMemories.filter(({ id }) =>
+        ["visible", "historical"].includes(/** @type {DocumentCardMemoryState} */ (memoryStates.get(id)).status));
       const active = text.length ? (await (keys ??= readKeys(owner))).active : null;
       if (!action && maskKeys === undefined) maskKeys = cardMaskKeys(text);
       // A definite original hide wins. An unresolved original (null) keeps its queued checks so failure
@@ -703,7 +720,7 @@ export function createCardVisibility({
         canonicalSessionKey: sourceMessage ? canonicalSession(sourceMessage.client, sourceMessage.sessionId) : null },
         requestedScope: scope, memoryStates, sourceWithheld, textFacts: sharedTextFacts ??= text.map(({ fact }) => fact),
         fingerprintKey: active, ...(legacyFingerprint && { legacyFingerprint }),
-        ...(sourceDisposition && { sourceDisposition }), ...(maskKeys && { maskedTextKeys: maskKeys }) };
+        ...(sourceDisposition && { sourceDisposition }), ...(maskKeys && !document && { maskedTextKeys: maskKeys }) };
     }
 
     /** @type {ReturnType<typeof documentCardVisible.forRequest> | undefined} */
@@ -798,27 +815,30 @@ export function createCardVisibility({
       return (await check(evidence)).visible;
     }
 
-    /** @param {CardWrite} card @param {typeof checkOriginal} [verify] @param {boolean} [delivery] */
+    /** The memories that a card can be shown with, or null if it is hidden.
+     * @param {CardWrite} card @param {typeof checkOriginal} [verify] @param {boolean} [delivery] */
     async function stored(card, verify = documentCardVisible, delivery = false) {
       // Get and list can return drafts that predate Raw or linked memories.
       const evidence = await input(card);
-      if (evidence.sourceWithheld === true) return false;
+      if (evidence.sourceWithheld === true) return null;
       if (card.sourceMessage === null && !(await verify({
         ...evidence, sourceDisposition: undefined, maskedTextKeys: undefined,
         card: { ...evidence.card, sourceMemories: [] },
-      })).visible) return false;
-      const linked = card.sourceMemories.every(({ id, revision }) => {
+      })).visible) return null;
+      const { sourceMemories } = evidence.card;
+      const linked = sourceMemories.every(({ id, revision }) => {
         const state = evidence.memoryStates.get(id);
         if (!state || state.status === "unknown") return revision > 0;
         if (state.status !== "visible" && state.status !== "historical") return false;
         return state.revision >= revision && !state.unresolvedCorrection && !state.correctedRevisions.includes(revision) &&
           (card.sourceMessage !== null || (state.status === "visible" && state.revision === revision));
       });
-      if (!linked || !delivery) return linked;
+      if (!linked) return null;
+      if (!delivery) return sourceMemories;
       // A draft can have missing Raw for one binding and a queued verdict for another.
       const source = typeof evidence.sourceDisposition === "function" ? evidence.sourceDisposition :
         sourceDispositionFor(await Promise.all(bindings(card).map(sourceEvidence)));
-      return !await masked(evidence, source);
+      return await masked(evidence, source) ? null : sourceMemories;
     }
 
     return { input, visible, stored, checkOriginal, check, checkFileable, withheld, amendmentWithheld, memory,

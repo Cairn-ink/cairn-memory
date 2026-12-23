@@ -96,6 +96,9 @@ export interface CaptureFinish {
 
 /** Which captured messages may reach the model and the archive. Fails closed on any doubt. */
 export interface SourceFilter {
+  /** True for a saved document that is judged as a whole. It is held back only if all of it is forgotten, with or without its title.
+   * A memory of it that matches something forgotten is held back alone. By default every sentence of a source counts. */
+  judgesWhole?(source: Pick<CaptureKey, "client" | "sessionId">): boolean;
   /** Only stores that reclassify an existing outbox at claim need a preparation there. */
   readonly prepareAtClaim?: boolean;
   /** Bind originals in this transaction. Only the returned closure can mark Core's scrubbed positions. */

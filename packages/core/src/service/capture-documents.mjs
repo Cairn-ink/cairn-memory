@@ -34,6 +34,7 @@ import { validWriteEmbedding } from "./writes.mjs";
  *   key: CaptureKey,
  *   dispatchPreparation?: object,
  *   messages: CaptureMessage[],
+ *   whole: boolean,
  *   excludedSources: Set<string>,
  *   sourceKey: FingerprintKey | undefined,
  *   readSourcePassages: (tx: Tx, positions: number[]) => Promise<import("../ports/privacy.d.ts").SuppressionSnapshot["passages"]>,
@@ -172,8 +173,9 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
    * @param {Set<string> | undefined} withheldEmbeddings
    * @param {WrittenCards | undefined} writtenCards
    * @param {object | undefined} prepared
+   * @param {boolean} whole
    */
-  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards, prepared) {
+  async function write(tx, key, messages, items, result, vectors, quantities, screenedForEmbedding, withheldEmbeddings, writtenCards, prepared, whole) {
     const { scope, client, sessionId } = key;
     const allowed = await screenReceipts(tx, key, messages);
     if (!allowed.length) return allowed;
@@ -196,9 +198,11 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
       for (const message of chosen) {
         const { card } = await buildDocumentCard(message, { scope, client, canonicalSessionKey });
         if (!card) continue;
-        // Whole-source and extracted-memory checks can miss an exact forget of the title or a sentence.
-        const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true, prepared }));
-        if (await withholds(cardPassageTexts(card), card.title ? [card.body, card.title] : [card.body])) continue;
+        // Whole-source and extracted-memory checks can miss an exact forget of the title or a sentence. A document may say one.
+        if (!whole) {
+          const withholds = await (textWithholding ??= readTextWithholding(tx, scope, { card: true, prepared }));
+          if (await withholds(cardPassageTexts(card), card.title ? [card.body, card.title] : [card.body])) continue;
+        }
         const sourceMessage = { client, sessionId, messageId: message.id };
         const sourceMemories = documentCardMemoryLinks(sourceMessage, written);
         // A card that passes the stored-state checks can still have its embedding withheld.
@@ -533,7 +537,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
 
   /** @param {CaptureContext} context */
   function forCapture(context) {
-    const { key, messages, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
+    const { key, messages, whole, excludedSources, sourceKey, readSourcePassages, unchangedPositions, selectWriteKey,
       filterSources, abandonKeyMismatch, readEligible, runAtGeneration, finish, finishHook, assertSendGeneration, generation,
       signal, writtenCards, run } = context;
     const { capture } = storage;
@@ -622,7 +626,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
           if ("status" in eligible) return eligible;
           const allowed = new Set(eligible);
           if (!allowed.size) return [];
-          const withholds = await readTextWithholding(tx, scope, { allOrigins: true, card: true });
+          const withholds = whole ? async () => false : await readTextWithholding(tx, scope, { allOrigins: true, card: true });
           const survivors = [];
           for (const { message, card } of batch) {
             if (!allowed.has(message)) continue;
@@ -683,7 +687,7 @@ export function captureDocumentSteps(deps, untilAborted, transportFor, checkAbor
     async function finishDocuments(tx, allowed, items, result) {
       if (allowed.length) {
         finishedMessages = await write(tx, key, allowed, items, result, vectors, quantities,
-          screenedForEmbedding, withheldEmbeddings, writtenCards, preparedCards);
+          screenedForEmbedding, withheldEmbeddings, writtenCards, preparedCards, whole);
       }
     }
 

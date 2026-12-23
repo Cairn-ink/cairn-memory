@@ -10,6 +10,8 @@ export type PostgresTopicOptions = {
   topicMaxAttempts?: number;
   hashSessionKey?: FactMatchPolicy["hashSessionKey"];
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
+  /** See the capture options. A memory of a saved document then stays in its topics, whatever else the document says. */
+  wholeDocuments?: boolean;
   documentCards?: {
     readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,
       transient?: { skipped?: Set<string>; throwOnError?: boolean; originalCards?: Set<string>;
