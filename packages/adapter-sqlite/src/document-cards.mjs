@@ -202,6 +202,7 @@ export function scrubMigratedReceiptCards(db, scope, memoryId, address, addressD
 }
 
 /** @param {Port} port @param {Index} index @param {Visibility} visibility @param {() => number} now
+ * @param {() => number} monotonicMs
  * @param {(db: Connection, scope: Scope, id: string) => unknown} dropPlacement
  * @param {boolean} supportsCardVectors
  * @param {import("./suppressions.mjs").SessionHasher} [legacyHashSession]
@@ -209,10 +210,9 @@ export function scrubMigratedReceiptCards(db, scope, memoryId, address, addressD
  * @param {ReturnType<typeof import("./capture.mjs").amendmentSourceCheck>} [amendmentSourceDenied]
  * @param {typeof import("./capture.mjs").assertCaptureCardSources} [assertCardSources] Passed in rather than
  * imported: an import of capture.mjs here closes a module cycle that changes the adapter's load order.
- * @param {() => number} [monotonicMs]
  */
-export function createDocumentCards(port, index, visibility, now, dropPlacement, supportsCardVectors,
-  legacyHashSession, invalidateCardVectors, amendmentSourceDenied, assertCardSources, monotonicMs = () => performance.now()) {
+export function createDocumentCards(port, index, visibility, now, monotonicMs, dropPlacement, supportsCardVectors,
+  legacyHashSession, invalidateCardVectors, amendmentSourceDenied, assertCardSources) {
   const access = placementPort(port);
 
   /** @param {Connection} db @param {Tx} tx @param {Scope} scope */
