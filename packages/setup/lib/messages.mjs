@@ -687,34 +687,24 @@ export const messages = {
     "en": "Automatic memory is not supported for Codex on Windows yet."
   },
   "codex_macos": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。",
-    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools."
+    "zh": "Codex：自動記憶現在支援 macOS，這台電腦上的還沒打開。要打開，請再執行一次：\n" +
+      "npx @cairn-ink/memory setup",
+    "en": "Codex: automatic memory now works on macOS, but it is not on here yet.\n" +
+      "  To turn it on, run setup once more:\n" +
+      "npx @cairn-ink/memory setup"
   },
-  "codex_macos_privacy": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。\n" +
-      "  Codex 用到這些工具時，才會送出內容。完整說明：{privacy}",
-    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
-      "  Nothing is sent until Codex uses one of these tools. Details: {privacy}"
+  "codex_macos_new": {
+    "zh": "Codex：自動記憶現在支援 macOS。之前在這台電腦上只有記憶工具。",
+    "en": "Codex: automatic memory now works on macOS. So far, this computer had only\n" +
+      "  the memory tools."
+  },
+  "codex_macos_start": {
+    "zh": "? 打開 Codex 的自動記憶？ (y/N) ",
+    "en": "? Turn on automatic memory for Codex? (y/N) "
   },
   "codex_macos_setting": {
-    "zh": "設定已存好，目前在 macOS 上還不會生效。",
-    "en": "The setting is saved. It has no effect on macOS yet."
-  },
-  "codex_macos_skipped": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次不會改到 Codex。\n" +
-      "  要在 Codex 加入記憶工具：\n" +
-      "npx @cairn-ink/memory setup --client codex",
-    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
-      "  This run does not change Codex. To add the tools to it:\n" +
-      "npx @cairn-ink/memory setup --client codex"
-  },
-  "codex_macos_next": {
-    "zh": "Codex 接下來：登入後才能用記憶工具，然後重新開啟 Codex，輸入 /mcp 確認 cairn。\n" +
-      "  登入（只要一次）：\n" +
-      "codex mcp login cairn",
-    "en": "Next for Codex: the memory tools need a sign-in. Then reopen Codex and check\n" +
-      "  cairn in /mcp. Sign in once:\n" +
-      "codex mcp login cairn"
+    "zh": "設定已存好，打開 Codex 的自動記憶以後才會生效。",
+    "en": "The setting is saved. It takes effect once automatic memory for Codex is on."
   },
   "codex_tmpdir": {
     "zh": "暫存目錄位於 Codex 專案設定下，請改用中立目錄。",

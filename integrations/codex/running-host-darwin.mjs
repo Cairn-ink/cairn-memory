@@ -8,8 +8,8 @@ import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 
 const PS='/bin/ps', LSOF='/usr/sbin/lsof';
-// npm, the editor extension and Codex's own server name the file codex. A
-// Homebrew install keeps the name of the release.
+// npm, Homebrew, the editor extension and Codex's own server name the file codex.
+// In a release archive its name also has the platform.
 const program = path => /^codex(?:-(?:aarch64|x86_64)-apple-darwin)?$/u.test(basename(path));
 // File names in any language, dates in one format.
 const run = (file,args) => new Promise((resolve,reject)=>{

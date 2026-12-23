@@ -8,7 +8,7 @@ import { delimiter, join, resolve, dirname, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveCLI, qualifyBinary, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 import { markFailedCheck, readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
-import { setupInstalledCodex, installedStatus, controlCodex } from './codex-runtime.mjs';
+import { setupInstalledCodex, installedStatus, controlCodex, startsOnMac } from './codex-runtime.mjs';
 
 // Keep routing and all Codex behavior here; browser authorization can supply
 // credentials at the prompt seam without changing the config transaction.
@@ -104,8 +104,7 @@ function fallback(write, t) {
   write(t('codex_env_explanation'));
 }
 
-function automaticStatus(write, t, platform) {
-  if (platform === 'darwin') return; // codex_macos has said it.
+function automaticStatus(write, t) {
   write(t('codex_automatic'));
   write(t('codex_explicit_only'));
 }
@@ -177,7 +176,6 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     }
   }
   if (['disable','uninstall','pause','resume','prompt-recall-off','prompt-recall-on','config'].includes(action)) {
-    if (platform === 'darwin' && ['resume','prompt-recall-on','config'].includes(action)) write(t('codex_macos'));
     const neutral = await realpath(await mkdtemp(join(tmpdir(), 'cairn-codex-control-')));
     try {return await controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress,platform});}
     finally {await rm(neutral,{recursive:true,force:true});}
@@ -230,8 +228,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         !await supports(['mcp', 'get'], /--json\b/u)) {
       write(t('codex_update_required'));
       if (inspectOnly) return { qualified: false };
-      if (platform === 'darwin') write(t('codex_macos'));
-      fallback(write, t); automaticStatus(write, t, platform); return 0;
+      fallback(write, t); automaticStatus(write, t); return 0;
     }
     const getArgs = ['mcp', 'get', 'cairn', '--json'];
     const get = async (options, allowAbsent = false) => {
@@ -281,7 +278,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       const qualified=hostVerdict.status==='qualified' && hostVerdict.version===hostVersion;
       // Setup then says that this Codex has no automatic memory, although its hooks stay.
       if(!qualified && installedConfig && !flags.includes('--dry-run'))await markFailedCheck(installation,cliHost);
-      return {qualified,
+      return {qualified,startsOnMac:await startsOnMac(installedConfig,platform),
         endpoint:usable?new URL(transport.url).origin:undefined,installed:installedConfig,before,hostVersion,
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};
@@ -290,7 +287,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       return await setupInstalledCodex({action,flags,home,hostVersion,write,prompt,interactive,browse,
         SetupError,t,endpointOverride,authOptions,signal,before,configPath,existing,usable,
         neutral,get,snapshot,unchanged,cliHost,hostVerdict,pairingConsent,claudeDeclined,dailyCap,captureExec,verbose,identityPlan,
-        endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform,credential});
+        endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform});
     }
     // Changed or unavailable format evidence keeps automatic paths closed.
     // Status reports the actual observed app-server separately from this CLI.
@@ -301,7 +298,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         write(t('codex_dry_token'));
         write(t('codex_preserve'));
       }
-      automaticStatus(write, t, platform);
+      automaticStatus(write, t);
       write(t('dry_unverified'));
       return 0;
     }
@@ -309,11 +306,11 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         (envName || transport.http_headers_helper || Object.keys(transport.http_headers || {}).length ||
           Object.keys(transport.env_http_headers || {}).length)))) {
       write(t('codex_repair'));
-      automaticStatus(write, t, platform); return 0;
+      automaticStatus(write, t); return 0;
     }
     if (credential && usable) {
       write(t('codex_credential_kept'));
-      automaticStatus(write, t, platform); return 0;
+      automaticStatus(write, t); return 0;
     }
     if (existing) {
       write(t('codex_oauth'));
@@ -321,12 +318,12 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       write(t('codex_login_command'));
       if (!interactive || !flags.includes('--manual-token')) {
         write(t('codex_login_kept'));
-        automaticStatus(write, t, platform); return 0;
+        automaticStatus(write, t); return 0;
       }
     }
     if (!interactive) {
       write(t('codex_pending'));
-      fallback(write, t); automaticStatus(write, t, platform); return 0;
+      fallback(write, t); automaticStatus(write, t); return 0;
     }
     await mkdir(home, { recursive: true, mode: 0o700 });
     const homeStat = await lstat(home);
@@ -396,7 +393,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       if (lock) { await lock.close(); await rm(lockPath); }
       await rm(validationHome, { recursive: true, force: true });
     }
-    automaticStatus(write, t, platform);
+    automaticStatus(write, t);
     write(t('codex_restart'));
     return 0;
   };

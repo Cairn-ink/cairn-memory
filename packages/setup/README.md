@@ -644,10 +644,12 @@ press Enter to open it, or use `--no-browser` to open it on another device.
 沿用安裝器保存的登入；先裝 Claude、後加 Codex，需要用同一帳號登入一次。
 Claude 原有登入會保留。安裝器不讀取 Claude 原生秘密檔案。
 
-Codex automatic memory (saving and recall) runs on Linux and WSL. It isn't
-supported on macOS yet; the memory tools are.
+Codex automatic memory (saving and recall) runs on Linux, WSL and macOS. If you
+set up Codex on a Mac before macOS was supported, run setup once more. It asks
+before automatic memory starts.
 
-Codex 的自動記憶（保存和提問回想）支援 Linux 和 WSL。macOS 還不支援，只支援記憶工具。
+Codex 的自動記憶（保存和提問回想）支援 Linux、WSL 和 macOS。如果你在支援 macOS 之前
+就在 Mac 上設定過 Codex，請再執行一次 setup，它會先問過你，才打開自動記憶。
 
 To stop prompt recall while keeping automatic capture, run
 `npx @cairn-ink/memory prompt-recall-off --client codex`.

@@ -46,8 +46,8 @@ test('the Codex that runs the hook is found through its parents, with the file t
   assert.ok(validHost(host));
   assert.deepEqual(calls.map(([file])=>file),['/bin/ps','/bin/ps','/usr/sbin/lsof','/bin/ps']);
 });
-test('a program started by its name alone, and the name that Homebrew keeps, are found too',async()=>{
-  for(const binary of ['/opt/homebrew/Caskroom/codex/0.179.0/codex-aarch64-apple-darwin','/usr/local/Caskroom/codex/0.179.0/codex-x86_64-apple-darwin',
+test('a program started by its name alone, and the names of Homebrew and of a release archive, are found too',async()=>{
+  for(const binary of ['/usr/local/Caskroom/codex/0.177.4/bin/codex','/usr/local/bin/codex-x86_64-apple-darwin','/Users/someone/bin/codex-aarch64-apple-darwin',
     '/Users/some one/My Apps/codex']) {
     const host=await mac([hook,codex('',{name:'codex',binary}),shell]).detect();
     assert.equal(host.binaryPath,binary);assert.equal(host.identity,await identity(binary));
@@ -142,8 +142,10 @@ test(`on a Mac with ${arch}, setup finds the program behind npm's launcher and b
     const binary=await place(...packaged,'vendor',triple,'bin','codex');
     assert.equal(await found(await linked(name,launcher)),binary);
   }
-  const cask=await place('Caskroom','codex','0.179.0','codex-'+triple);
-  assert.equal(await found(await linked('homebrew',cask)),cask);
+  for(const [name,...file] of [['homebrew','Caskroom','codex','0.177.4','bin','codex'],['archive','bin','codex-'+triple]]) {
+    const binary=await place(...file);
+    assert.equal(await found(await linked(name,binary)),binary);
+  }
   // An npm install without this computer's package has no program to name.
   const empty=await place('empty','node_modules','@openai','codex','bin','codex.js');
   assert.equal(await found(await linked('empty',empty)),undefined);

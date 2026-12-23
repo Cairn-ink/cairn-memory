@@ -232,16 +232,20 @@ async function rotateBoundary(root) {
   await rotateAutomaticBoundary(root);
 }
 
+// Before this version, the hooks found the running Codex through /proc only: on macOS they
+// saved and recalled nothing, and setup said so. That ends when setup runs again.
+export const startsOnMac = async (config,platform=process.platform) => platform==='darwin' && config!==undefined &&
+  !await lstat(join(config.runtime,'integrations/codex/running-host-darwin.mjs')).then(()=>true,()=>false);
+
 export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform,dryRun=false}) {
-  if (platform==='darwin') {
-    // The hooks find the running Codex through /proc, so on macOS they save and recall nothing.
+  const earlier=await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined);
+  if (hostVerdict?.status==='qualified' && await startsOnMac(earlier,platform)) {
     write(`Codex ${hostVersion}`);write(t('codex_macos'));
     // Claude Code does save there, and it shares the pause switch and the memory ID.
-    const config=await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined);
-    if(!config?.usesClaude)return;
-    if((await readControlState(config.root).catch(()=>undefined))?.paused){write(t('pause_done'));write(t('pause_shared'));}
-    const detected=await detectClients({home:config.home,setup:true,standardClaudeOrigin:true}).catch(()=>undefined);
-    if(detected?.keys.some(root=>root!==config.root))write(t('identity_reappeared'));
+    if(!earlier.usesClaude)return;
+    if((await readControlState(earlier.root).catch(()=>undefined))?.paused){write(t('pause_done'));write(t('pause_shared'));}
+    const detected=await detectClients({home:earlier.home,setup:true,standardClaudeOrigin:true}).catch(()=>undefined);
+    if(detected?.keys.some(root=>root!==earlier.root))write(t('identity_reappeared'));
     return;
   }
   const path = join(home,'cairn','installation.json');
@@ -385,7 +389,6 @@ const unpairReceipt = (userHome, installation) => join(userHome,'.cairn-memory-c
   'codex-uninstall-'+createHash('sha256').update(installation).digest('hex')+'.json');
 
 export async function controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress={},platform=process.platform}) {
-  const macos = platform === 'darwin';
   const directory = join(home,'cairn');
   const path = join(directory,'installation.json');
   let config;
@@ -420,6 +423,8 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
     }
     throw error;
   }
+  const macos = await startsOnMac(config,platform);
+  if (macos && ['resume','prompt-recall-on','config'].includes(action)) write(t('codex_macos'));
   if (action === 'pause') {
     await setPaused(config.root, true);
     write(t('pause_done'));
@@ -470,7 +475,7 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
         throw new SetupError('cap_policy_conflict',2);
       await privateWrite(path,JSON.stringify({...config,dailyCap:nextCap,...(captureExec===undefined?{}:{captureExec})}));
       if(dailyCap!==undefined)write(t('cap_configured',{cap:dailyCap}));
-      if(captureExec!==undefined)write(t(macos?'codex_macos_setting':captureExec?'codex_exec_enabled':'codex_exec_skipped'));return 0;
+      if(captureExec!==undefined)write(t(captureExec?'codex_exec_enabled':'codex_exec_skipped'));return 0;
     }
     // Revoke launch and every frozen generation before detaching handlers.
     await privateWrite(path,JSON.stringify({...config,enabled:false}));
@@ -524,7 +529,12 @@ export async function setupInstalledCodex(context) {
   if (!interactive) throw new SetupError('tty_required',2);
   if (existing && (!usable || !existing.enabled)) throw new SetupError('codex_repair');
   // All consent/identity questions precede runtime copies and authorization.
-  if(!context.coordinated)write(t(context.platform==='darwin'?'codex_macos_privacy':'privacy_codex',{privacy:PRIVACY_URL}));
+  if(!context.coordinated){
+    const starts=await startsOnMac(await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined),context.platform);
+    if(starts)write(t('codex_macos_new'));
+    write(t('privacy_codex',{privacy:PRIVACY_URL}));
+    if(starts && !/^(?:y|yes)$/iu.test((await prompt(t('codex_macos_start'))).trim())){write(t('clients_declined'));return 0;}
+  }
   let identityPlan=context.identityPlan;
   if(!context.hostsStopped && context.pairingConsent!=='standalone' && await compatibleClaude(neutral)){
     await confirmStopped({write,prompt,t});context.hostsStopped=true;
@@ -662,17 +672,10 @@ export async function setupInstalledCodex(context) {
         (await credentialCheck(endpoint,currentCredential,{...authOptions,signal}).catch(()=>null))?.installation)) {
       await recordInstallation(endpoint,await readCredential(path,endpoint),'codex',{...authOptions,signal,progress,t,write});
     }
-    const macos=context.platform==='darwin';
-    if(macos)write(t('codex_macos'));
-    else {
-      write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
-      write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));
-    }
-    reportBackups(identityPlan,write,t);
-    // Any other header, for example Accept, is no sign-in, and with one no token was asked for.
-    progress.codexToolsSignedIn=Boolean(context.credential || existing?.transport.http_headers_helper || (!hasMCPAuth && flags.includes('--manual-token')));
-    if(!context.coordinated){if(macos)write(t(progress.codexToolsSignedIn?'codex_restart':'codex_macos_next'));else {write(t('next_codex'));write(t('optional_mcp'));}}
-    if(context.verbose && !macos)write(t('codex_startup_gate'));return 0;
+    write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
+    write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));reportBackups(identityPlan,write,t);
+    if(!context.coordinated){write(t('next_codex'));write(t('optional_mcp'));}
+    if(context.verbose)write(t('codex_startup_gate'));return 0;
   } catch(error) {
     if(identityPlan?.backups.length){
       try{await restoreIdentity(identityPlan);write(t('identity_restored'));}

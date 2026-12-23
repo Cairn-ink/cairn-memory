@@ -21,6 +21,16 @@ for (const [name, seconds] of [['linux', 1], ['darwin', 3]]) test(`on ${name}, C
     { SessionStart: 3, UserPromptSubmit: 4, Stop: seconds, PreCompact: seconds });
 });
 
+test('on a Mac, that hook hands its work over after 2 s, while there is still time', { timeout: 60000 }, async t => {
+  const { path } = createTestWorkspace(t, { prefix: 'codex-mac-late-' });
+  await writeFile(join(path, 'installed.mjs'), 'export const runInstalled = async (path, event, stream, { slowAt }) => { process.stderr.write(String(slowAt)); };\n');
+  await writeFile(join(path, 'entry.mjs'), await readFile(new URL('entry.mjs', runtime)));
+  const slowAt = (name, event) => spawnSync(process.execPath, ['--import', `data:text/javascript,Object.defineProperty(process, 'platform', { value: '${name}' });`,
+    join(path, 'entry.mjs'), '/synthetic/installation.json', event], { encoding: 'utf8', timeout: 25000, input: '{}' }).stderr;
+  assert.deepEqual(['linux', 'darwin'].map(name => ['Stop', 'PreCompact', 'UserPromptSubmit'].map(event => slowAt(name, event))),
+    [['500', '500', 'undefined'], ['2000', '2000', 'undefined']]);
+});
+
 test('on a Mac, that hook has 2.5 s and ends by itself before Codex would stop it', { timeout: 60000 }, async t => {
   const { path } = createTestWorkspace(t, { prefix: 'codex-mac-limit-' });
   await writeFile(join(path, 'installed.mjs'), 'export const runInstalled = () => new Promise(resolve => setTimeout(resolve, 30000));\n');

@@ -28,7 +28,7 @@ const finish = output => {
   flushOutput(output).then(() => process.exit(0));
 };
 // macOS has no /proc: finding Codex there runs ps and lsof, which a busy computer slows down.
-const captureBudget = process.platform === 'darwin' ? 2500 : 750;
+const [captureBudget, slowAt] = process.platform === 'darwin' ? [2500, 2000] : [750, 500];
 const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : capture ? captureBudget : event === 'UserPromptSubmit' ? 3000 : 2000;
 const timer = setTimeout(() => { controller.abort(); finish(capture ? '{}' : ''); },
   Math.max(1,budget - process.uptime()*1000 - 50));
@@ -38,7 +38,7 @@ try {
   if (!['SessionStart','UserPromptSubmit','Stop','PreCompact','SessionEnd','worker','qualify'].includes(event)) finish('');
   const { runInstalled } = await import('./installed.mjs');
   const output = await runInstalled(path, event, process.stdin, { signal: controller.signal, recallDeadline: budget - 50,
-    slowAt: capture ? 500 : undefined,
+    slowAt: capture ? slowAt : undefined,
     deliver: output => {
       controller.signal.throwIfAborted();
       pendingOutput ??= flushOutput(output);

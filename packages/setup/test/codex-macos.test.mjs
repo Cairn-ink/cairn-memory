@@ -1,7 +1,8 @@
-// The Codex hooks find the running Codex through /proc, so on macOS they save
-// and recall nothing. Cloud setup and status must say so.
+// On macOS, automatic memory for Codex works as it does elsewhere. An installation from
+// before that has hooks that save nothing there, and setup said so: until setup runs again
+// every screen says it, and setup asks before it starts.
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -17,111 +18,120 @@ const flat = value => value.replace(/\s+/gu, '');
 // The longest part of a message that is the same for every version, date or state.
 const fixed = (key, lang) => flat(messages[key][lang]).split(/\{\w+\}/u).sort((a, b) => b.length - a.length)[0];
 
-// The same installer, told that it runs on macOS.
+// The same installer, told that it runs on macOS. It answers the question that only macOS has.
 async function onMacOS(f) {
   const directory = join(f.scratch, 'macos');
   await mkdir(directory);
   const load = name => JSON.stringify(new URL(name, library).href);
   for (const name of ['errors.mjs', 'transport.mjs']) await writeFile(join(directory, name), `export * from ${load(name)};\n`);
-  await writeFile(join(directory, 'setup.mjs'), `import { main as setup } from ${load('setup.mjs')};
-export const main = (argv, options) => setup(argv, { ...options, platform: 'darwin' });\n`);
+  await writeFile(join(directory, 'setup.mjs'), `import { writeSync } from 'node:fs';
+import { messages } from ${load('messages.mjs')};
+import { main as setup } from ${load('setup.mjs')};
+export const main = (argv, options) => setup(argv, { ...options, platform: 'darwin', prompt: async (question, ...more) => {
+  if (!Object.values(messages.codex_macos_start).includes(question)) return options.prompt(question, ...more);
+  writeSync(1, JSON.stringify({ prompt: question }) + '\\n');
+  return JSON.parse(process.env.TEST_CHOICES).start ?? '';
+} });\n`);
   const module = pathToFileURL(join(directory, 'setup.mjs')).href;
   return async (args, choices) => {
     const result = await f.run({ args, choices, module });
     assert.equal(result.code, 0, result.stdout + result.stderr);
-    return result.stdout;
+    return { screen: result.stdout, prompts: result.prompts.map(({ prompt }) => prompt) };
   };
 }
+// What an earlier installer left: hooks whose program does not know macOS.
+async function fromBefore(f) {
+  const { runtime } = JSON.parse(await readFile(f.installation, 'utf8'));
+  await rm(join(runtime, 'integrations/codex/running-host-darwin.mjs'));
+}
+const files = async f => Promise.all([f.installation, join(f.codexHome, 'hooks.json'), join(f.codexHome, 'config.toml')].map(path => readFile(path, 'utf8')));
 
 for (const lang of ['en', 'zh']) {
-  const t = translator(lang);
-  const says = (screen, key) => assert.ok(flat(screen).includes(flat(t(key))), `${key} is missing:\n${screen}`);
-  const shows = (screen, key) => assert.ok(flat(screen).includes(fixed(key, lang)), `${key} is missing:\n${screen}`);
+  const t = translator(lang), start = messages.codex_macos_start[lang];
+  const shows = (screen, ...keys) => {
+    for (const key of keys) assert.ok(flat(screen).includes(fixed(key, lang)), `${key} is missing:\n${screen}`);
+  };
   const never = (screen, ...keys) => {
     for (const key of keys) assert.ok(!flat(screen).includes(fixed(key, lang)), `${key} is shown:\n${screen}`);
   };
+  const waiting = ['codex_macos', 'codex_macos_new', 'codex_macos_setting'];
+  const working = ['codex_hooks_status', 'codex_hooks_policy', 'codex_last_capture_none', 'codex_hooks_trust'];
 
-  test(`on macOS, cloud setup and status do not say that Codex memory is on (${lang})`, async c => {
-    const f = await fixture(c), run = await onMacOS(f);
-    const setup = ['setup', '--lang', lang], codex = ['--client', 'codex', '--lang', lang];
-    const setups = [await run(setup), await run(setup), await run(['setup', '--verbose', ...codex])];
-    for (const screen of setups) {
-      // The memory tools need their own sign-in, and there is nothing to allow in /hooks.
-      says(screen, 'codex_macos_next');
-      never(screen, 'next_both', 'next_codex', 'optional_mcp');
-    }
-    for (const screen of [...setups, await run(['status', '--lang', lang]), await run(['status', '--verbose', ...codex])]) {
-      says(screen, 'codex_macos');
-      never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'codex_exec_skipped', 'codex_exec_enabled', 'registered',
-        'codex_prompt_recall_status', 'codex_last_capture_none', 'codex_automatic', 'codex_startup_gate');
-    }
-    // The text before the consent is about Claude Code.
-    shows(setups[0], 'privacy_both');
-    for (const settings of [['prompt-recall-on', ...codex], ['config', '--codex-capture-exec', 'on', ...codex], ['config', '--codex-capture-exec', 'off', ...codex]]) {
-      const screen = await run(settings);
-      for (const key of ['codex_macos', 'codex_macos_setting']) says(screen, key);
-      never(screen, 'codex_prompt_recall_status', 'codex_exec_enabled', 'codex_exec_skipped');
-    }
-    const resumed = await run(['resume', ...codex]);
-    says(resumed, 'codex_macos');
-    assert.ok(resumed.includes(t('resume_done', { clients: 'Claude Code' })), resumed);
-    // Claude Code does save on macOS, and it shares the pause switch and the memory ID.
-    never(await run(['status', '--lang', lang]), 'pause_done', 'identity_reappeared');
-    await run(['pause', ...codex]);
-    const other = f.profileRoot;
-    await mkdir(other, { recursive: true, mode: 0o700 });
-    await opaqueProjectId(other, '/synthetic/project', { home: f.home });
-    const status = await run(['status', '--lang', lang]);
-    for (const key of ['codex_macos', 'pause_done', 'identity_reappeared']) says(status, key);
-    // The memory tools are connected as before.
-    assert.match(await readFile(join(f.codexHome, 'config.toml'), 'utf8'), /^\[mcp_servers\.cairn\]\nurl = "[^"]+\/api\/mcp"$/mu);
+  for (const only of [false, true]) {
+    const codex = ['--client', 'codex', '--lang', lang], setup = ['setup', ...(only ? codex : ['--lang', lang])];
+    const which = `${only ? 'only Codex' : 'both tools'}, ${lang}`;
+
+    test(`on macOS, cloud setup turns on automatic memory for Codex (${which})`, async c => {
+      const f = await fixture(c, { claude: !only }), run = await onMacOS(f);
+      const first = await run(setup);
+      shows(first.screen, only ? 'privacy_codex' : 'privacy_both', 'codex_hooks_ready', 'codex_exec_skipped', only ? 'next_codex' : 'next_both', 'optional_mcp');
+      const status = await run(['status', '--lang', lang]);
+      shows(status.screen, ...working);
+      const again = await run(setup);
+      shows(again.screen, 'codex_hooks_updated');
+      for (const { screen, prompts } of [first, status, again]) {
+        never(screen, ...waiting);
+        assert.ok(!prompts.includes(start));
+      }
+    });
+
+    test(`on macOS, setup asks before Codex conversations are saved, when an earlier one said that they are not (${which})`, async c => {
+      const f = await fixture(c, { claude: !only }), run = await onMacOS(f);
+      await run(setup);
+      await fromBefore(f);
+      const before = await files(f);
+      for (const answer of [undefined, 'n']) {
+        const { screen, prompts } = await run(setup, { start: answer });
+        shows(screen, 'codex_macos_new', 'privacy_codex');
+        never(screen, 'codex_connected', 'codex_hooks_updated', 'next_both', 'next_codex');
+        assert.ok(prompts.includes(start));
+        assert.deepEqual(await files(f), before);
+        const status = await run(['status', '--lang', lang]);
+        shows(status.screen, 'codex_macos');
+        never(status.screen, ...working);
+      }
+      const { screen, prompts } = await run(setup, { start: 'y' });
+      shows(screen, 'codex_macos_new', 'privacy_codex', 'codex_hooks_updated', only ? 'next_codex' : 'next_both');
+      assert.ok(prompts.includes(start));
+      const status = await run(['status', '--lang', lang]);
+      shows(status.screen, ...working);
+      never(status.screen, ...waiting);
+    });
+
+    test(`on macOS, a setting says that it does nothing before setup runs again (${which})`, async c => {
+      const f = await fixture(c, { claude: !only }), run = await onMacOS(f), resumed = clients => t('resume_done', { clients });
+      await run(setup);
+      const normal = (await run(['resume', ...codex])).screen;
+      assert.ok(normal.includes(resumed(only ? 'Codex' : t('shared_clients'))), normal);
+      never(normal, ...waiting);
+      await fromBefore(f);
+      const on = (await run(['prompt-recall-on', ...codex])).screen;
+      shows(on, 'codex_macos', 'codex_macos_setting');
+      never(on, 'codex_prompt_recall_status');
+      const resume = (await run(['resume', ...codex])).screen;
+      shows(resume, 'codex_macos');
+      // Claude Code does save on macOS, and it shares the pause switch.
+      if (only) shows(resume, 'codex_macos_setting');
+      else assert.ok(resume.includes(resumed('Claude Code')), resume);
+    });
+  }
+
+  test(`on macOS, before setup runs again, status still names what Claude Code shares with Codex (${lang})`, async c => {
+    const f = await fixture(c), run = await onMacOS(f), status = async () => (await run(['status', '--lang', lang])).screen;
+    await run(['setup', '--lang', lang]);
+    await fromBefore(f);
+    never(await status(), 'pause_done', 'identity_reappeared');
+    await run(['pause', '--client', 'codex', '--lang', lang]);
+    await mkdir(f.profileRoot, { recursive: true, mode: 0o700 });
+    await opaqueProjectId(f.profileRoot, '/synthetic/project', { home: f.home });
+    shows(await status(), 'codex_macos', 'pause_done', 'identity_reappeared');
   });
 
-  test(`on macOS, connecting only Codex does not promise that conversations are saved (${lang})`, async c => {
-    const f = await fixture(c), run = await onMacOS(f), codex = ['--client', 'codex', '--lang', lang];
-    const setup = await run(['setup', ...codex]);
-    for (const key of ['codex_macos_privacy', 'codex_macos_next']) shows(setup, key);
-    never(setup, 'privacy_codex', 'privacy_both');
-    const resumed = await run(['resume', ...codex]);
-    for (const key of ['codex_macos', 'codex_macos_setting']) says(resumed, key);
-    never(resumed, 'resume_done');
-  });
-
-  test(`on macOS, tools that have a key need no other sign-in (${lang})`, async c => {
-    const f = await fixture(c), run = await onMacOS(f), codex = ['--client', 'codex', '--lang', lang];
-    for (const args of [['setup', '--manual-token', '--endpoint', f.server.endpoint, ...codex], ['setup', ...codex]]) {
-      const screen = await run(args);
-      says(screen, 'codex_restart');
-      never(screen, 'codex_macos_next');
-    }
-  });
-
-  test(`on macOS, a header that is no key is not taken for a sign-in (${lang})`, async c => {
-    const f = await fixture(c), run = await onMacOS(f), setup = ['setup', '--client', 'codex', '--lang', lang];
-    await run(setup);
-    await appendFile(join(f.codexHome, 'config.toml'), '\n[mcp_servers.cairn.http_headers]\nAccept = "application/json"\n');
-    for (const more of [[], ['--manual-token']]) says(await run([...setup, ...more]), 'codex_macos_next');
-  });
-
-  test(`on macOS, a Codex that cannot be verified is not blamed on its version (${lang})`, async c => {
+  test(`on macOS, a Codex version that has not been verified is told so (${lang})`, async c => {
     const f = await fixture(c, { qualified: false }), run = await onMacOS(f);
-    const setup = ['setup', '--lang', lang];
-    const declined = await run(setup, { claude: 'n', codex: 'n' });
-    says(declined, 'codex_macos');
-    // Only the memory tools: there is no hook to allow.
-    const tools = await run(setup, { claude: 'n' });
-    says(tools, 'codex_macos');
-    says(tools, 'codex_restart');
-    const claude = await run(setup);
-    says(claude, 'codex_macos_skipped');
-    const status = await run(['status', '--client', 'codex', '--lang', lang]);
-    says(status, 'codex_macos');
-    await f.setCodexState({ old: true });
-    const old = await run(['status', '--client', 'codex', '--lang', lang]);
-    says(old, 'codex_macos');
-    says(old, 'codex_update_required');
-    for (const screen of [declined, claude, status, tools, old]) never(screen, 'codex_setup_skipped', 'codex_fallback_disclosure',
-      'codex_automatic', 'codex_format_pending', 'codex_format_unavailable', 'codex_format_changed', 'not_installed', 'next_codex');
+    const { screen } = await run(['setup', '--lang', lang]);
+    shows(screen, 'codex_setup_skipped');
+    never(screen, ...waiting);
   });
 }
 

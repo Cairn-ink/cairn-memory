@@ -54,9 +54,9 @@ Setup first asks: where should your memory live?
 | --- | --- | --- |
 | Account | None | A [cairn.ink](https://cairn.ink) account, one browser sign-in |
 | Where memory lives | A SQLite database on this computer | cairn.ink |
-| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux, WSL and macOS) | Your conversations, which cairn.ink turns into memories (Codex on Linux, WSL and macOS) |
+| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux, WSL and macOS) | Your conversations, which cairn.ink turns into memories |
 | Saving a memory | Your agent saves one when you ask | Automatic, or ask your agent |
-| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt (Codex on Linux and WSL only for now) |
+| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt |
 | Other computers | Not synced | The same memory wherever you sign in |
 | Price | Free | See [pricing](https://cairn.ink/pricing) |
 
@@ -146,11 +146,12 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory runs on Linux and WSL for now, and only for Codex
+- **Codex.** Automatic memory runs on Linux, WSL and macOS, and only for Codex
   versions the installer has verified; `npx @cairn-ink/memory status` shows
-  whether yours is one. On macOS only the memory tools are supported: nothing is
-  saved or recalled automatically. Automated `codex exec` runs are not saved unless you
-  opt in.
+  whether yours is one. Codex inside the ChatGPT desktop app isn't supported yet.
+  If you set up Codex on a Mac before macOS was supported, run setup once more:
+  it asks before automatic memory starts. Automated `codex exec` runs are not
+  saved unless you opt in.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.
@@ -359,8 +360,8 @@ This is a developer preview. Know these limits before you rely on it:
 - **Platforms.** Automatic saving runs on Linux, WSL and macOS, for Claude Code
   and Codex. Codex inside the ChatGPT desktop app isn't supported yet. On macOS,
   a Codex conversation isn't saved while Cairn can't tell whether you or a
-  program started Codex; `status --local` says how many there were. On native Windows
-  `setup --local` refuses to run, so use WSL or the
+  program started Codex; `status --local` says how many there were. On native
+  Windows `setup --local` refuses to run, so use WSL or the
   [source-checkout guide for PowerShell](docs/windows-install.md).
 - **Homebrew Node on macOS.** Setup records Node's versioned path, so rerun
   setup after `brew upgrade` updates Node.
