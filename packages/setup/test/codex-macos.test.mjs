@@ -1,15 +1,13 @@
 // The Codex hooks find the running Codex through /proc, so on macOS they save
 // and recall nothing. Cloud setup and status must say so.
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { fixture } from './clients.test.mjs';
 import { messages, translator } from '../lib/messages.mjs';
 import { opaqueProjectId } from '../runtime/integrations/client/pairing.mjs';
-import { forgetFailedChecks, markFailedCheck, noFailedCheck, recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
-import { binaryIdentity } from '../runtime/integrations/codex/qualification.mjs';
 
 const library = process.env.CAIRN_SETUP_TEST_PACKAGE ?
   pathToFileURL(join(process.env.CAIRN_SETUP_TEST_PACKAGE, 'lib/')) : new URL('../lib/', import.meta.url);
@@ -125,37 +123,28 @@ for (const lang of ['en', 'zh']) {
   });
 }
 
-// After a check of Codex without a pass, a screen has said that memory is paused.
-test('setup starts without the earlier checks of Codex, and every screen keeps its own', { skip: process.platform === 'darwin' }, async c => {
-  const f = await fixture(c), directory = join(f.codexHome, 'cairn'), installation = join(directory, 'installation.json');
+// Codex keeps saving while Cairn cannot check it. No screen may say that automatic memory is off.
+test('every screen says that a Codex that cannot be checked keeps saving', { skip: process.platform === 'darwin' }, async c => {
+  const f = await fixture(c);
   const run = async (...args) => {
-    const result = await f.run({ args: [...args, '--client', 'codex'] });
+    const result = await f.run({ args });
     assert.equal(result.code, 0, result.stdout + result.stderr);
     return result.stdout;
   };
-  const old = { identity: 'a'.repeat(64) }, history = join(directory, 'codex-qualification-attempt.json');
-  await run('setup');
-  await recordQualificationAttempt(installation, old);
-  assert.equal(await markFailedCheck(installation, old), true);
-  await stat(history);
-  await run('setup');
-  await assert.rejects(stat(history), { code: 'ENOENT' });
-  assert.equal(await noFailedCheck(installation, old), true);
-  // Codex updated itself, and the new program does not answer.
-  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
+  await run('setup', '--client', 'codex');
+  // It passed its check and does not answer now. A dry run knows of that check too.
   await f.setCodexState({ failSchema: true });
-  const host = { identity: await binaryIdentity(join(f.bin, 'codex')) };
-  assert.match(await run('setup', '--dry-run'), /memory is paused/u);
-  assert.equal(await noFailedCheck(installation, host), true);
-  assert.match(await run('status'), /memory is paused/u);
-  assert.equal(await noFailedCheck(installation, host), false);
-  // Setup of both tools looks at the program itself and leaves the installed hooks as they are.
-  await forgetFailedChecks(installation);
-  assert.equal(await noFailedCheck(installation, host), true);
+  for (const args of [['setup', '--client', 'codex', '--dry-run'], ['status', '--client', 'codex']])
+    assert.doesNotMatch(await run(...args), /has\s+not\s+been\s+checked/u);
+  // Codex updated itself, and the new program does not answer either.
+  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
   const signIns = () => f.server.requests.filter(({ route }) => route === 'device-authorizations').length, before = signIns();
-  const both = await f.run({ args: ['setup', '--endpoint', f.server.endpoint] });
-  assert.equal(both.code, 0, both.stdout + both.stderr);
+  // Without a client, setup signs in once more, for both tools, and leaves the hooks of Codex as they are.
+  for (const args of [['setup', '--client', 'codex', '--dry-run'], ['setup', '--client', 'codex'], ['status', '--client', 'codex'],
+    ['setup', '--endpoint', f.server.endpoint]]) {
+    const screen = await run(...args);
+    assert.match(screen, /has not been checked yet\.\s+Conversations\s+are\s+saved\s+as\s+usual/u);
+    assert.doesNotMatch(screen, /memory\s+is\s+(?:paused|off)|does\s+not\s+support\s+automatic\s+memory|only\s+manual\s+memory/u);
+  }
   assert.equal(signIns(), before + 1, 'The test server did not get this sign-in');
-  assert.match(both.stdout, /does not support automatic memory/u);
-  assert.equal(await noFailedCheck(installation, host), false);
 });

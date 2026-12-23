@@ -1,8 +1,8 @@
 // Turns that were lost although nothing said so. A Stop hook writes how far its
 // worker may read, and Codex ends the hook after one second: when the hook cannot
 // write in that time, the worker does it. And Codex can run a program that Cairn is
-// still checking: its first turn has a boundary all the same, and the worker waits
-// for the check.
+// still checking: its turns are saved all the same, unless a check shows that the
+// format changed.
 // These tests run the installed hook as Codex does: under a native-looking
 // program that ends it after its second. Every clock of the hook runs four times
 // slower, so that a busy test computer does not decide the result. What needs no
@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { appendFile, chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -24,9 +24,8 @@ import { readControlState, setPaused } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
 import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { cursorPath, readCursor } from '../cursor.mjs';
-import { finishedQualification, markFailedCheck, noFailedCheck, recordQualificationAttempt, writePromptRecall } from '../installed-state.mjs';
+import { writePromptRecall } from '../installed-state.mjs';
 import { currentHost, runInstalled } from '../installed.mjs';
-import { FORMAT } from '../parser.mjs';
 import { binaryIdentity, canonical, KNOWN_FORMATS } from '../qualification.mjs';
 import { withSourceReadObserver } from '../source.mjs';
 import { seenSource } from '../worker.mjs';
@@ -105,15 +104,14 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, runtime
   const check = async (status = 'qualified') => {
     if (status !== 'no result') await put(await qualification('.json'), { identity: (await host()).identity, version, status,
       policy: createHash('sha256').update(canonical(KNOWN_FORMATS)).digest('hex'), fingerprint: KNOWN_FORMATS[0] });
-    if (status !== 'qualified') await markFailedCheck(config, await host());
     await rm(await qualification('.pending'), { force: true });
   };
-  // A check that was killed leaves its marker. Ten minutes later the screen says that memory is
-  // paused, and the next hook starts another check.
+  // A check that was killed leaves its marker. Ten minutes later the next hook starts another check.
   const givenUp = async () => {
     await utimes(await qualification('.pending'), new Date(), new Date(Date.now() - 600000));
-    const { pendingNotice } = await currentHost(config, { detect: host, launch: async () => {} });
-    assert.equal(pendingNotice, true);
+    let again = 0;
+    await currentHost(config, { detect: host, launch: async () => { again++; } });
+    assert.equal(again, 1);
   };
   if (checked) await check(); else await checking();
   await writePromptRecall(config, false);
@@ -185,8 +183,10 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, runtime
     assert.equal((await readCursor(cursor)).offset, (await stat(rollout)).size);
   }
   const place = () => readFile(cursor, 'utf8').catch(error => { assert.equal(error.code, 'ENOENT'); });
-  return { root, config, installed, put, host, check, checking, givenUp, workers, remote, rollout, cursor, place, input, run, lateStop, hook, say, captured, idle, holding,
+  return { root, config, installed, put, host, check, givenUp, remote, rollout, cursor, place, input, run, lateStop, hook, say, captured, idle, holding,
     sent: word => captured.filter(body => body.includes(word)).length,
+    // Everything that was sent, in its order.
+    said: () => captured.flatMap(body => JSON.parse(body).messages.map(message => [message.role, message.content])),
     // The worker asks for the pause state first. The answer waits until the test has done its part.
     async during(work) {
       const before = await holding('pause-state', async asked => {
@@ -201,6 +201,8 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, runtime
       return before;
     } };
 }
+const complete = (...words) => words.flatMap(word => [['user', word + '_QUESTION'], ['assistant', word + '_ANSWER']]);
+
 test('turns of an installed Codex', { skip: process.platform !== 'linux', timeout: 400000 }, async t => {
   const shared = await programs(t);
 
@@ -316,19 +318,17 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
   await t.test('the first turn of a program that is being checked is saved', { timeout: 60000 }, async t => {
     const f = await installation(t, shared, { checked: false });
     await f.say('FIRST');
-    // The turn ends before the check does. Its worker waits.
+    // The turn ends before the check does. Its worker does not wait.
     await f.hook('Stop');
-    await delay(500);
-    assert.deepEqual([f.workers().length, f.captured.length], [1, 0]);
-    await f.check();
     await until(() => f.sent('FIRST_ANSWER'), 'the first turn');
     await f.idle();
+    await f.check();
     await f.hook('UserPromptSubmit');
     await f.say('SECOND');
     await f.hook('Stop');
     await until(() => f.sent('SECOND_ANSWER'), 'the second turn');
     await f.idle();
-    for (const word of ['FIRST_QUESTION', 'FIRST_ANSWER', 'SECOND_QUESTION']) assert.equal(f.sent(word), 1);
+    assert.deepEqual(f.said(), complete('FIRST', 'SECOND'));
   });
 
   await t.test('a first turn whose end was missed is saved with the next turn', { timeout: 60000 }, async t => {
@@ -342,117 +342,90 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
     await f.hook('Stop');
     await until(() => f.sent('SECOND_ANSWER'), 'both turns');
     await f.idle();
-    for (const word of ['FIRST_QUESTION', 'FIRST_ANSWER', 'SECOND_QUESTION']) assert.equal(f.sent(word), 1);
+    assert.deepEqual(f.said(), complete('FIRST', 'SECOND'));
   });
 
-  for (const [name, stop, start] of [
-    ['a check that fails', f => f.check('changed'), () => utimes(shared.codex, new Date(), new Date())],
-    ['a check without a result', f => f.check('no result'), () => {}],
-    ['a check that was given up', f => f.givenUp(), () => {}],
-    ['a pause', f => setPaused(f.root, true), f => setPaused(f.root, false)],
-    ['a pause on the website', f => { f.remote.paused = true; f.remote.generation = 1; }, f => { f.remote.paused = false; }],
-    ['turning Cairn off', f => f.put(f.config, { ...f.installed, enabled: false }),
-      async f => { await rotateAutomaticBoundary(f.root); await f.put(f.config, f.installed); }],
-  ]) await t.test(`after ${name} during the first check, the turn of that time is not sent`, { timeout: 90000 }, async t => {
-    const f = await installation(t, shared, { checked: false });
-    await f.say('WAITING');
-    await f.hook('Stop');
-    await stop(f);
-    await f.say('STOPPED');
-    await start(f);
-    // Codex may have updated itself: this is the check of the program that is there now.
-    await f.check();
-    await f.idle();
-    for (const word of ['RESUMED', 'AGAIN']) {
+  const turns = async (f, ...words) => {
+    for (const word of words) {
       await f.hook('UserPromptSubmit');
       await f.say(word);
       await f.hook('Stop');
       await f.idle();
     }
-    assert.deepEqual(['WAITING', 'STOPPED', 'RESUMED_QUESTION', 'RESUMED_ANSWER', 'AGAIN_ANSWER'].map(f.sent), [0, 0, 1, 1, 1]);
-  });
-
-  await t.test('before the check has passed, a hook reads nothing of the conversation', { timeout: 60000 }, async t => {
-    const f = await installation(t, shared, { checked: false, prompted: false }), launched = [];
-    const readsOf = async work => {
-      const reads = [];
-      await withSourceReadObserver(({ start, end }) => reads.push([start, end]), work);
-      return reads;
-    };
-    await f.say('PRIVATE');
-    const { size, file } = await seenSource(f.rollout);
-    // The boundary looks at the last byte: is the last line complete?
-    assert.deepEqual(await readsOf(() => f.run('UserPromptSubmit', f.input('UserPromptSubmit'))), [[size - 1, size]]);
-    assert.equal((await readCursor(f.cursor)).observedEnd, size);
-    assert.deepEqual(await readsOf(() => f.run('Stop', f.input('Stop'), { slowAt: performance.now() + 60000,
-      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } })), []);
-    const [{ generation, ...handoff }] = launched;
-    assert.equal(generation, (await readControlState(f.root)).generation);
-    assert.deepEqual(handoff, { client: 'codex', parser: FORMAT, sessionId: session, path: f.rollout, cwd: f.input('Stop').cwd,
-      byteEnd: size, endIntent: false, release: file, host: await f.host() });
-  });
-
-  await t.test('a worker that waits for the check reads nothing after Cairn was turned off', { timeout: 60000 }, async t => {
-    const f = await installation(t, shared, { checked: false }), launched = [], reads = [], { setTimeout } = globalThis;
+  };
+  await t.test('a check that fails during the first turn keeps it until a program passes', { timeout: 90000 }, async t => {
+    const f = await installation(t, shared, { checked: false });
     await f.say('WAITING');
-    await f.run('Stop', f.input('Stop'), { slowAt: performance.now() + 60000,
-      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } });
-    const before = await f.place();
-    let looks = 0;
-    t.mock.method(globalThis, 'setTimeout', (work, ms, ...rest) => { looks += ms === 100; return setTimeout(work, ms, ...rest); });
-    const worker = withSourceReadObserver(read => reads.push(read), () => f.run('worker', launched[0]));
-    await until(() => looks > 1, 'the worker to wait');
-    await f.put(f.config, { ...f.installed, enabled: false });
+    // The worker waits for the server when the check ends.
+    await f.holding('pause-state', async asked => {
+      await f.hook('Stop');
+      await asked();
+      await f.check('changed');
+    });
+    await f.idle();
+    await turns(f, 'STOPPED');
+    assert.equal(f.captured.length, 0);
+    // Codex updates itself, and the new program passes.
+    await utimes(shared.codex, new Date(), new Date());
     await f.check();
-    await worker;
+    await turns(f, 'RESUMED', 'AGAIN');
+    assert.deepEqual(f.said(), complete('WAITING', 'STOPPED', 'RESUMED', 'AGAIN'));
+  });
+
+  // The worker of the first turn waits for the server while something happens. It ends before saving goes on again.
+  // The program passes its check only before the last turn.
+  const goesOn = ['WAITING', 'STOPPED', 'RESUMED', 'AGAIN'], left = ['RESUMED', 'AGAIN'];
+  for (const [name, says, stop, start, sent] of [
+    ['a check without a result', 'goes on saving', f => f.check('no result'), () => {}, goesOn],
+    ['a check that was given up', 'goes on saving', f => f.givenUp(), () => {}, goesOn],
+    ['a pause', 'never sends the turn of that time', f => setPaused(f.root, true), f => setPaused(f.root, false), left],
+    // Only a worker sees that the website goes on, so the turn before it stays out too.
+    ['a pause on the website', 'never sends the turn of that time', f => { f.remote.paused = true; f.remote.generation = 1; },
+      f => { f.remote.paused = false; }, ['AGAIN']],
+    // What turning it off does, in its order.
+    ['turning Cairn off', 'never sends the turn of that time',
+      async f => { await f.put(f.config, { ...f.installed, enabled: false }); await rotateAutomaticBoundary(f.root); },
+      f => f.put(f.config, f.installed), left],
+  ]) await t.test(`${name} during the first check ${says}`, { timeout: 90000 }, async t => {
+    const f = await installation(t, shared, { checked: false });
+    await f.say('WAITING');
+    await f.holding('pause-state', async asked => {
+      await f.hook('Stop');
+      await asked();
+      await stop(f);
+    });
+    await f.idle();
+    const kept = last => complete(...sent.filter(word => goesOn.indexOf(word) <= goesOn.indexOf(last)));
+    assert.deepEqual(f.said(), kept('WAITING'));
+    await f.say('STOPPED');
+    await start(f);
+    await turns(f, 'RESUMED');
+    assert.deepEqual(f.said(), kept('RESUMED'));
+    await f.check();
+    await turns(f, 'AGAIN');
+    assert.deepEqual(f.said(), kept('AGAIN'));
+  });
+
+  await t.test('a worker of a program that is being checked reads nothing after Cairn was turned off', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false }), reads = [];
+    await f.say('WAITING');
+    const handoff = await f.lateStop(), before = await f.place();
+    await f.put(f.config, { ...f.installed, enabled: false });
+    await withSourceReadObserver(read => reads.push(read), () => f.run('worker', handoff));
     assert.deepEqual([reads, f.captured.length, await f.place()], [[], 0, before]);
   });
 
-  await t.test('a worker waits only while the check is running, and not for ever', { timeout: 60000 }, async t => {
-    const f = await installation(t, shared, { checked: false, prompted: false }), began = performance.now();
-    assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 300 })).status, 'pending');
-    assert.ok(performance.now() - began >= 300);
-    // Without another limit it is 30 seconds.
-    const host = await f.host(), start = performance.now();
-    let passed = 0, ended = false;
-    const clock = t.mock.method(performance, 'now', () => start + passed);
-    const waiting = finishedQualification(f.config, host).finally(() => { ended = true; });
-    passed = 29999;
-    await delay(500);
-    assert.equal(ended, false);
-    passed = 30000;
-    assert.equal((await waiting).status, 'pending');
-    clock.mock.restore();
-    await f.check('no result');
-    const again = performance.now();
-    assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 60000 })).status, 'pending');
-    assert.ok(performance.now() - again < 30000);
-  });
-
-  await t.test('only a check that did not pass is kept', { timeout: 60000 }, async t => {
-    const f = await installation(t, shared, { prompted: false }), history = join(dirname(f.config), 'codex-qualification-attempt.json');
-    await f.run('qualify', await f.host());
-    await assert.rejects(stat(history), { code: 'ENOENT' });
-    assert.equal(await noFailedCheck(f.config, await f.host()), true);
-    await rm(join(dirname(f.config), 'qualification', (await f.host()).identity + '.json'));
-    await f.run('qualify', await f.host());
-    assert.equal(JSON.parse(await readFile(history)).identity, (await f.host()).identity);
-    assert.equal(await noFailedCheck(f.config, await f.host()), false);
-  });
-
-  await t.test('a program that is being checked does nothing for an exec run or after a failed check', { timeout: 60000 }, async t => {
+  await t.test('a program that is being checked does nothing for an exec run', { timeout: 60000 }, async t => {
     const f = await installation(t, shared, { checked: false, prompted: false });
     await f.put(f.config, { ...f.installed, captureExec: false });
-    const turn = async options => {
+    const turn = async (word, options) => {
       const launched = [];
       await f.run('UserPromptSubmit', f.input('UserPromptSubmit'), options);
+      await f.say(word);
       await f.run('Stop', f.input('Stop'), { ...options, slowAt: performance.now() + 60000, launch: async () => { launched.push(1); } });
-      return [await f.place(), launched.length];
+      return [await f.place() !== undefined, launched.length];
     };
-    assert.deepEqual(await turn({ detectHost: async () => ({ ...await f.host(), execSession: true }) }), [undefined, 0]);
-    // The screen says from now on that memory is paused.
-    await f.check('no result');
-    await f.checking();
-    assert.deepEqual(await turn(), [undefined, 0]);
+    assert.deepEqual(await turn('PROGRAM', { detectHost: async () => ({ ...await f.host(), execSession: true }) }), [false, 0]);
+    assert.deepEqual(await turn('PERSON'), [true, 1]);
   });
 });

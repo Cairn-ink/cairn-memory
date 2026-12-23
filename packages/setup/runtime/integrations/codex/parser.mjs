@@ -16,22 +16,67 @@ export const QUALIFIED_CREATORS = Object.freeze([
   '0.180.0-alpha.5',
 ]);
 export const MAX_READ = 1048576, MAX_LINE = 262144;
-const tops = new Set(['session_meta','response_item','inter_agent_communication',
-  'inter_agent_communication_metadata','compacted','turn_context','token_usage_record',
-  'world_state','retained_context','security_risk_score','event_msg','realtime_item',
-  'dynamic_tools_updated']); // Tool definitions, excluded before payload inspection (§18.3).
-const items = new Set(['UserMessage','FunctionCallOutput','HookPrompt','AgentMessage','Plan',
-  'Reasoning','CommandExecution','DynamicToolCall','CollabAgentToolCall','SubAgentActivity',
-  'WebSearch','ImageView','Extension','ImageGeneration','EnteredReviewMode','ExitedReviewMode',
-  'FileChange','McpToolCall','ContextCompaction']);
-const events = new Set(['item_completed','task_started','turn_started','task_complete','turn_complete',
-  'token_count','thread_settings_applied','thread_goal_updated','thread_rolled_back','turn_aborted',
-  'user_message','agent_message','agent_reasoning','agent_reasoning_raw_content','context_compacted',
-  'item_started','agent_message_content_delta','hook_started','hook_completed',
-  'error','warning','turn_moderation_metadata','raw_response_completed']);
-const keys = (value, allowed) => value && typeof value === 'object' && !Array.isArray(value) &&
-  Object.keys(value).every(k => allowed.includes(k));
+const rules = {
+  row: ['timestamp','ordinal','type','payload','metadata'],
+  payload: ['type','thread_id','turn_id','item','started_at_ms','completed_at_ms','content_token_count'],
+  user: ['type','id','client_id','content'],
+  assistant: ['type','id','content','phase','memory_citation','delivery','questions','moderation','file_environment'],
+  moderation: ['moderated','display','promptWellbeingResults'],
+  text: ['type','text','text_elements'], Text: ['type','text'],
+  attachments: ['image','local_image','audio','local_audio','skill','mention'],
+  // Items that never hold what the person or Codex said to each other.
+  others: ['FunctionCallOutput','HookPrompt','Plan','Reasoning','CommandExecution','DynamicToolCall',
+    'CollabAgentToolCall','SubAgentActivity','WebSearch','ImageView','Extension','ImageGeneration',
+    'EnteredReviewMode','ExitedReviewMode','FileChange','McpToolCall','ContextCompaction'],
+  deliveries: ['async'],
+  phases: ['commentary','partial_answer','final_answer'],
+  hook: ['hook_event_name','session_id','cwd','transcript_path','source','model','permission_mode','prompt',
+    'turn_id','agent_id','agent_type','stop_hook_active','last_assistant_message','workspace_roots','trigger'],
+  words: ['private','incognito','temporary','ephemeral','retention','expire','delete','redact','forget',
+    'confidential','sensitive','hide','hidden','discard','purge',
+    'moderat','retract','withh','suppress','censor'],
+  // Known names with such a word: an event beside the mark in the reply, which is the one that
+  // counts, and a setting that is off in every ordinary conversation.
+  harmless: ['turn_moderation_metadata','persist_extended_history'],
+  kept: ['store','persist','consent'],
+  denied: ['no','not','non','none','dont','never','without','off','false','skip','skipped','deny','denied',
+    'disable','disabled','refuse','refused','revoke','revoked','withdraw','withdrawn'],
+};
+export const set = value => value !== false && value != null && value !== 0 && value !== '' &&
+  (typeof value !== 'object' || Object.keys(value).length > 0);
+const wordsOf = text => text.replace(/([a-z\d])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^a-z\d]+/u).filter(word => word);
+const denies = words => words.some(word => rules.denied.includes(word));
+// Does a name that we do not know say that something must not be kept? It is read word by
+// word: "restored" or "auth_identity" say nothing. "do_not_store" says so when it is set,
+// and "store" when it is off or its value says so: "none", "ephemeral".
+export function telling(name, value = true) {
+  const words = wordsOf(name), holds = list => words.some(word => list.some(start => word.startsWith(start)));
+  if (rules.harmless.includes(words.join('_'))) return false;
+  if (holds(rules.words) || /(?:^| )opt(?:ed)? ?out(?: |$)/u.test(words.join(' '))) return set(value);
+  if (!holds(rules.kept)) return false;
+  if (denies(words)) return set(value);
+  return value === false || typeof value === 'string' && (denies(wordsOf(value)) || telling(value));
+}
+
+export function tellingInput(input, known = rules.hook) {
+  return Object.getOwnPropertyNames(input).some(name => {
+    if (known.includes(name)) return false;
+    const field = Object.getOwnPropertyDescriptor(input, name);
+    return telling(name, Object.hasOwn(field, 'value') ? field.value : true);
+  });
+}
+
+const kindOf = value => value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+export function unknownKey(scope, key, kind) {
+  if (rules[scope].includes(key)) return false;
+  if (scope === 'moderation') return true;
+  if (kind === 'null') return false;
+  return kind !== 'number' || !['row','payload'].includes(scope) || telling(key);
+}
+const extra = (scope, value) => Object.keys(value).some(key => unknownKey(scope, key, kindOf(value[key])));
 const unsupported = () => { throw new Error('unsupported_format'); };
+// Unlike a session that we leave out on purpose, this one is stopped until an update.
+const formatProblem = () => { throw Object.assign(new Error('unsupported_format'), { formatProblem: true }); };
 
 // Header evidence selects one layout. No fallback to user-role response_item.
 // Codex 0.160+ runs TUI threads on the shared app-server daemon, which records
@@ -44,64 +89,111 @@ export const SOURCES = Object.freeze(['cli', 'vscode', 'exec']);
 export const INTERACTIVE_ORIGINATORS = Object.freeze(['codex-tui', 'codex_vscode', 'Codex Desktop']);
 export const interactiveSession = ({ source, originator } = {}) => source === 'cli' ||
   (source === 'vscode' && INTERACTIVE_ORIGINATORS.includes(originator));
+// Raise the first argument when changing logic outside the rule tables.
+export const PARSER_REVISION = hash(3, rules, SOURCES, INTERACTIVE_ORIGINATORS);
 export function verifyHeader(line, sessionId, { qualifiedCreatorVersion } = {}) {
   let row;
   try { row = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line)); }
   catch { unsupported(); }
   const meta = row?.payload;
-  if (row.type !== 'session_meta' || typeof meta?.cli_version !== 'string' ||
+  // An older Codex wrote another history mode or none. Its conversations are left out.
+  if (typeof row?.type === 'string' && (row.type !== 'session_meta' || typeof meta?.id !== 'string' ||
+      typeof meta.cli_version !== 'string' || ![undefined, null, 'legacy', 'paginated'].includes(meta.history_mode))) formatProblem();
+  if (row?.type !== 'session_meta' || typeof meta?.cli_version !== 'string' ||
       !/^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/u.test(meta.cli_version) || meta.cli_version.length > 100 ||
       meta.history_mode !== 'paginated' || meta.id !== sessionId ||
       !SOURCES.includes(meta.source) || meta.history_base != null ||
       meta.forked_from_id != null || meta.parent_thread_id != null ||
       meta.subagent_history_start_ordinal != null ||
       (meta.thread_source != null && meta.thread_source !== 'user')) unsupported();
+  if (tellingInput(row, rules.row) || tellingInput(meta, [])) formatProblem();
   if (!QUALIFIED_CREATORS.includes(meta.cli_version) && meta.cli_version !== qualifiedCreatorVersion) {
     const error = new Error('creator_unqualified'); error.version = meta.cli_version; throw error;
   }
   return FORMAT;
 }
 
-export function parseLine(bytes, { sessionId, wireSessionId, epoch, start, end }) {
+// Both readers reduce parts as they arrive. The discriminator may follow
+// content, so retain the verdict for each role, never a list of parts.
+export function partVerdict(user, { type, hasText, invalidText, invalidRich, keys, rich }) {
+  if (typeof type !== 'string') return 'stop';
+  if (type !== (user ? 'text' : 'Text'))
+    return user && rules.attachments.includes(type) ? null : 'unread';
+  if (!hasText || invalidText || (user && invalidRich)) return 'stop';
+  for (const key of keys) if (!rules[type].includes(key)) return 'unread';
+  return user && rich ? 'rich_input' : null;
+}
+export function combineParts(previous, next) {
+  if (previous === 'stop' || next === 'stop') return 'stop';
+  if (previous === 'unread' || next === 'unread') return 'unread';
+  return previous || next;
+}
+export const moderated = (mark, unknown) => mark != null &&
+  (unknown || mark.moderated !== false || mark.display != null);
+
+// A message can stand in an envelope, or be an item, that a later Codex added. Returns
+// whose words these seem to be, and nothing for what is known or another thread's.
+export function unfamiliar({ row, event, thread, type }, sessionId, textPart, hidden) {
+  if (event === 'item_started' || (typeof thread === 'string' && thread !== sessionId)) return undefined;
+  const known = row === 'event_msg' && event === 'item_completed';
+  if (type === 'UserMessage') return known ? undefined : 'user';
+  if (type === 'AgentMessage') return known || hidden ? undefined : 'assistant';
+  return event === 'item_completed' && textPart && !rules.others.includes(type) ? 'user' : undefined;
+}
+
+// `frozen`: an earlier version has begun to send this record. It read every delivery, and
+// the same batch has to come out again. Only a reply has a phase and a delivery; on a message
+// of the person they are unknown keys.
+export function classify(row, sessionId, parts, unknown, omit, frozen = false) {
+  const typeOf = value => {
+    if (kindOf(value) !== 'object' || typeof value.type !== 'string' || telling(value.type)) unsupported();
+    return value.type;
+  };
+  const skip = { reason: 'non_conversation' };
+  if (typeOf(row) !== 'event_msg') return skip;
+  const p = row.payload;
+  if (typeOf(p) !== 'item_completed') return skip;
+  const item = p.item, type = typeOf(item);
+  if (type !== 'UserMessage' && type !== 'AgentMessage') return skip;
+  const user = type === 'UserMessage', role = user ? 'user' : 'assistant';
+  if (typeof p.thread_id !== 'string' || p.thread_id !== sessionId || typeof p.turn_id !== 'string') unsupported();
+  if (!user && omit) return skip; // Codex hid this reply. Nothing else in it is read.
+  const phase = user ? null : item.phase, delivery = user || frozen ? null : item.delivery;
+  if (typeof item.id !== 'string' || !Array.isArray(item.content) || parts[role] === 'stop' ||
+      phase != null && typeof phase !== 'string' ||
+      delivery != null && typeof delivery !== 'string') unsupported();
+  if (unknown(role) || parts[role] === 'unread' ||
+      delivery != null && !rules.deliveries.includes(delivery) ||
+      phase != null && !rules.phases.includes(phase))
+    return { ...skip, role, unread: true };
+  return { role, reason: parts[role] };
+}
+
+export function parseLine(bytes, { sessionId, wireSessionId, epoch, start, end, onUser, frozen }) {
   let row;
   try { row = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { return { start, end, reason: 'malformed' }; }
-  if (!keys(row, ['timestamp','ordinal','type','payload','metadata']) || !tops.has(row.type) ||
-      !row.payload || typeof row.payload !== 'object') unsupported();
-  const excluded = reason => ({ start, end, reason });
-  if (row.type !== 'event_msg') return excluded('non_conversation');
-  const p = row.payload;
-  if (!events.has(p.type)) unsupported();
-  // Phase classifies a message, not its streaming completion. The 0.162.0
-  // searchOccurrences SQL unions partial items with the turn final item.
-  // Capture only item_completed; mirrors, starts and deltas remain excluded.
-  if (p.type === 'item_started' && p.item?.type === 'AgentMessage' &&
-      p.item.phase != null && !['commentary','partial_answer','final_answer'].includes(p.item.phase)) unsupported();
-  if (p.type !== 'item_completed') return excluded('non_conversation');
-  if (!keys(p, ['type','thread_id','turn_id','item','started_at_ms','completed_at_ms','content_token_count']) ||
-      p.thread_id !== sessionId || typeof p.turn_id !== 'string' || !items.has(p.item?.type)) unsupported();
-  const item = p.item;
-  if (!['UserMessage','AgentMessage'].includes(item.type)) return excluded('non_conversation');
-  const user = item.type === 'UserMessage';
-  if (!keys(item, user ? ['type','id','client_id','content'] :
-      ['type','id','content','phase','memory_citation','delivery','questions','moderation','file_environment'])) unsupported();
-  const mark = item.moderation;
-  if (mark != null && (!keys(mark, ['moderated','display','promptWellbeingResults']) ||
-      mark.moderated !== false || mark.display != null)) return excluded('non_conversation');
-  if (typeof item.id !== 'string' || !Array.isArray(item.content)) unsupported();
-  if (!user && item.phase != null && !['commentary','partial_answer','final_answer'].includes(item.phase)) unsupported();
-  const texts = [];
-  for (const part of item.content) {
-    if (part?.type === (user ? 'text' : 'Text')) {
-      if (!keys(part, user ? ['type','text','text_elements'] : ['type','text']) || typeof part.text !== 'string') unsupported();
-      if (user && part.text_elements!==undefined && !Array.isArray(part.text_elements)) unsupported();
-      // Rich markers/attachments have not been qualified; exclude their whole record.
-      if (user && part.text_elements?.length) return excluded('rich_input');
-      texts.push(part.text);
-    } else if (user && ['image','local_image','audio','local_audio','skill','mention'].includes(part?.type)) {
-      continue;
-    } else unsupported();
+  const p = row?.payload, item = p?.item, user = item?.type === 'UserMessage';
+  const texts = [], parts = { user: null, assistant: null };
+  const role = user ? 'user' : 'assistant';
+  if (Array.isArray(item?.content)) for (const part of item.content) {
+    const type = part?.type;
+    const verdict = partVerdict(user, { type, hasText: typeof part?.text === 'string',
+      invalidRich: part?.text_elements != null && !Array.isArray(part.text_elements),
+      keys: Object.keys(part ?? {}).filter(key => part[key] !== null), rich: part?.text_elements?.length });
+    // An earlier version looked no further than the first part that it left out.
+    parts[role] = frozen ? parts[role] || verdict : combineParts(parts[role], verdict);
+    if (type === (user ? 'text' : 'Text')) texts.push(part.text);
   }
+  const mark = item?.moderation, hidden = moderated(mark, mark != null && extra('moderation', mark));
+  const decision = classify(row, sessionId, parts,
+    scope => extra('row', row) || extra('payload', p) || extra(scope, item), hidden, frozen);
+  const whose = frozen ? undefined : unfamiliar({ row: row.type, event: p?.type, thread: p?.thread_id, type: item?.type }, sessionId,
+    Array.isArray(item?.content) && item.content.some(part => part?.type === 'text'), hidden);
+  if (whose === 'assistant') decision.unread = true;
+  if (whose === 'user' || decision.role === 'user') onUser?.(whose === 'user' || decision.unread === true);
+  const excluded = reason => ({ start, end, reason });
+  if (decision.reason) return { ...excluded(decision.reason), ...(decision.unread && { unread: true }) };
   const clean = normalizeBlocks(texts);
   if (clean.reason) return excluded(clean.reason);
   const completed = typeof p.completed_at_ms === 'number' && Number.isFinite(p.completed_at_ms) ?
