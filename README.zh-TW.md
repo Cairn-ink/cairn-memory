@@ -50,9 +50,9 @@ npx @cairn-ink/memory setup
 | --- | --- | --- |
 | 帳號 | 不需要 | 需要 [cairn.ink](https://cairn.ink) 帳號，用瀏覽器登入一次 |
 | 記憶放在哪 | 這台電腦上的 SQLite 資料庫 | cairn.ink |
-| 自動保存什麼 | 你和 Claude Code、Codex 的對話，以明文保存（Linux 和 WSL；macOS 目前只有 Claude Code） | 你的對話，由 cairn.ink 整理成記憶 |
+| 自動保存什麼 | 你和 Claude Code、Codex 的對話，以明文保存（Linux 和 WSL；macOS 目前只有 Claude Code） | 你的對話，由 cairn.ink 整理成記憶（Codex 目前只有 Linux 和 WSL） |
 | 存一筆記憶 | 你開口，agent 才存 | 自動，也可以請 agent 存 |
-| 怎麼找回來 | 你問，agent 才去查 | 每次提問自動帶入相關記憶 |
+| 怎麼找回來 | 你問，agent 才去查 | 每次提問自動帶入相關記憶（Codex 目前只有 Linux 和 WSL） |
 | 換一台電腦 | 不會同步 | 登入後是同一份記憶 |
 | 費用 | 免費 | 見[方案與價格](https://cairn.ink/zh-Hant/pricing) |
 
@@ -134,8 +134,9 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
   `/cairn-memory:pause` 和 `/cairn-memory:resume`。暫停期間的內容事後不會補存。
 - **兩個工具。** 第一次一起設定只要用瀏覽器登入一次。先裝 Claude Code、後加
   Codex，需要用同一個帳號再登入一次。
-- **Codex。** 只有安裝器驗證過的 Codex 版本會開啟自動記憶，
-  `npx @cairn-ink/memory status` 會顯示你的版本有沒有通過。`codex exec`
+- **Codex。** 自動記憶目前只支援 Linux 和 WSL，而且只有安裝器驗證過的 Codex
+  版本會開啟，`npx @cairn-ink/memory status` 會顯示你的版本有沒有通過。在 macOS
+  上可以用記憶工具，但不會自動保存，也不會自動帶入記憶。`codex exec`
   這類自動執行的工作預設不會保存，要另外開啟。
 
 在工作對話上開啟之前，請先讀

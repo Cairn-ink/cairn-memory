@@ -54,9 +54,9 @@ Setup first asks: where should your memory live?
 | --- | --- | --- |
 | Account | None | A [cairn.ink](https://cairn.ink) account, one browser sign-in |
 | Where memory lives | A SQLite database on this computer | cairn.ink |
-| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux and WSL; on macOS, Claude Code only for now) | Your conversations, which cairn.ink turns into memories |
+| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux and WSL; on macOS, Claude Code only for now) | Your conversations, which cairn.ink turns into memories (Codex on Linux and WSL only for now) |
 | Saving a memory | Your agent saves one when you ask | Automatic, or ask your agent |
-| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt |
+| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt (Codex on Linux and WSL only for now) |
 | Other computers | Not synced | The same memory wherever you sign in |
 | Price | Free | See [pricing](https://cairn.ink/pricing) |
 
@@ -146,9 +146,11 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory turns on only for Codex versions the installer
-  has verified, and `npx @cairn-ink/memory status` shows whether yours is one.
-  Automated `codex exec` runs are not saved unless you opt in.
+- **Codex.** Automatic memory runs on Linux and WSL for now, and only for Codex
+  versions the installer has verified; `npx @cairn-ink/memory status` shows
+  whether yours is one. On macOS the memory tools work, but nothing is saved or
+  recalled automatically. Automated `codex exec` runs are not saved unless you
+  opt in.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.

@@ -682,6 +682,18 @@ export const messages = {
     "zh": "Windows 上的 Codex 還不支援自動記憶。",
     "en": "Automatic memory is not supported for Codex on Windows yet."
   },
+  "codex_macos": {
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。",
+    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools."
+  },
+  "codex_macos_skipped": {
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次先裝 Claude Code。\n" +
+      "  要加入記憶工具：\n" +
+      "npx @cairn-ink/memory setup --client codex",
+    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
+      "  Only Claude Code is set up now. To add the tools to Codex:\n" +
+      "npx @cairn-ink/memory setup --client codex"
+  },
   "codex_tmpdir": {
     "zh": "暫存目錄位於 Codex 專案設定下，請改用中立目錄。",
     "en": "TMPDIR has ancestor project settings. Choose a neutral temporary directory."

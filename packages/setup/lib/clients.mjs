@@ -93,15 +93,16 @@ export async function setupDetected(argv, context) {
     else claudeDeclined = true;
   }
   let fallback = false;
+  const macos = context.platform === 'darwin';
   if (codexVerdict?.reason === 'codex_windows') {
     if (context.progress.wantsHandoff) {
       context.progress.handoffWindows = affirmative(await prompt(t('handoff_windows')));
     } else write(t('codex_windows_skipped'));
   } else if (codexVerdict) {
     if (!codexVerdict.qualified) {
-      if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t('codex_setup_skipped'));
+      if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t(macos ? 'codex_macos_skipped' : 'codex_setup_skipped'));
       else {
-        write(t('codex_fallback_disclosure'));
+        write(t(macos ? 'codex_macos' : 'codex_fallback_disclosure'));
         if (affirmative(await prompt(t('connect_codex_mcp')))) {
           agreed.push('codex');
           fallback = true;
@@ -201,7 +202,8 @@ export async function setupDetected(argv, context) {
     if (shared) write(t('done_shared'));
     const next = shared ? (claudeReady && codexVerdict?.installed?.enabled ? 'next_reopen' : 'next_both') :
       agreed.includes('claude') ? 'claude_restart' : 'next_codex';
-    write(t(next));
+    // Without hooks there is nothing to allow in /hooks.
+    if (!(macos && fallback && next === 'next_codex')) write(t(next));
     if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
   }
   return code;
