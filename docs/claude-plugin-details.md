@@ -68,6 +68,8 @@ The bundled Cairn MCP server also exposes explicit `remember_memory`, `recall_me
   answers in menus with the question, and plans you approve or send back. See
   [What is saved](#what-is-saved).
 - From 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not saved.
+- From 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not
+  saved.
 - Supported credential shapes are replaced locally with `[REDACTED]` in capture text and automatic
   recall queries before transmission; unrecognized secrets may remain.
 - Automatic recall sends the redacted current prompt, bounded to the protocol query limit, to the
@@ -219,10 +221,11 @@ failed before it had settled what to send no longer says so when it is made up.
 | A plan that you send back with a reason | the plan as Claude's words; "Not approved." (「退回。」 for a plan in Chinese) and your reason as yours |
 
 Not saved: every other tool call and result, the options you did not choose, option descriptions and
-previews, thinking, what a subagent does, and turns that use one of Cairn's own commands. Also not
-saved yet: what you type after another slash command, and the reason you type when you refuse an
-ordinary action. Menus and plans need a Claude Code version that records who answered them (seen from
-2.1.307).
+previews, thinking, what a subagent does, turns that use one of Cairn's own commands, and the turn in
+which Claude calls Cairn to forget, delete or correct something. What was saved before that call
+stays, for example an earlier turn in which Claude asked whether to delete it. Also not saved yet:
+what you type after another slash command, and the reason you type when you refuse an ordinary action.
+Menus and plans need a Claude Code version that records who answered them (seen from 2.1.307).
 
 Each memory that Cairn adds to a prompt shows a date: the day it was saved, by the calendar of your
 computer, or in the compact form the day of the conversation it comes from ("undated" when that is

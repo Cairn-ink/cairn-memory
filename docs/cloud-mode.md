@@ -186,6 +186,7 @@ The bundled MCP connection also exposes explicit `remember_memory`, `recall_memo
 - Product telemetry is content-free, defaults on, and can be disabled. Its schema accepts only lifecycle event, client version, platform, and a random installation id.
 - Hooks fail open: Cairn outages and timeouts do not block normal Claude Code work.
 - Runs that a program starts (`claude -p` or the Agent SDK) are not captured from plugin 0.3.15.
+- The turn in which Claude calls Cairn to forget, delete or correct something is not captured from plugin 0.3.15. What was sent before that call stays.
 - Capture workers are detached so the end of a session cannot cancel them; the allowlisted handoff is piped directly to the worker and is not written to a queue file.
 
 Use `/cairn-memory:pause`, `/cairn-memory:resume`, and `/cairn-memory:status` to control capture and recall.

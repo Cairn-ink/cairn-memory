@@ -228,6 +228,46 @@ test('what Claude Code adds to close the turn of a program that was cut off is n
     ['Third question', 'Third, on the way', 'Third answer']]);
 });
 
+const forgets = [assistant('Synthetic words with the call', 'tool_use', { message: { role: 'assistant', stop_reason: 'tool_use', content: [
+  { type: 'text', text: 'Synthetic words with the call' }, { type: 'tool_use', id: 'synthetic-call', name: 'mcp__plugin_cairn-memory_cairn__forget_in_cairn', input: {} }] } }),
+user([{ type: 'tool_result', tool_use_id: 'synthetic-call', content: 'synthetic' }], { promptSource: undefined, origin: undefined })];
+
+test('the turn in which Claude forgets something is not saved', { timeout: 60000 }, async t => {
+  const f = await computer(t), turn = name => [user(`${name} question`), assistant(`${name} answer`)];
+  await f.start(); await f.ask();
+  await f.write([...turn('First'), user('Forget the kettle'), ...now(forgets), assistant('About the kettle')]);
+  f.up = false; await f.save(await f.size());
+  f.up = true; await f.save(await f.size());
+  assert.deepEqual(f.texts(), [['First question', 'First answer'], ['First question', 'First answer']], 'the same on a retry');
+  await f.write([user('Forget the pot'), ...now(forgets), assistant('About the pot')]); await f.save(await f.size());
+  assert.deepEqual([f.bodies.length, (await f.state()).offset], [2, await f.size()], 'a turn alone sends nothing and is done');
+  await f.write(turn('Second')); await f.save(await f.size());
+  assert.deepEqual(f.texts().slice(2), [['Second question', 'Second answer']]);
+});
+
+test('a compaction in the middle of a turn that forgets something: only what was said before both is saved', { timeout: 60000 }, async t => {
+  const f = await computer(t), [call, result] = now(forgets);
+  await f.start(); await f.ask();
+  await f.write([user('Forget the kettle'), call]); await f.save(await f.size(), 'PreCompact');
+  await f.write([result, assistant('About the kettle')]); await f.save(await f.size());
+  assert.deepEqual(f.texts(), []);
+  // The save before the compaction cannot know what comes. It is in docs/limitations.md.
+  await f.write([user('Forget the pot'), assistant('Looking', 'tool_use')]); await f.save(await f.size(), 'PreCompact');
+  await f.write([...now(forgets), assistant('About the pot')]); await f.save(await f.size());
+  assert.deepEqual(f.texts(), [['Forget the pot', 'Looking']]);
+  await f.write([user('Next question'), assistant('Next answer')]); await f.save(await f.size());
+  assert.deepEqual(f.texts().slice(1), [['Next question', 'Next answer']]);
+});
+
+test('a fork does not send the turn in which its original forgot something', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start('fork'); await f.ask();
+  // What the original wrote in its last seconds looks new.
+  await f.write([user('Forget the kettle'), ...now(forgets), assistant('About the kettle'), user('New question'), assistant('New answer')]);
+  await f.save(await f.size());
+  assert.deepEqual(f.texts(), [['New question', 'New answer']]);
+});
+
 test('a fork sends nothing of what was said in the turns it copied', { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.start('fork'); await f.ask();

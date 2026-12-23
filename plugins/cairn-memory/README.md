@@ -71,6 +71,8 @@ While it is on:
   approve or send back. Other tool calls and tool results are not sent. Text you paste into a
   message, such as file contents or terminal output, is part of the message and is sent.
 - **Runs that a program starts** (`claude -p` or the Agent SDK) are not saved.
+- **The turn in which Claude forgets or deletes something in Cairn** is not saved. An earlier turn in
+  which it asked whether to do it is.
 - The project's folder path is hashed on your computer into an opaque id and only that id is sent.
 - Content-free usage events (event name, plugin version, platform and a random install id) are
   sent unless you turn off **Anonymous product telemetry**.

@@ -258,6 +258,73 @@ test('nothing said during one of our own skills is sent', () => {
       `${entrypoint} ${opener.type}`);
 });
 
+const reply = (text, stop_reason = 'end_turn') => ({ type: 'assistant', uuid: `synthetic-${Math.random()}`,
+  message: { role: 'assistant', stop_reason, content: [{ type: 'text', text }] } });
+const calls = (name = 'mcp__plugin_cairn-memory_cairn__forget_in_cairn') => ({ type: 'assistant', uuid: `synthetic-${Math.random()}`,
+  message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Synthetic words with the call' },
+    { type: 'tool_use', id: 'synthetic-call', name, input: { id: 'synthetic-item' } }] } });
+const result = extra => ({ type: 'user', uuid: `synthetic-${Math.random()}`,
+  message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'synthetic-call', content: 'synthetic', ...extra }] } });
+const contents = (records, options) => sent(records, options).map(({ content }) => content);
+const before = [user('Synthetic turn before'), reply('Synthetic answer before')];
+const after = [user('Synthetic turn after'), reply('Synthetic answer after')];
+const around = [...before, ...after].map(({ message: { content } }) => content[0].text ?? content);
+
+test('a turn in which the assistant forgets something is withheld from its first word to its last', () => {
+  // With a menu, a plan and words typed in between, on both sides of the call.
+  for (const name of ['menu-one', 'plan-feedback', 'between']) for (const at of [1, copy(name).length - 1]) {
+    const turn = copy(name);
+    assert.ok(said(turn).length > 0 && contents(turn).length > 2);
+    turn.splice(at, 0, calls(), result());
+    assert.deepEqual(contents([...before, ...turn, ...after]), around, `${name} ${at}`);
+  }
+  // Every connection puts its own name before that of the tool. A call that fails counts, too.
+  for (const connection of ['', 'mcp__cairn__', 'mcp__claude_ai_Cairn__', 'mcp__plugin_cairn-memory_cairn__'])
+    for (const tool of ['forget_in_cairn', 'forget_memory', 'correct_memory']) for (const is_error of [false, true])
+      assert.deepEqual(contents([...before, user('Forget the kettle'), calls(connection + tool), result({ is_error }),
+        reply('About the kettle'), ...after]), around, connection + tool);
+});
+
+test('no other call withholds a turn', () => {
+  const turn = [user('Do not forget_in_cairn the kettle'), calls('mcp__cairn__find_in_cairn'), result(), calls('mcp__cairn__save_to_cairn'), result(),
+    calls('mcp__notes__forget_in_cairn_later'), result(), calls('Bash'), result(), { ...calls(), isSidechain: true }, reply('The kettle is saved')];
+  assert.deepEqual(contents(turn), ['Do not forget_in_cairn the kettle', ...Array(4).fill('Synthetic words with the call'), 'The kettle is saved']);
+  // The turn in which the assistant only asks is one like any other.
+  assert.deepEqual(contents([user('Delete that card'), reply('The conversation goes with it. Shall I?'), user('Yes'), calls(), result(),
+    reply('The card is gone'), ...after]), ['Delete that card', 'The conversation goes with it. Shall I?', ...around.slice(2)]);
+});
+
+test('the rest of such a turn stays out when it is read later, until the next message', () => {
+  const woken = { ...user('<task-notification>synthetic</task-notification>'), promptSource: 'system', origin: { kind: 'task-notification' } };
+  const typed = copy('between').find(({ type }) => type === 'attachment');
+  const turnState = {};
+  assert.deepEqual(contents([user('Forget the kettle'), calls()], { turnState }), []);
+  assert.deepEqual(contents([result(), typed, reply('About the kettle'), woken, reply('Once more about the kettle')], { turnState }), []);
+  assert.deepEqual(contents(after, { turnState }), around.slice(2));
+  // Read only from the middle on.
+  assert.deepEqual(contents([reply('Looking', 'tool_use'), typed, calls(), result(), reply('About the kettle'), ...after]), around.slice(2));
+});
+
+test('where a turn with such a call begins', () => {
+  const wrapper = (text, extra) => ({ type: 'user', uuid: `synthetic-${Math.random()}`, message: { role: 'user', content: text }, ...extra });
+  const forget = [calls(), result(), reply('About the kettle')], command = '<command-message>tidy</command-message>\n<command-name>/tidy</command-name>';
+  // A slash command after an answer begins one, although its record does not say who typed it.
+  assert.deepEqual(contents([...before, wrapper(command), ...forget, ...after]), around);
+  // What Claude Code adds to a running turn does not, nor does a hook that makes the assistant go on.
+  assert.deepEqual(contents([...before, user('Forget the kettle'), reply('Looking', 'tool_use'), wrapper('<system-reminder>synthetic</system-reminder>'),
+    ...forget, ...after]), around);
+  assert.deepEqual(contents([...before, user('Forget the kettle'), reply('Shall I?'), wrapper('Stop hook feedback: synthetic', { isMeta: true }),
+    ...forget, ...after]), around);
+});
+
+test('a program that writes at the same time neither begins nor ends such a turn, nor makes one', () => {
+  const byProgram = records => records.map(record => ({ ...record, entrypoint: 'sdk-cli' }));
+  const script = byProgram([user('Program question'), reply('Program answer')]);
+  assert.deepEqual(contents([...before, user('Forget the kettle'), reply('Looking', 'tool_use'), ...script, calls(), ...script, result(),
+    reply('About the kettle'), ...after]), around);
+  assert.deepEqual(contents([before[0], ...byProgram([user('Program question'), calls(), result(), reply('Program answer')]), before[1], ...after]), around);
+});
+
 test('what a program asks for is withheld; what a person types in an editor is not', () => {
   const editor = copy('vscode-between');
   assert.equal(editor[0].promptSource, 'sdk');

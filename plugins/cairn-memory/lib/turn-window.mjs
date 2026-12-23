@@ -22,6 +22,12 @@ const opensTurn = (record) => record.type === "user" && record.isSidechain !== t
   !["tool-result", "compact-summary"].includes(machineUserRecord({ ...record, isMeta: false })) &&
   (record.promptSource !== undefined || record.origin !== undefined || machineUserRecord(record) === null);
 
+// The tools that forget or correct something in Cairn, whichever connection they
+// come from. The turn that calls one names the very thing that has to be gone.
+const FORGETS = new Set(["forget_in_cairn", "forget_memory", "correct_memory"]);
+const forgets = (record) => record.type === "assistant" && Array.isArray(record.message?.content) &&
+  record.message.content.some((block) => block?.type === "tool_use" && FORGETS.has(`${block.name}`.split("__").at(-1)));
+
 /**
  * Where the next turn or a compaction begins in these bytes of a transcript, or
  * undefined. `prompt` names the turn that is ending, whose own first line may
@@ -112,6 +118,7 @@ export async function endOfTurn(file, { turn_size: measured, prompt_id: prompt, 
  * Like `transcriptWindow` with `includeOffsets`, and:
  * - what the person says during a turn, marked `during_turn`;
  * - the turns of a run that a program started are withheld;
+ * - a turn in which the assistant forgets something in Cairn is withheld;
  * - what a subagent wrote is left out, also when it is in the same file;
  * - `turnState.finished` tells whether the assistant ended the last turn.
  */
@@ -130,7 +137,7 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     turnState.ownSkillTurn ||= own;
     return message && { ...message, ...(during_turn ? { during_turn } : {}), withheld: message.withheld || own };
   };
-  let nextOffset = 0;
+  let nextOffset = 0, turnStart = 0;
   for (const [lineIndex, line] of jsonl.split("\n").entries()) {
     const recordOffset = nextOffset;
     nextOffset += Buffer.byteLength(line) + 1;
@@ -141,6 +148,14 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     // the program's turn with records of its own, which no longer name the program.
     const program = writtenForProgram(record) || (byProgram.has(record.parentUuid) && !opensTurn(record));
     if (program && record.uuid) byProgram.add(record.uuid);
+    // The record of a slash command does not say who began it. After an answer it begins a turn.
+    if (!program && (opensTurn(record) || (turnState.finished === true && record.type === "user" &&
+        machineUserRecord(record) === "machine-wrapper"))) turnStart = messages.length;
+    if (!program && forgets(record)) {
+      // What was said before the call, and like one of our own skills all that follows.
+      for (const message of messages.slice(turnStart)) message.withheld = true;
+      turnState.ownSkillTurn = true;
+    }
     const add = (...found) => {
       for (const message of found) {
         messages.push({ ...message, recordOffset, withheld: message.withheld || program || sent.has(message.id) });
@@ -164,7 +179,9 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     }
     if (!program) noteQuestions(record, questions);
 
+    const own = turnState.ownSkillTurn === true;
     const message = ["user", "assistant"].includes(record.type) ? read(line) : undefined;
+    if (program) turnState.ownSkillTurn ||= own; // It does not end the turn of the person.
     if (message) {
       if (typeof record.uuid !== "string" || !record.uuid) message.id = createHash("sha256")
         .update(`${sessionId}\0${lineIndex}\0${message.role}\0${message.content}`).digest("hex");
