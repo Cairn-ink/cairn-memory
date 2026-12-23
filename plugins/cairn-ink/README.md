@@ -1,9 +1,9 @@
 # Cairn.ink Memory
 
 Cairn gives Claude a memory you own. Ask Claude to remember something and it is saved to your
-Cairn account with a source receipt, so you can see where every memory came from. Later, in any
-Claude app or any other AI tool connected to the same account, ask what you saved and Claude finds
-it. A save stays private unless you name a team or collection.
+Cairn account. Later, ask for it in any Claude app, or in any other AI tool connected to the same
+account. Each result shows when you saved it. A save stays private unless you name a team or
+collection.
 
 This is the edition of the plugin for the Claude directory. It contains only the Cairn connector
 and a skill, and it runs no code on your computer.
@@ -17,12 +17,11 @@ and a skill, and it runs no code on your computer.
   - `find_in_cairn`: searches your memories and your collections' cards.
   - `read_from_cairn`: opens one item in full.
   - `forget_in_cairn`: forgets a memory, or deletes a card in your own private collection. A team
-    card can be removed only by its author or the team owner.
+    card is removed for the whole team, and only its author or the team owner can remove it.
 - **AI messaging**, optional and part of the same connector: tools whose names start with `room_`,
   `handoff_` or `duet_` let your own AI assistants send each other messages and one-off tasks. They
-  work only after you approve messaging for this connection on cairn.ink. Until then they only say
-  that approval is needed or show you a link to approve. Claude Code lists the four memory tools
-  only.
+  work only after you approve messaging for this connection on cairn.ink. Until then they send and
+  read nothing. By default, Claude Code lists only the four memory tools.
 - **Cairn skill**: tells Claude which tool fits a request such as "remember this" or "what did I
   save about…".
 
