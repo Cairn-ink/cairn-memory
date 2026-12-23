@@ -1,17 +1,19 @@
 // Turns that were lost although nothing said so. A Stop hook writes how far its
 // worker may read, and Codex ends the hook after one second: when the hook cannot
 // write in that time, the worker does it. And Codex can run a program that Cairn is
-// still checking: its first turn has a boundary all the same.
+// still checking: its first turn has a boundary all the same, and the worker waits
+// for the check.
 // These tests run the installed hook as Codex does: under a native-looking
 // program that ends it after its second. Every clock of the hook runs four times
-// slower, so that a busy test computer does not decide the result.
+// slower, so that a busy test computer does not decide the result. What needs no
+// disk that stands still runs in this process, with an even slower clock.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
-import { appendFile, chmod, copyFile, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, mkdir, readFile, readdir, rename, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { Readable } from 'node:stream';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -22,9 +24,11 @@ import { readControlState, setPaused } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
 import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { cursorPath, readCursor } from '../cursor.mjs';
-import { writePromptRecall } from '../installed-state.mjs';
+import { finishedQualification, recordQualificationAttempt, writePromptRecall } from '../installed-state.mjs';
 import { runInstalled } from '../installed.mjs';
+import { FORMAT } from '../parser.mjs';
 import { binaryIdentity, canonical, KNOWN_FORMATS } from '../qualification.mjs';
+import { seenSource } from '../worker.mjs';
 import { header, item, jsonl, session } from './helpers.mjs';
 
 const version = '0.160.1';
@@ -63,15 +67,15 @@ const timer = process.env.TEST_LIMIT && setTimeout(() => hook.kill('SIGKILL'), 4
 hook.stdout.pipe(process.stdout);
 hook.stdin.end(input);
 hook.on('close', () => clearTimeout(timer));\n`);
-  return { codex, parent, clock, stall, identity: await binaryIdentity(codex), runtime: await copyRuntime(runtime) };
+  return { codex, parent, clock, stall, runtime: await copyRuntime(runtime) };
 }
 
-async function installation(t, { codex, parent, clock, stall: stallDisk, identity, runtime }, { checked = true } = {}) {
+async function installation(t, { codex, parent, clock, stall: stallDisk, runtime }, { checked = true, prompted = true } = {}) {
   const ws = createTestWorkspace(t, { prefix: 'codex-slow-disk-' }), { path } = ws;
   const home = join(path, 'home'), directory = join(home, 'codex/cairn'), root = join(home, 'codex/cairn-standalone');
   for (const name of [root, join(directory, 'qualification')]) await mkdir(name, { recursive: true, mode: 0o700 });
 
-  const captured = [], held = [];
+  const captured = [], held = [], remote = { paused: false, generation: 0, enforced: true };
   let hold = '';
   const server = createServer(async (request, response) => {
     let body = '';
@@ -81,7 +85,7 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, identit
     if (name === 'capture') captured.push(body);
     const reply = () => {
       response.setHeader('content-type', 'application/json');
-      response.end(JSON.stringify(name === 'capture' ? { duplicate: false, memoryCount: 1 } : { paused: false, generation: 0, enforced: true }));
+      response.end(JSON.stringify(name === 'capture' ? { duplicate: false, memoryCount: 1 } : remote));
     };
     if (hold === name) held.push(reply); else reply();
   });
@@ -92,10 +96,18 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, identit
     pairingRecord: null, usesClaude: false, endpoint, runtime, dailyCap: 100, captureExec: true };
   await put(config, installed);
   await put(join(directory, 'credential.json'), { version: 1, endpoint, token: 'synthetic-token' });
-  // The result of the check of this Codex program.
-  const check = () => put(join(directory, 'qualification', identity + '.json'), { identity, version, status: 'qualified',
-    policy: createHash('sha256').update(canonical(KNOWN_FORMATS)).digest('hex'), fingerprint: KNOWN_FORMATS[0] });
-  if (checked) await check();
+  const host = async () => ({ binaryPath: codex, identity: await binaryIdentity(codex), kind: 'cli' });
+  // The check of the Codex program that is there now. The program of these tests cannot pass
+  // the real check, so they start it and give its result themselves.
+  const qualification = async end => join(directory, 'qualification', (await host()).identity + end);
+  const checking = async () => writeFile(await qualification('.pending'), '', { mode: 0o600 });
+  const check = async (status = 'qualified') => {
+    if (status !== 'no result') await put(await qualification('.json'), { identity: (await host()).identity, version, status,
+      policy: createHash('sha256').update(canonical(KNOWN_FORMATS)).digest('hex'), fingerprint: KNOWN_FORMATS[0] });
+    await rm(await qualification('.pending'), { force: true });
+    if (status !== 'qualified') await recordQualificationAttempt(config, await host());
+  };
+  if (checked) await check(); else await checking();
   await writePromptRecall(config, false);
   assert.equal((await resolveClient({ client: 'codex', home, root, usesClaude: false, isolatedCodex: true,
     initialize: true, env: { HOME: home } })).enabled, true);
@@ -127,6 +139,23 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, identit
   const rollout = join(path, 'rollout.jsonl'), cursor = cursorPath(root, hostedTargetId({ endpoint }), session);
   await writeFile(rollout, header({ source: 'cli', originator: 'codex_cli', cli_version: version }), { mode: 0o600 });
   const input = event => ({ hook_event_name: event, session_id: session, cwd: path, transcript_path: rollout, prompt: 'Synthetic prompt' });
+  // The installed program in this process.
+  const run = (event, content, options) => runInstalled(config, event, Readable.from([Buffer.from(JSON.stringify(content))]),
+    { signal: AbortSignal.timeout(60000), detectHost: host, ...options });
+  // A Stop hook that has no time left for its own write, but goes on. Returns what its worker was given.
+  async function lateStop(extra) {
+    const start = Date.now(), began = performance.now(), { now } = performance, date = Date.now, { setTimeout } = globalThis;
+    const clocks = [t.mock.method(Date, 'now', () => start + (date() - start) / 50),
+      t.mock.method(performance, 'now', () => began + (now.call(performance) - began) / 50),
+      t.mock.method(globalThis, 'setTimeout', (work, ms, ...rest) => setTimeout(work, ms * 50, ...rest))];
+    const launched = [];
+    try {
+      assert.equal(await run('Stop', { ...input('Stop'), ...extra }, { slowAt: performance.now(),
+        launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } }), '{}');
+    } finally { for (const clock of clocks) clock.mock.restore(); }
+    assert.equal(launched.length, 1);
+    return launched[0];
+  }
   async function hook(event, { stall = false } = {}) {
     const child = spawn(codex, [parent, JSON.stringify(input(event)), '--import', clock, ...(stall ? ['--import', stallDisk] : []),
       join(runtime, 'integrations/codex/entry.mjs'), config, event],
@@ -143,10 +172,12 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, identit
   const say = async (word, between = '') => appendFile(rollout,
     item(word + '_QUESTION', ++number) + between + item(word + '_ANSWER', ++number, 'assistant'));
   // The time of the first prompt is the boundary of a new conversation.
-  await hook('UserPromptSubmit');
-  assert.equal((await readCursor(cursor)).offset, (await stat(rollout)).size);
+  if (prompted) {
+    await hook('UserPromptSubmit');
+    assert.equal((await readCursor(cursor)).offset, (await stat(rollout)).size);
+  }
   const place = () => readFile(cursor, 'utf8').catch(error => { assert.equal(error.code, 'ENOENT'); });
-  return { root, config, installed, put, check, rollout, cursor, place, input, hook, say, captured, idle, holding, identity, codex,
+  return { root, config, installed, put, host, check, checking, workers, remote, rollout, cursor, place, input, run, lateStop, hook, say, captured, idle, holding,
     sent: word => captured.filter(body => body.includes(word)).length,
     // The worker asks for the pause state first. The answer waits until the test has done its part.
     async during(work) {
@@ -232,16 +263,72 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
     assert.equal(await f.place(), left);
   });
 
+  await t.test('a slow hook goes on with its own write and starts one worker', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared);
+    await f.say('ONCE');
+    const control = await readControlState(f.root), { size, file } = await seenSource(f.rollout);
+    const { parser, ...handoff } = await f.lateStop();
+    assert.deepEqual(handoff, { client: 'codex', sessionId: session, path: f.rollout, cwd: f.input('Stop').cwd,
+      generation: control.generation, byteEnd: size, endIntent: false, release: file, host: await f.host() });
+    assert.equal((await readCursor(f.cursor)).pending.end, size);
+    // Only a hook can move the conversation to another file.
+    const other = f.rollout + '.other';
+    await copyFile(f.rollout, other);
+    await f.lateStop({ transcript_path: other });
+    assert.equal((await readCursor(f.cursor)).file, (await seenSource(other)).file);
+    assert.equal(f.captured.length, 0);
+  });
+
+  await t.test('a late worker reads nothing after Cairn was turned off', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared);
+    await f.say('KEPT');
+    const handoff = await f.lateStop(), before = await f.place();
+    await f.put(f.config, { ...f.installed, enabled: false });
+    await f.run('worker', handoff);
+    assert.equal(f.captured.length, 0);
+    assert.equal(await f.place(), before);
+    // Nothing else had changed.
+    await f.put(f.config, f.installed);
+    await f.run('worker', handoff);
+    assert.equal(f.sent('KEPT_ANSWER'), 1);
+  });
+
+  await t.test('a late worker releases nothing of a file that its hook did not see', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared), start = await readFile(f.rollout);
+    await f.say('LONG'.repeat(100));
+    const handoff = await f.lateStop();
+    await writeFile(f.rollout + '.next', start, { mode: 0o600 });
+    await rename(f.rollout + '.next', f.rollout);
+    await f.lateStop();
+    await f.say('UNSEEN');
+    await f.run('worker', handoff);
+    assert.equal(f.captured.length, 0);
+  });
+
   await t.test('the first turn of a program that is being checked is saved', { timeout: 60000 }, async t => {
     const f = await installation(t, shared, { checked: false });
-    // The program of this test cannot pass the real check. Its result is written here.
-    await f.idle();
     await f.say('FIRST');
-    // The check has not ended when the first turn ends: the turn waits for the next one.
+    // The turn ends before the check does. Its worker waits.
     await f.hook('Stop');
-    await f.idle();
-    assert.equal(f.captured.length, 0);
+    await delay(500);
+    assert.deepEqual([f.workers().length, f.captured.length], [1, 0]);
     await f.check();
+    await until(() => f.sent('FIRST_ANSWER'), 'the first turn');
+    await f.idle();
+    await f.hook('UserPromptSubmit');
+    await f.say('SECOND');
+    await f.hook('Stop');
+    await until(() => f.sent('SECOND_ANSWER'), 'the second turn');
+    await f.idle();
+    for (const word of ['FIRST_QUESTION', 'FIRST_ANSWER', 'SECOND_QUESTION']) assert.equal(f.sent(word), 1);
+  });
+
+  await t.test('a first turn whose end was missed is saved with the next turn', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false });
+    await f.say('FIRST');
+    await f.check();
+    // The conversation is resumed.
+    await f.hook('SessionStart');
     await f.hook('UserPromptSubmit');
     await f.say('SECOND');
     await f.hook('Stop');
@@ -250,20 +337,88 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
     for (const word of ['FIRST_QUESTION', 'FIRST_ANSWER', 'SECOND_QUESTION']) assert.equal(f.sent(word), 1);
   });
 
-  await t.test('a slow hook and its late hand-over start one worker', { timeout: 60000 }, async t => {
-    const f = await installation(t, shared), launched = [];
-    await f.say('ONCE');
-    const control = await readControlState(f.root), host = { binaryPath: f.codex, identity: f.identity, kind: 'cli' };
-    assert.equal(await runInstalled(f.config, 'Stop', Readable.from([Buffer.from(JSON.stringify(f.input('Stop')))]), {
-      signal: AbortSignal.timeout(20000), detectHost: async () => host, slowAt: performance.now(),
-      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } }), '{}');
-    // The hook goes on until its process ends. It must not start a second worker.
-    await until(async () => (await readCursor(f.cursor)).pending, 'the write of the slow hook');
-    await delay(200);
-    assert.equal(launched.length, 1);
-    const { release, ...handoff } = launched[0];
-    assert.equal(release, true);
-    assert.deepEqual(handoff, { client: 'codex', parser: handoff.parser, sessionId: session, path: f.rollout,
-      cwd: f.input('Stop').cwd, generation: control.generation, byteEnd: (await stat(f.rollout)).size, endIntent: false, host });
+  for (const [name, stop, start] of [
+    ['a check that fails', f => f.check('changed'), () => utimes(shared.codex, new Date(), new Date())],
+    ['a check without a result', f => f.check('no result'), () => {}],
+    ['a pause', f => setPaused(f.root, true), f => setPaused(f.root, false)],
+    ['a pause on the website', f => { f.remote.paused = true; f.remote.generation = 1; }, f => { f.remote.paused = false; }],
+    ['turning Cairn off', f => f.put(f.config, { ...f.installed, enabled: false }),
+      async f => { await rotateAutomaticBoundary(f.root); await f.put(f.config, f.installed); }],
+  ]) await t.test(`after ${name} during the first check, the turn of that time is not sent`, { timeout: 90000 }, async t => {
+    const f = await installation(t, shared, { checked: false });
+    await f.say('WAITING');
+    await f.hook('Stop');
+    await stop(f);
+    await f.say('STOPPED');
+    await start(f);
+    // Codex may have updated itself: this is the check of the program that is there now.
+    await f.check();
+    await f.idle();
+    for (const word of ['RESUMED', 'AGAIN']) {
+      await f.hook('UserPromptSubmit');
+      await f.say(word);
+      await f.hook('Stop');
+      await f.idle();
+    }
+    assert.deepEqual(['WAITING', 'STOPPED', 'RESUMED_QUESTION', 'RESUMED_ANSWER', 'AGAIN_ANSWER'].map(f.sent), [0, 0, 1, 1, 1]);
+  });
+
+  await t.test('before the check has passed, a hook reads nothing of the conversation', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false, prompted: false }), launched = [];
+    // A hook that looks into this file does nothing.
+    await writeFile(f.rollout, 'no conversation\n');
+    await f.run('UserPromptSubmit', f.input('UserPromptSubmit'));
+    assert.equal((await readCursor(f.cursor)).observedEnd, 16);
+    await f.run('Stop', f.input('Stop'), { slowAt: performance.now() + 60000,
+      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } });
+    const [{ generation, ...handoff }] = launched;
+    assert.equal(generation, (await readControlState(f.root)).generation);
+    assert.deepEqual(handoff, { client: 'codex', parser: FORMAT, sessionId: session, path: f.rollout, cwd: f.input('Stop').cwd,
+      byteEnd: 16, endIntent: false, release: (await seenSource(f.rollout)).file, host: await f.host() });
+  });
+
+  await t.test('a worker that waits for the check reads nothing after Cairn was turned off', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false });
+    await f.say('WAITING');
+    await f.hook('Stop');
+    const before = await f.place();
+    await f.put(f.config, { ...f.installed, enabled: false });
+    await f.check();
+    await f.idle();
+    assert.deepEqual([f.captured.length, await f.place()], [0, before]);
+  });
+
+  await t.test('a worker waits only while the check is running, and not for ever', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false, prompted: false }), began = performance.now();
+    assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 300 })).status, 'pending');
+    assert.ok(performance.now() - began >= 300);
+    await f.check('no result');
+    assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 60000 })).status, 'pending');
+    assert.ok(performance.now() - began < 30000);
+  });
+
+  await t.test('only a check that did not pass is kept as history', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { prompted: false }), history = join(dirname(f.config), 'codex-qualification-attempt.json');
+    await f.run('qualify', await f.host());
+    await assert.rejects(stat(history), { code: 'ENOENT' });
+    await rm(join(dirname(f.config), 'qualification', (await f.host()).identity + '.json'));
+    await f.run('qualify', await f.host());
+    assert.equal(JSON.parse(await readFile(history)).identity, (await f.host()).identity);
+  });
+
+  await t.test('a program that is being checked does nothing for an exec run or after a failed check', { timeout: 60000 }, async t => {
+    const f = await installation(t, shared, { checked: false, prompted: false });
+    await f.put(f.config, { ...f.installed, captureExec: false });
+    const turn = async options => {
+      const launched = [];
+      await f.run('UserPromptSubmit', f.input('UserPromptSubmit'), options);
+      await f.run('Stop', f.input('Stop'), { ...options, slowAt: performance.now() + 60000, launch: async () => { launched.push(1); } });
+      return [await f.place(), launched.length];
+    };
+    assert.deepEqual(await turn({ detectHost: async () => ({ ...await f.host(), execSession: true }) }), [undefined, 0]);
+    // The screen says from now on that memory is paused.
+    await f.check('no result');
+    await f.checking();
+    assert.deepEqual(await turn(), [undefined, 0]);
   });
 });

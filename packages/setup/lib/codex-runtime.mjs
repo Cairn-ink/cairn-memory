@@ -20,7 +20,7 @@ import { conforms } from '../runtime/integrations/client/hosted-contract.mjs';
 import { stateLock } from '../runtime/integrations/client/state-lock.mjs';
 import { hostedPauseStatus } from '../runtime/integrations/client/hosted-pause.mjs';
 import { readLastCapture, readInstallation, validateInstallation, readCredential, writeCredential, clientOptions,
-  promptRecallEnabled, writePromptRecall } from '../runtime/integrations/codex/installed-state.mjs';
+  promptRecallEnabled, writePromptRecall, forgetQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
 import { observedHosts, qualifyBinary, refreshObservedHost, qualificationStatus, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
@@ -635,6 +635,7 @@ export async function setupInstalledCodex(context) {
     // delivery; finish identity readiness before fallible policy/hook publication.
     if (previous) await rotateBoundary(previous.root);
     await privateWrite(path,JSON.stringify(config));progress.install=true;
+    await forgetQualificationAttempt(path);
     if (identity.complete) {
       const delivered = await readInstallation(path);
       if (delivered.root!==identity.root || delivered.pairingRecord!==identity.pairingRecord) throw new Error('codex_pairing_unavailable');

@@ -1,13 +1,14 @@
 // The Codex hooks find the running Codex through /proc, so on macOS they save
 // and recall nothing. Cloud setup and status must say so.
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
 import { fixture } from './clients.test.mjs';
 import { messages, translator } from '../lib/messages.mjs';
 import { opaqueProjectId } from '../runtime/integrations/client/pairing.mjs';
+import { recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
 
 const library = process.env.CAIRN_SETUP_TEST_PACKAGE ?
   pathToFileURL(join(process.env.CAIRN_SETUP_TEST_PACKAGE, 'lib/')) : new URL('../lib/', import.meta.url);
@@ -122,3 +123,17 @@ for (const lang of ['en', 'zh']) {
       'codex_automatic', 'codex_format_pending', 'codex_format_unavailable', 'codex_format_changed', 'not_installed', 'next_codex');
   });
 }
+
+// The hooks say that memory is paused after a check of Codex without a result.
+test('setup starts without the earlier checks of Codex', async c => {
+  const f = await fixture(c), directory = join(f.codexHome, 'cairn'), history = join(directory, 'codex-qualification-attempt.json');
+  const setup = async () => {
+    const result = await f.run({ args: ['setup', '--client', 'codex'] });
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+  };
+  await setup();
+  await recordQualificationAttempt(join(directory, 'installation.json'), { identity: 'a'.repeat(64) });
+  await stat(history);
+  await setup();
+  await assert.rejects(stat(history), { code: 'ENOENT' });
+});

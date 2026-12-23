@@ -17,11 +17,12 @@ write has its own 50 ms flush deadline; worker stdout/stderr are discarded.
 A Stop or PreCompact hook writes how far its worker may read. When it cannot do so within
 500 ms from the start of the process, because the disk is slow or a worker of the same
 session is still sending an earlier turn, the hook hands its worker the facts as they are
-now, without content: the pause generation, the size of the conversation file and the
-conversation. The worker repeats the installation, pause, source
-and binding checks under the session's lock, releases the text only up to that size, and
-sets no boundary. After a pause, an end of the installation or a new generation it sends
-nothing and moves nothing.
+now, without content: the pause generation, the conversation, and the identity and size of
+its file. The hook goes on with its own write until its time is up. The worker checks the
+installation and the pause generation when it starts, repeats the pause, source and binding
+checks under the session's lock, and checks once more before it sends. It releases the text
+only of that file and up to that size, and sets no boundary. After a pause, an end of the
+installation or a new generation it sends nothing and moves nothing.
 
 `installed.mjs` reads owner-private installation/credential state, checks the
 current binary on every invocation and verifies binding/policy. Stop/PreCompact
@@ -204,9 +205,15 @@ identity; changed evidence stays closed with an explicit status message.
 Hooks detect the closest native Codex ancestor through `/proc` and distinguish
 `app-server` from CLI. They only stat identity/read a private verdict; no schema
 subprocess or binary hashing blocks a hook. Pending qualification schedules one
-background probe and withholds automatic work. Only `UserPromptSubmit` still records the
-content-free boundary of its session, so the first turn after setup or after an update of
-Codex is saved once the probe has passed. Setup/status also qualify outside
+background probe and withholds automatic work. The first turn after setup or after an
+update of Codex does not wait for this first probe: `UserPromptSubmit` records the
+content-free boundary of its session, and the hook at the end of the turn starts a worker,
+which waits up to 30 seconds for the verdict before it opens the conversation. The boundary
+carries a token for that binary alone (`armWhileChecked` in `worker.mjs`). It is void when
+the first probe ends without a pass, when another binary passes, and after a pause or a new
+generation; the next hook then sets a new one. Exec runs get neither. Only a probe that did
+not pass is kept as history, because a session start then says that memory is paused. Setup
+removes that history. Setup/status also qualify outside
 the hook hot path, in disposable HOME/CODEX_HOME with no model calls. Detached workers
 re-check the originating binary’s identity/verdict before capture. Unknown rollout
 creators require trusted current-host or current-policy cached creator format

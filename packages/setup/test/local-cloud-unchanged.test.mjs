@@ -131,7 +131,7 @@ const durabilityRuntimeChanges = new Map([
     // A launched worker goes on window by window to the end that the last hook saw.
     previousLongTurn: 'c6f4f4e173f52800196ae39fc685143b924ea923673ad66c50685b565b165512',
     // A worker can release the text for a hook that could not write in time.
-    current: 'fe9ffc616711b1d072f9409cfc238cdc1483d5fb196735e9922132e0546f03fa',
+    current: '9f6e87b87b52e6166c17bb6652bdaf1f07864df9426db97485aac10890671e8e',
   }],
   ['integrations/codex/entry.mjs', {
     historical: '558a2f9f5cbed3c4e08146626708ba5ab4374e6938fa9c2e1cdc935d50580952',
@@ -188,7 +188,7 @@ const durabilityRuntimeChanges = new Map([
     previousCallerDeadline: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
     // A capture hook that cannot write in time hands the same facts to its worker, and the
     // first turn of a program that is being checked has its boundary.
-    current: '10985b15f20cf472aeb85df2af08d5d152a59c768f42a01f7aadb454584ab93a',
+    current: '3a6c810bf9433bcecdeabafe3fd436f3be66a24347b0d8c60706de7f72060bf0',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',

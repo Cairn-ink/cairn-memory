@@ -1,5 +1,4 @@
 import { spawn } from 'node:child_process';
-import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClient, clientProjectId } from '../client/pairing.mjs';
@@ -7,14 +6,14 @@ import { automaticPolicy, automaticGuard } from '../client/automatic-policy.mjs'
 import { readControlState } from '../client/control-state.mjs';
 import { hostedTargetId } from '../client/transport-hosted.mjs';
 import { handleHook, readHookInput, validateHook, workerFromHandoff } from './hook.mjs';
-import { establishPauseBoundary } from './worker.mjs';
+import { armWhileChecked, establishPauseBoundary, seenSource, servedProgram } from './worker.mjs';
 import { cursorPath, readCursor } from './cursor.mjs';
 import { codexControl } from './tripwire.mjs';
 import { detectRunningHost, cachedQualification, observeHost, qualifyBinary, validHost, boundBinary,
   scheduleQualification, finishQualification, hasQualifiedCreator } from './qualification.mjs';
 import { readInstallation, readCredential, clientOptions, childEnvironment, promptRecallEnabled } from './installed-state.mjs';
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
-import { captureStopNotice, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
+import { captureStopNotice, finishedQualification, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
 import { FORMAT } from './parser.mjs';
 
@@ -47,12 +46,13 @@ function launchQualification(configPath,host) {
 
 // Local only: a cursor already on this generation and tripwire needs nothing, so a
 // running worker's lock never delays recall. Stop still sets the boundary at the latest.
-async function promptBoundary(binding) {
+async function promptBoundary(binding, program, checking) {
   try {
     const [control, cursor] = await Promise.all([codexControl(binding.root),
       readCursor(cursorPath(binding.root, binding.targetId, binding.sessionId))]);
-    if (!control.paused && (cursor?.generation !== control.generation || cursor.arm !== control.arm))
-      await establishPauseBoundary(binding);
+    if (!control.paused && (cursor?.generation !== control.generation ||
+        ![control.arm, armWhileChecked(control.arm, program)].includes(cursor.arm)))
+      await establishPauseBoundary(binding, checking ? { checking: program } : {});
   } catch { /* Recall never depends on the boundary. */ }
 }
 
@@ -74,14 +74,16 @@ function launchWorker(configPath, config, content) {
 export async function runInstalled(configPath, event, stream, { signal, launch = launchWorker,
   detectHost = detectRunningHost, deliver, recallDeadline, slowAt, noticeOptions = {} } = {}) {
   const gateDeadline = recallDeadline ?? performance.now() + (event === 'worker' ? 62500 : 2000);
-  const config = await readInstallation(configPath);
+  let config = await readInstallation(configPath);
   if (!config.enabled || signal.aborted) return '';
   if(event==='qualify') {
     const host=await readHookInput(stream,{deadlineMs:750});
     if(!validHost(host))return '';
-    try {await qualifyBinary(configPath,host);} finally {
+    let verdict;
+    try {verdict=await qualifyBinary(configPath,host);} finally {
       await finishQualification(configPath,host);
-      await recordQualificationAttempt(configPath,host,{now:noticeOptions.now});
+      // From here on, the screen says that memory is paused until this program has passed.
+      if(verdict?.status!=='qualified') await recordQualificationAttempt(configPath,host,{now:noticeOptions.now});
     }
     return '';
   }
@@ -96,22 +98,29 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     if(event==='worker') {
       input=await readHookInput(stream,{deadlineMs:750});
       const host=input?.host;
+      qualification={...await finishedQualification(configPath,host,{signal}),host};
       if(!await boundBinary(host))return '';
-      qualification={...await cachedQualification(configPath,host),host};
       delete input.host;
+      // Cairn can have been turned off or set up again during this wait.
+      config=await readInstallation(configPath);
+      if(!config.enabled)return '';
     } else qualification=await currentHost(configPath,{detect:detectHost,
       // This record is diagnostic. On a slow disk it must not hold up recall or capture.
       ...(event === 'SessionStart' ? {} : {observe:async (_path,host)=>{pendingHost=host;}})});
-    // Codex can run a new program before its check has finished, for example right after setup.
-    // The boundary of the first turn holds no content and does not wait for the check: Stop
-    // then saves the turn if the check has passed by that time.
-    const checking = event === 'UserPromptSubmit' && qualification.status === 'pending' && qualification.host !== undefined;
+    const { host } = qualification;
+    // Codex can run a new program before its first check has finished, for example right after
+    // setup. Its first turn does not wait for the check. The prompt sets a boundary without
+    // content, which counts for this program alone and only if this first check passes. The end
+    // of the turn starts a worker, which waits for the check before it opens the conversation.
+    const checking = !['SessionStart', 'worker'].includes(event) && qualification.status === 'pending' && host !== undefined &&
+      qualification.pendingNotice !== true && (host.execSession !== true || config.captureExec === true);
     if((qualification.status!=='qualified' && !checking) || signal.aborted) {
       if (event !== 'SessionStart' || signal.aborted) return '';
       input=await readHookInput(stream,{deadlineMs:300});
       if (validateHook(input).event !== event) return '';
       return captureStopNotice(configPath,config,input,qualification,{...noticeOptions,signal});
     }
+    const program = await pendingCaptureNotice(configPath,host) ? undefined : host.identity;
     input??=await readHookInput(stream,{deadlineMs:300});
     let sessionToken;
     if (event === 'SessionStart') {
@@ -129,7 +138,7 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // automation. Resume appends to the old rollout without replacing its source
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
-    if (!session || (!checking && (!session.interactive || qualification.host.execSession === true) &&
+    if (!session || (!checking && (!session.interactive || host.execSession === true) &&
         config.captureExec !== true) || signal.aborted) return '';
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
@@ -144,9 +153,9 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       const { release, ...handoff } = input;
       const guard = automaticGuard(config.root, config.endpoint, policy);
       const transport = installedTransport(config, token, remote.generation);
-      await workerFromHandoff(handoff, { clientOptions: options, targetId, transport, guard,
-        mode: 'hosted', overallMs: 60000, deadlineMs: gateDeadline, signal, release: release === true,
-        qualifiedCreatorVersion: qualification.version, qualifyCreator });
+      await servedProgram.run(program, () => workerFromHandoff(handoff, { clientOptions: options, targetId, transport, guard,
+        mode: 'hosted', overallMs: 60000, deadlineMs: gateDeadline, signal, release,
+        qualifiedCreatorVersion: qualification.version, qualifyCreator }));
       return '';
     }
     const hook = validateHook(input);
@@ -157,17 +166,18 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       // Codex writes the rollout header and runs this hook before it records the
       // prompt. A session first seen here gets its boundary before its coming turn,
       // which Stop then captures, whether or not prompt recall is on.
-      await promptBoundary({ root: config.root, targetId, projectId, sessionId: hook.sessionId, path: hook.path });
+      await promptBoundary({ root: config.root, targetId, projectId, sessionId: hook.sessionId, path: hook.path },
+        program, checking);
       if (checking || !await promptRecallEnabled(configPath) || signal.aborted) return '';
       const token = await readCredential(configPath, config.endpoint);
-      return await recallContext(input, config, token, projectId, signal, async () => await promptRecallEnabled(configPath) && Boolean(await boundBinary(qualification.host)), publishHost, deliver, { deadlineMs: recallDeadline });
+      return await recallContext(input, config, token, projectId, signal, async () => await promptRecallEnabled(configPath) && Boolean(await boundBinary(host)), publishHost, deliver, { deadlineMs: recallDeadline });
     }
     if (event === 'SessionStart') {
       const token = sessionToken;
       const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
-      if (hook.path) await establishPauseBoundary({ root: config.root,targetId,projectId,
-        sessionId: hook.sessionId,path: hook.path });
+      if (hook.path) await servedProgram.run(program, () => establishPauseBoundary({ root: config.root,targetId,projectId,
+        sessionId: hook.sessionId,path: hook.path }));
       // Protocol 0.3.0 startup context requires a qualified local o200k counter
       // and separate authority acceptance. Keep that optional port disabled.
       return '';
@@ -175,29 +185,29 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     const control = await readControlState(config.root);
     if (control.paused || signal.aborted) return '';
     let handed;
-    const hand = handoff => handed ??= launch(configPath, config, JSON.stringify({ ...handoff, host: qualification.host }));
-    const captured = () => handleHook(input, { clientOptions: options, targetId,
-      qualifiedCreatorVersion: qualification.version, qualifyCreator,
-      launch: async content => { if (!signal.aborted) await hand(JSON.parse(content)); } });
-    if (slowAt === undefined || hook.path === null) return (await captured()).output;
+    const hand = handoff => handed ??= launch(configPath, config, JSON.stringify({ ...handoff, host }));
     // The hook writes how far its worker may read. It waits for the disk, and for a worker
     // that is still sending an earlier turn. Codex ends a hook after one second. When the
     // wait is longer, the worker gets the same facts as they are now, without content, and
-    // writes them itself after the same checks.
-    const { size } = await stat(hook.path);
+    // writes them itself after the same checks. The hook goes on with its own write until its
+    // time is up: only a hook can move a conversation to another file.
+    const seen = slowAt === undefined || hook.path === null ? undefined : await seenSource(hook.path).catch(() => {});
     const late = async () => {
       signal.throwIfAborted();
       await hand({ client: 'codex', parser: FORMAT, sessionId: hook.sessionId, path: hook.path, cwd: hook.cwd,
-        generation: control.generation, byteEnd: size, endIntent: event === 'SessionEnd', release: true });
-      return '{}';
+        generation: control.generation, byteEnd: seen.size, endIntent: event === 'SessionEnd', release: seen.file });
     };
-    let timer;
+    if (checking) {
+      if (seen) await late();
+      return '';
+    }
+    const timer = seen && setTimeout(() => { late().catch(() => {}); }, Math.max(0, slowAt - performance.now()));
     try {
-      return await Promise.race([
-        captured().then(({ output, status }) => status === 'capture_unavailable' ? late() : output),
-        new Promise((resolve, reject) => {
-          timer = setTimeout(() => { late().then(resolve, reject); }, Math.max(0, slowAt - performance.now()));
-        })]);
+      const { output, status } = await servedProgram.run(program, () => handleHook(input, {
+        clientOptions: options, targetId, qualifiedCreatorVersion: qualification.version, qualifyCreator,
+        launch: async content => { if (!signal.aborted) await hand(JSON.parse(content)); } }));
+      if (seen && status === 'capture_unavailable') await late();
+      return output;
     } finally { clearTimeout(timer); }
   } finally {
     // Early hook decisions still record the observed host. A context result has
