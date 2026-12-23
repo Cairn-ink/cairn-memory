@@ -180,8 +180,8 @@ function prepareBoundaryFacts(key, facts) {
 /** @typedef {ReturnType<typeof prepareBoundaryFacts>} BoundaryFacts */
 /** @typedef {{ targets: Set<string>, facts: TextFact[], prepared: WeakMap<CryptoKey, BoundaryFacts> }} Domain */
 
-/** @param {Parts} parts @param {Signer} key @param {BoundaryFacts} evidence */
-async function candidateRuns(parts, key, { grams, short, exhaustive }) {
+/** @param {Parts} parts @param {Signer} key @param {BoundaryFacts} evidence @param {ReadonlySet<string>} [known] */
+async function candidateRuns(parts, key, { grams, short, exhaustive }, known) {
   const offsets = [];
   let joined = "";
   for (const { text, spaceBefore } of parts) {
@@ -202,7 +202,8 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
     const last = Array.from(text.slice(-8)).slice(-4);
     return last.length === 4 ? last.join("") : "";
   }) : [];
-  const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])];
+  // Another gram cannot have one of the stored signatures, so it needs none of its own.
+  const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])].filter(gram => !known || known.has(gram));
   const signed = distinct.length ? await signShingleGrams(distinct, key, coreFingerprintLabels) : [];
   const possible = new Set(distinct.filter((_, index) => grams.has(signed[index])));
   const lastStart = lastDistinctStart(parts);
@@ -234,6 +235,7 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
 
 /** Compile the forget MAC domains once. A boundary match uses the same normalized
  * contiguous runs as the SHA scanner, including runs across line breaks.
+ * `known` has every gram of the forgotten texts, from a caller that checked them against the facts.
  * @param {Scope} scope @param {readonly TextFact[]} facts @param {string} hostedPrefix */
 export function keyedForgetPassages(scope, facts, hostedPrefix) {
   /** @type {Map<string, Map<string, Domain>>} */
@@ -254,8 +256,8 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
     }
   }
   if (!domains.size) return;
-  /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed] */
-  return async (raw, keys, failClosed = true) => {
+  /** @param {string} raw @param {readonly Signer[]} keys @param {boolean} [failClosed] @param {ReadonlySet<string>} [known] */
+  return async (raw, keys, failClosed = true, known) => {
     if (raw.length > MAX_LEGACY_PASSAGE_TEXT_UNITS) return failClosed;
     const clean = cleanContent(raw);
     const normalized = clean.normalize("NFKC");
@@ -282,7 +284,7 @@ export function keyedForgetPassages(scope, facts, hostedPrefix) {
             evidence = prepareBoundaryFacts(key, facts);
             prepared.set(key.signingKey, evidence);
           }
-          for (const text of await candidateRuns(parts, key, evidence)) {
+          for (const text of await candidateRuns(parts, key, evidence, known)) {
             if (seen.has(text)) continue;
             if (units < 200_000) {
               seen.add(text);

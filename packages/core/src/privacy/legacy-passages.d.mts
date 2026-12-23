@@ -19,8 +19,9 @@ export declare function forgetPassageMatcher(scope: Scope, facts: readonly TextF
   options?: { failClosed?: boolean }): ((raw: string) => boolean) | undefined;
 export declare const MAX_BOUNDARY_SIGNATURES: number;
 export declare function keyedExactText(raw: string, key: FingerprintKey): Promise<TextFact["text"]>;
+/** `known`: every character gram of all these forgotten texts, from a caller that checked them against the facts' signatures. */
 export declare function keyedForgetPassages(scope: Scope, facts: readonly TextFact[], hostedPrefix: string):
-  ((raw: string, keys: readonly FingerprintKey[], failClosed?: boolean) => Promise<boolean | "unavailable">) | undefined;
+  ((raw: string, keys: readonly FingerprintKey[], failClosed?: boolean, known?: ReadonlySet<string>) => Promise<boolean | "unavailable">) | undefined;
 export interface MaskedPassageOptions {
   /** Include marked edit facts as well as forget facts. Defaults to forget only. */
   allOrigins?: boolean;
