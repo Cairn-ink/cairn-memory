@@ -108,8 +108,9 @@ active local control. If the transcript is missing at start, this also requires 
 published active hosted authority; unknown pending starts remain conservative after a
 pause. Existing transcripts still use only local control for their start boundary.
 From 0.3.15, when the start hook ran out of its one second, for example on a very busy
-computer, the hook of the first prompt writes the same record by the same rules. The
-prompt itself is not in the transcript yet at that moment.
+computer, the hook of the first prompt can write that record instead, by the same rules. The
+prompt itself is not in the transcript yet at that moment. It does so after it has added the
+memories, if it still has the time, and only when no save of this conversation has begun.
 On native Windows, from 0.3.14, a new conversation can be captured from its start too, by the
 rules in the native Windows section below.
 Known gaps, which skip a turn and never send paused text: the first new session after
@@ -199,10 +200,10 @@ paired launcher handoffs validate it.
 A save normally takes one turn: from your message to the end of Claude's answer. Turns that could not
 be saved before go with it. Claude Code asks for the save a moment before it writes the end of that
 answer, so the save waits for it, for about three seconds at most; an answer that comes even later
-goes with the next save. The save ends there even when you have already sent the next message. Before
+goes with the next save. The next message, if it is there already, belongs to the next save too. Before
 a compaction, Claude Code may ask for a save in the middle of a turn; the last request of that save
-says so, because the turn is not over. When such a save is made up later by another conversation, it
-no longer says so.
+says so, because the turn is not over. A save like that which failed before its first request no
+longer says so when it is made up.
 
 | In the conversation | What Cairn gets |
 | --- | --- |
@@ -251,14 +252,17 @@ saves could not start in the last seven days.
 
 ### When the account changes
 
-What one account could not save is never sent to another one. Every saved position names its account
-by a hash of the endpoint and token (native Windows from 0.3.14, every system from 0.3.15). A position
-from an earlier version belongs to the account that uses it first. When you restart Claude Code under
-another account and resume a conversation, Cairn goes on from the end of its transcript, so your next
-turn is the first one that the new account gets. If the start hook could not record that, for example
-on a very busy computer, your next message does. If that fails too, the save does it, and the turn
-that is just ending is skipped as well. A hook or save of the first account that is still running by
-then changes nothing any more.
+What one account could not save is not sent to another one. Every saved position names its account
+by a hash of the endpoint and token (native Windows from 0.3.14, every system from 0.3.15). When you
+restart Claude Code under another account and resume a conversation, Cairn goes on from the end of its
+transcript, so your next turn is the first one that the new account gets. If the start hook could not
+record that, for example on a very busy computer, your next message does. If that fails too, the save
+does it, and the turn that is just ending is skipped as well. A hook or save that the first account had
+already begun by then changes nothing any more.
+
+Two kinds of text name no account, and the first account that uses the conversation gets them: turns
+that an earlier version of the plugin could not save, and what you typed while Claude Code had no
+Cairn token at all.
 
 Cairn sees only the token. A new token of the same account, for example after you signed out of
 Claude Code and ran setup again, counts as another account: turns that were not saved before stay

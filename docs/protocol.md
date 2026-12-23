@@ -569,15 +569,16 @@ with a two-second host timeout; telemetry remains asynchronous. An existing curs
 or start boundary of the same account returns without acquiring the lock. An existing empty file
 starts at zero, while a missing transcript leaves the boundary unknown. A prompt
 marker or any earlier capture attempt prevents a late start from claiming EOF.
-On Linux and macOS, when no start was recorded and the local generation is no longer
-the first one, the first prompt's hook writes that record instead, under the same
-lock and the same checks; its prompt is not in the transcript yet.
+On Linux and macOS, when nothing is recorded for the session and the local generation
+is no longer the first one, the first prompt's hook can write that record instead,
+under the same lock and the same checks; its prompt is not in the transcript yet. It
+waits at most 250 ms for the lock, after recall, inside recall's own time limit.
 Even an empty capture persists `captureSeen`, without creating a trusted byte
 boundary, so subsequently flushed bytes remain eligible for `initial: true`.
 
 A first-prompt marker can exclude only a leading dated prefix strictly older than
-`firstPromptAt - 10 minutes`. It is published after recall's fetch or decision,
-using one nonblocking capture-lock attempt, and only before any capture has run.
+`firstPromptAt - 10 minutes`. It is published after recall's fetch or decision, if
+the capture lock is free within 250 ms, and only before any capture has run.
 A later recall cannot supply a skipping marker for an earlier capture. Records
 inside that margin are sent with their own times and `initial: true`; server
 copied-history classification remains necessary. Marker and cursor writes cannot

@@ -95,13 +95,9 @@ const unnamed = (position) => position.hostedAccount === undefined &&
 const underNoAccount = (position, account) => unnamed(position) && !underThisAccount(position, account);
 const underOtherAccount = (position, account) => !unnamed(position) && !underThisAccount(position, account);
 // Hooks and saves can come late, when the conversation has already gone on under another
-// account. One that began before that has nothing to say about the position any more. A
-// clock that was set back is not taken for that, except by a few minutes.
-const LATE_MS = 10 * 60 * 1000;
-const comesLate = ({ startedAt, firstPromptAt }) => {
-  const since = Math.max(...[startedAt, firstPromptAt].map((at) => Date.parse(at)).filter(Number.isFinite));
-  return since > performance.timeOrigin && since - performance.timeOrigin < LATE_MS;
-};
+// account. Each one looks first whose position it is. If that has changed when its own
+// turn comes, it has nothing to say about the position any more.
+const takenOver = (position, seen) => position.hostedAccount !== seen?.hostedAccount;
 const contextReadFingerprint = prepareContextRead ? accountFingerprint().catch(() => undefined) : undefined;
 
 const { captureEvent } = await import("../lib/capture-event.mjs");
@@ -198,6 +194,7 @@ let recallAuthPending;
 let contextCacheLookup;
 let contextReadPending;
 let recallPromptOffset;
+let recallPosition;
 let recallAuthority;
 async function publishRecallConfiguration() {
   if (!recallConfigurationPending) return;
@@ -636,7 +633,7 @@ async function startCapture(hookInput) {
     let markers = await captureMarkers(statePath, { strict: true });
     // What another account could not save ends here: this one starts afresh.
     const moved = underOtherAccount(markers, account);
-    if (moved && comesLate(markers)) return;
+    if (moved && takenOver(markers, existing)) return;
     if (moved) markers = {};
     else {
       const state = await sessionState(statePath);
@@ -690,8 +687,10 @@ const beginAtEnd = (statePath, transcriptPath, markers, account) =>
 
 // A save notes whose conversation this is before it asks the network for anything. If it
 // fails there, what was typed under this account is not left for another one. False means
-// that the conversation has already gone on under another account.
-async function noteAccount(statePath, transcriptPath, turnEnd) {
+// that the conversation has already gone on under another account. Making up what an
+// earlier conversation owes never takes it back, and leaves nothing where nothing was.
+// Neither does Windows, where text without a recorded beginning is never sent.
+async function noteAccount(statePath, transcriptPath, { seen, turnEnd, dueEnd }) {
   const account = await positionAccount();
   const known = await sessionState(statePath).catch(() => undefined);
   if (known && underThisAccount(known, account)) return true;
@@ -700,11 +699,12 @@ async function noteAccount(statePath, transcriptPath, turnEnd) {
     const state = await sessionState(statePath);
     if (underThisAccount(state, account)) return;
     if (underNoAccount(state, account)) {
+      if (Object.keys(state).length === 0 && (dueEnd !== undefined || portableHosted())) return;
       noted = await writeLocalActiveStartBoundary(statePath, () => ({ ...state, ...account }));
       return;
     }
-    late = comesLate(state) ||
-      (turnEnd !== undefined && state.offset >= turnEnd && state.offset <= (await stat(transcriptPath)).size);
+    late = dueEnd !== undefined || takenOver(state, seen) ||
+      (state.offset >= turnEnd && state.offset <= (await stat(transcriptPath)).size);
     if (!late) noted = await beginAtEnd(statePath, transcriptPath, {}, account);
   });
   if (!acquired || !noted) throw new Error("capture_busy");
@@ -716,8 +716,12 @@ async function noteAccount(statePath, transcriptPath, turnEnd) {
 // transcript yet while its hook runs, so the conversation can still begin here.
 async function beginAtPrompt(statePath, transcriptPath, account) {
   if ((await readControlState(dataDir)).generation === "initial") return;
-  if (await stat(transcriptPath).then(() => true, (error) => error.code !== "ENOENT"))
-    await beginAtEnd(statePath, transcriptPath, {}, account);
+  const size = await stat(transcriptPath).then((info) => info.size, (error) => {
+    if (error.code === "ENOENT") return 0;
+    throw error;
+  });
+  // A fork can still copy old text into an empty file. The time of the start tells it apart.
+  if (size > 0) await beginAtEnd(statePath, transcriptPath, {}, account);
   else await writeActiveStartBoundary(statePath, ({ generation }) => ({
     startPending: true, startGeneration: generation, startedAt: observedAt, ...account }), recallEnd);
 }
@@ -726,8 +730,8 @@ async function recordFirstPrompt(hookInput) {
   const sessionId = optionalHostSessionId(hookInput?.session_id);
   if (!dataDir || sessionId === undefined) return;
   const path = captureCursorPath(dataDir, sessionId);
-  const known = await captureMarkers(path), account = await positionAccount();
-  if (known.firstPromptAt !== undefined && underThisAccount(known, account)) return;
+  const known = await recallPosition, account = await positionAccount();
+  if (known?.firstPromptAt !== undefined && underThisAccount(known, account)) return;
   // One short acquisition serializes marker publication with all cursor
   // writers. A contended first capture retains initial:true.
   // All work follows the recall fetch/decision, so none adds prefetch I/O.
@@ -738,7 +742,7 @@ async function recordFirstPrompt(hookInput) {
     // The start of this session could not note that the account changed. This
     // prompt is not in the transcript yet, so everything there is older.
     if (underOtherAccount(current ?? {}, account)) {
-      if (comesLate(current)) return;
+      if (takenOver(current, known)) return;
       await beginAtEnd(path, hookInput.transcript_path, {}, account);
       current = await sessionState(path);
       if (underOtherAccount(current, account)) return;
@@ -749,7 +753,8 @@ async function recordFirstPrompt(hookInput) {
       if (underNoAccount(current, account)) await writeCaptureCursor(path, { ...current, ...account });
       return;
     }
-    if (Object.keys(current).length === 0 && !portableHosted()) {
+    // A save that got no further can have noted the account, and nothing else.
+    if (Object.keys(current).every((key) => key === "hostedAccount") && !portableHosted()) {
       await beginAtPrompt(path, hookInput.transcript_path, account).catch(() => {});
       current = await sessionState(path);
     }
@@ -831,13 +836,14 @@ async function capture(hookInput, requestedGeneration) {
   const event = captureEvent(hookInput);
   if (!event) return;
   const compacting = hookInput.hook_event_name === "PreCompact";
-  if (requestedGeneration === undefined) { await captureSession(event, undefined, { compacting }); return; }
+  const seen = await sessionState(captureCursorPath(dataDir, event.session_id)).catch(() => undefined);
+  if (requestedGeneration === undefined) { await captureSession(event, undefined, { seen, compacting }); return; }
   const turnEnd = await endOfTurn({ size: async () => (await stat(event.transcript_path)).size,
     read: (from, to) => readSlice(event.transcript_path, from, to) }, hookInput);
-  const end = await markDue(credentialDir, event,
-    dueAuthority(requestedGeneration, await accountFingerprint()), turnEnd).catch(() => undefined);
-  await makeUp(event, requestedGeneration, { turnEnd, compacting });
-  if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end);
+  const authority = dueAuthority(requestedGeneration, await accountFingerprint());
+  const end = await markDue(credentialDir, event, authority, turnEnd).catch(() => undefined);
+  await makeUp(event, requestedGeneration, { seen, turnEnd, compacting });
+  if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end, authority);
 }
 
 // Returning means that everything asked for was saved, or refused for good. A
@@ -892,14 +898,14 @@ async function captureOwed(hookInput) {
         await makeUp({ ...event, cwd }, generation, { dueEnd: owed.end });
       } catch { continue; } // Still owed.
     } // Otherwise it was typed before a pause or under another account.
-    await settleDue(credentialDir, owed.session, owed.end);
+    await settleDue(credentialDir, owed.session, owed.end, owed.authority);
   }
 }
 
 // Returns true when it finished an earlier window and the transcript has more.
 async function captureSession(event, requestedGeneration, range = {}) {
   const statePath = captureCursorPath(dataDir, event.session_id);
-  if (range.dueEnd === undefined && !await noteAccount(statePath, event.transcript_path, range.turnEnd)) return;
+  if (!await noteAccount(statePath, event.transcript_path, range)) return;
   let hosted;
   if (hostedConfig) {
     // Initial observation and rotation share the existing observation duration.
@@ -921,6 +927,9 @@ async function captureSession(event, requestedGeneration, range = {}) {
 
   let more;
   const acquired = await withFileLock(`${statePath}.lock`, async () => {
+    // A pause that came while this one waited began a new count of its own.
+    const current = await readControlState(dataDir);
+    if (current.paused || current.generation !== control.generation) return;
     more = await captureLocked(event, statePath, control.generation, hosted, range);
   });
   if (!acquired) throw new Error("capture_busy");
@@ -1243,7 +1252,8 @@ async function control() {
     }
   }
   // A turn that is being saved right now is not reported.
-  const owed = (await dueSaves(credentialDir)).filter(({ at }) => Date.now() - at > SAVING_NOW_MS).length;
+  const owed = new Set((await dueSaves(credentialDir)).filter(({ at }) => Date.now() - at > SAVING_NOW_MS)
+    .map(({ session }) => session)).size;
   const missed = await missedSaves(credentialDir);
   const owedNote = (owed ? `; conversations with a turn still to be saved: ${owed} ` +
     "(saved by their next turn, or when you start a new conversation in the same folder)" : "") +
@@ -1323,6 +1333,8 @@ try {
       }
       else if (action === "recall") {
         recallMarkerInput = hookInput;
+        const sessionId = optionalHostSessionId(hookInput?.session_id);
+        if (!captureDisabled && sessionId !== undefined) recallPosition = captureMarkers(captureCursorPath(dataDir, sessionId));
         if (!captureDisabled && hostedConfig && !hostedPauseMode(hostedConfig).barrier) {
           // One metadata-only read at prompt entry; no transcript read or write
           // precedes recall. A failed stat leaves first-turn capture conservative.

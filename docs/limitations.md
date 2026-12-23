@@ -1910,8 +1910,9 @@ not reuse of these six.
   is updated.
 - **The end of the answer.** Claude Code asks for the save about a quarter of a
   second before it writes the last lines of the turn. The save waits for them, for
-  about three seconds at most. A version that does not name its last answer to hooks is not
-  waited for; there the answer can still come with the next turn.
+  about three seconds at most. It does not wait when Claude Code does not name its
+  last answer to hooks (older versions), and it stops waiting when the file cannot
+  be read at that moment. The answer then comes with the next turn.
 - **Not saved:** what you type after a slash command, and the reason you type
   when you refuse an ordinary action.
 - **A pause between a question and its answer** leaves out both.

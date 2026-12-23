@@ -5,6 +5,7 @@ import { chmod, cp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
+import { answerHash } from '../lib/turn-window.mjs';
 import { setPaused } from '../lib/control-state.mjs';
 import { conforms } from '../lib/hosted-contract.mjs';
 import { captureEventId, legacyTranscriptMessages } from '../lib/transcript.mjs';
@@ -81,13 +82,13 @@ test('a transcript that became shorter starts again at its end', { timeout: 6000
   const f = await computer(t);
   await f.start();
   await f.write([user('First question'), assistant('First answer')]);
-  await f.save((await readFile(f.transcript)).length);
+  await f.save(await f.size());
   await writeFile(f.transcript, jsonl([user('Rewritten')]));
-  await f.save((await readFile(f.transcript)).length);
-  const kept = (await readFile(f.transcript)).length;
+  await f.save(await f.size());
+  const kept = await f.size();
   assert.equal((await f.state()).offset, kept);
   await f.write([user('Later question'), assistant('Later answer')]);
-  await f.save((await readFile(f.transcript)).length);
+  await f.save(await f.size());
   assert.deepEqual(f.texts().at(-1), ['Later question', 'Later answer']);
   assert.equal(f.bodies.length, 2);
 });
@@ -101,7 +102,7 @@ test('a save before a compaction says so only in the middle of a turn', { timeou
   assert.deepEqual(f.bodies.map(({ boundary, window: { final } }) => [boundary, final]), [[undefined, false], ['PreCompact', true]]);
   assert.equal(f.bodies[1].window.end, bytes(half));
   await f.write([assistant('Synthetic answer')]);
-  await f.save((await readFile(f.transcript)).length);
+  await f.save(await f.size());
   assert.equal(f.bodies[2].boundary, undefined);
   assert.deepEqual(f.texts()[2], ['Synthetic answer']);
   assert.equal(f.bodies[2].window.start, f.bodies[1].window.end);
@@ -109,7 +110,7 @@ test('a save before a compaction says so only in the middle of a turn', { timeou
   // Compacting after the answer: the turn is over.
   f.bodies.length = 0;
   await f.write([user('Another question'), assistant('Another answer')]);
-  await f.save((await readFile(f.transcript)).length, 'PreCompact');
+  await f.save(await f.size(), 'PreCompact');
   assert.deepEqual(f.bodies.map(({ boundary, window: { final } }) => [boundary, final]), [[undefined, true]]);
 });
 
@@ -120,7 +121,7 @@ test('a repeated save says the same, whichever hook repeats it', { timeout: 6000
   await f.write(half);
   f.up = false; await f.save(bytes(half), 'PreCompact');
   await f.write([assistant('Synthetic answer')]);
-  f.up = true; await f.save((await readFile(f.transcript)).length, 'Stop');
+  f.up = true; await f.save(await f.size(), 'Stop');
   const [failed, repeated, rest] = f.bodies.map(({ sent_at, ...body }) => body);
   assert.deepEqual(repeated, failed);
   assert.equal(repeated.boundary, 'PreCompact');
@@ -157,7 +158,7 @@ test('a run that a program started is not saved, and its start is not recorded',
     await f.start('startup', env);
     await f.write([user('Synthetic question', { entrypoint, promptSource: 'sdk' }), assistant('Synthetic answer', 'end_turn', { entrypoint })]);
     await f.launch('Stop', env); await f.settled();
-    await f.save((await readFile(f.transcript)).length, 'Stop', env);
+    await f.save(await f.size(), 'Stop', env);
     assert.equal(f.bodies.length, saved, entrypoint);
     if (!saved) assert.deepEqual([f.requests, await readdir(f.dataDir)], [0, []], `${entrypoint}: nothing asked, nothing written`);
   }
@@ -167,11 +168,11 @@ test('in a conversation that both used, only the turns of the person are saved',
   const f = await computer(t), program = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
   const turn = (name, entrypoint) => [user(`${name} question`, { entrypoint }), assistant(`${name} answer`, 'end_turn', { entrypoint })];
   await f.start(); await f.ask();
-  await f.write(turn('First', 'cli')); await f.save((await readFile(f.transcript)).length);
+  await f.write(turn('First', 'cli')); await f.save(await f.size());
   await f.start('resume', program); await f.ask(program);
-  await f.write(turn('Program', 'sdk-cli')); await f.save((await readFile(f.transcript)).length, 'Stop', program);
+  await f.write(turn('Program', 'sdk-cli')); await f.save(await f.size(), 'Stop', program);
   await f.start('resume'); await f.ask();
-  await f.write(turn('Last', 'cli')); await f.save((await readFile(f.transcript)).length);
+  await f.write(turn('Last', 'cli')); await f.save(await f.size());
   assert.deepEqual(f.texts(), [['First question', 'First answer'], ['Last question', 'Last answer']]);
   // And one that a program began.
   const g = await computer(t);
@@ -188,7 +189,7 @@ test('a fork sends nothing of what was said in the turns it copied', { timeout: 
   const old = structuredClone([...recorded['menu-several'], ...recorded['plan-feedback'], ...recorded.between])
     .map(record => ({ ...record, timestamp: '2020-01-02T03:04:05.123Z' }));
   await f.write([...old, ...now(recorded['menu-one'])]);
-  await f.save((await readFile(f.transcript)).length);
+  await f.save(await f.size());
   assert.deepEqual(f.texts(), [['Synthetic words CASE one', 'Synthetic comment 8.', 'Synthetic question 1: which shelf?', 'Upper shelf',
     'Synthetic answer 9: the blue kettle is on the second shelf.']]);
   assert.deepEqual(f.bodies[0].messages.map(({ during_turn }) => during_turn), [undefined, undefined, undefined, 'choice', undefined]);
@@ -202,10 +203,10 @@ test('a question asked before a pause and answered after it is not saved', { tim
   await setPaused(f.dataDir, true);
   await setPaused(f.dataDir, false);
   await f.write(first.slice(3));
-  await f.save((await readFile(f.transcript)).length);
+  await f.save(await f.size());
   assert.deepEqual(f.texts(), []);
   await f.write(second);
-  await f.save((await readFile(f.transcript)).length);
+  await f.save(await f.size());
   assert.equal(f.bodies.length, 1);
   assert.equal(JSON.stringify(f.bodies).includes('shelf?'), false);
 });
@@ -248,6 +249,25 @@ test('a save waits for the answer that its turn ended with', { timeout: 120000 }
   });
 });
 
+test('an answer that never comes only makes the save late', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  await f.write([user('Synthetic question', { promptId: 'synthetic-turn' })]);
+  await f.save(await f.size(), 'Stop', undefined, { prompt_id: 'synthetic-turn', answer: answerHash('Never written') });
+  assert.deepEqual(f.texts(), [['Synthetic question']]);
+  await f.write([assistant('Written much later'), user('Next question', { promptId: 'synthetic-next' }), assistant('Next answer')]);
+  await f.save(await f.size(), 'Stop', undefined, { prompt_id: 'synthetic-next', answer: answerHash('Next answer') });
+  assert.deepEqual(f.texts().slice(1), [['Written much later', 'Next question', 'Next answer']]);
+});
+
+test('the same words at the end of the turn before are not its answer', { timeout: 120000 }, async t => {
+  const own = [assistant('Synthetic answer'), user('Next question', { promptId: 'synthetic-next' })];
+  await whileWaiting(t, async f => {
+    await f.write([user('First question', { promptId: 'synthetic-first' }), assistant('Synthetic answer'), user('Same again?', { promptId: 'synthetic-turn' })]);
+    await f.save(await f.size(), 'Stop', undefined, { prompt_id: 'synthetic-turn', answer: answerHash('Synthetic answer') });
+  }, own, 2500, f => assert.deepEqual(f.texts(), [['First question', 'Synthetic answer', 'Same again?', 'Synthetic answer']]));
+});
+
 test('a save before a compaction waits until the file is quiet', { timeout: 120000 }, async t => {
   const records = now(recorded['menu-one']), before = records.slice(0, 3);
   await whileWaiting(t, async f => { await f.write(before); await f.save(bytes(before), 'PreCompact'); }, records.slice(3, 4), 400, f =>
@@ -263,27 +283,27 @@ test('the first line of the ending turn does not begin the next one', { timeout:
 });
 
 test('a position that cannot be read just now is not a new conversation', { timeout: 60000, skip: process.getuid?.() === 0 || process.platform === 'win32' }, async t => {
-  const f = await computer(t), path = captureCursorPath(f.dataDir, f.session), length = async () => (await readFile(f.transcript)).length;
+  const f = await computer(t), path = captureCursorPath(f.dataDir, f.session);
   await f.start();
   await f.write([user('First question'), assistant('First answer')]);
-  await f.save(await length());
+  await f.save(await f.size());
   const before = await readFile(path, 'utf8');
   await f.write([user('Second question'), assistant('Second answer')]);
   await chmod(path, 0);
-  await f.save(await length());
+  await f.save(await f.size());
   await chmod(path, 0o600);
   assert.equal(await readFile(path, 'utf8'), before);
   assert.equal(f.bodies.length, 1);
   assert.equal((await readdir(join(f.dataDir, 'capture-due'))).length, 1, 'still owed');
-  await f.save(await length());
+  await f.save(await f.size());
   assert.deepEqual(f.texts(), [['First question', 'First answer'], ['Second question', 'Second answer']]);
 });
 
 test('a save goes on until its own turn is saved, also when another save fails in between', { timeout: 60000 }, async t => {
-  const f = await computer(t), length = async () => (await readFile(f.transcript)).length;
+  const f = await computer(t);
   await f.start();
   const ends = [];
-  for (const name of ['First', 'Second', 'Third']) { await f.write([user(`${name} question`), assistant(`${name} answer`)]); ends.push(await length()); }
+  for (const name of ['First', 'Second', 'Third']) { await f.write([user(`${name} question`), assistant(`${name} answer`)]); ends.push(await f.size()); }
   f.up = false; await f.save(ends[0]); f.up = true; // Its window waits to be repeated.
   f.bodies.length = 0;
   // The save of the third turn repeats it. Before it can go on, the save of the

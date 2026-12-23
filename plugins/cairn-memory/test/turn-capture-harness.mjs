@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { appendFile, mkdir, readFile, readdir } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, readdir, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +46,8 @@ export async function computer(t, { portable = false } = {}) {
     }
     response.end(request.url === '/api/memory/recall' ? '{"memories":[]}' : '{"duplicate":false,"memoryCount":0}');
   });
+  // One hook keeps one connection, so a new port means another hook.
+  server.keepAliveTimeout = 60_000;
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const run = async (script, args, input, env = {}) => {
@@ -54,13 +56,11 @@ export async function computer(t, { portable = false } = {}) {
         CLAUDE_PLUGIN_OPTION_API_ENDPOINT: `http://127.0.0.1:${server.address().port}`, CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-token',
         CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY: 'true', CLAUDE_PLUGIN_OPTION_TELEMETRY: 'false', ...env } });
     t.after(() => { if (child.exitCode === null) child.kill(); });
+    const ended = new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
     let output = '';
     child.stdout.on('data', chunk => output += chunk); child.stderr.on('data', chunk => output += chunk);
-    // What happens while this hook has started and gets no further.
-    const { meanwhile } = f;
-    if (meanwhile) { f.meanwhile = undefined; await new Promise(resolve => setTimeout(resolve, 300)); await meanwhile(); }
     child.stdin.end(JSON.stringify({ session_id: f.session, transcript_path: transcript, cwd: '/synthetic/project', ...input }));
-    assert.equal(await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); }), 0, output);
+    assert.equal(await ended, 0, output);
     return output;
   };
   Object.assign(f, {
@@ -68,6 +68,7 @@ export async function computer(t, { portable = false } = {}) {
     start: (source = 'startup', env) => run('hook.mjs', ['start-boundary'], { hook_event_name: 'SessionStart', source }, env),
     ask: (env, more) => run('hook.mjs', ['recall'], { hook_event_name: 'UserPromptSubmit', prompt: 'Synthetic prompt', ...more }, env),
     write: records => appendFile(transcript, jsonl(records)),
+    size: async () => (await stat(transcript)).size,
     launch: (hook_event_name = 'Stop', env, more) => run('launch-capture.mjs', [], { hook_event_name, ...more }, env),
     // What the launcher hands to its worker, which can start much later.
     save: async (turn_size, hook_event_name = 'Stop', env, more) => run('hook.mjs', ['capture-detached'],

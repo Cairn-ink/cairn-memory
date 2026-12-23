@@ -32,7 +32,7 @@ test('an answer that comes later is waited for', async () => {
   assert.deepEqual(await wait(first, [[230, last]], answered('Done.', 'one')), { end: length(...first, last), now: 250, reads: 3 });
   // In two records of one message, the second one a little later.
   const [half, rest] = [assistant('Done', 'm'), assistant('and dusted.', 'm')];
-  assert.equal((await wait(first, [[90, half], [190, rest]], answered('Done\nand dusted.', 'one'))).end, length(...first, half, rest));
+  assert.deepEqual(await wait(first, [[90, half], [190, rest]], answered('Done\nand dusted.', 'one')), { end: length(...first, half, rest), now: 200, reads: 5 });
 });
 
 test('half a line is no answer yet', async () => {
@@ -49,9 +49,19 @@ test('the same words at the end of the turn before are not this answer', async (
   // The name of the turn stands in every line that is not Claude's, also in what a tool answered.
   const long = [user('q', 'two'), assistant('Looking', 'a'), tool('two'), assistant('OK', 'b')];
   assert.equal((await wait(long, [], answered('OK', 'two'))).now, 0);
-  // A transcript or a hook that names no turn cannot tell.
-  assert.equal((await wait([user('q'), assistant('OK', 'a')], [], answered('OK', 'two'))).now, 0);
-  assert.equal((await wait(before, [], answered('OK'))).now, 0);
+  // Where nothing tells whose answer it is, a moment without new lines has to do: when the
+  // transcript or the hook names no turn, and when the turn before began too far back.
+  const far = [user('q', 'one'), line({ type: 'progress', note: 'x'.repeat(1_048_576) }), assistant('OK', 'a')];
+  for (const [lines, prompt] of [[[user('q'), assistant('OK', 'a')], 'two'], [before], [far, 'two']]) {
+    assert.deepEqual(await wait(lines, [], answered('OK', prompt)), { end: length(...lines), now: 500, reads: 1 });
+    const { end, now } = await wait(lines, [[190, turn.join('')]], answered('OK', prompt));
+    assert.deepEqual([end, now], prompt ? [length(...lines, ...turn), 200] : [length(...lines), 200]);
+  }
+});
+
+test('a line that names no turn does not begin the next one', async () => {
+  const first = [user('q', 'one'), assistant('Before')], own = user('mine'), last = assistant('Done.');
+  assert.equal((await wait(first, [[90, own], [190, last]], answered('Done.', 'two'))).end, length(...first, own, last));
 });
 
 test('the next prompt ends the wait, and its line belongs to the next save', async () => {

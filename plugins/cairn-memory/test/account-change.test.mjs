@@ -1,9 +1,12 @@
 // What one account could not save is never sent to another one. The position of
 // every conversation names its account by a hash.
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { access, readFile, readdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as pause } from 'node:timers/promises';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
+import { answerHash } from '../lib/turn-window.mjs';
 import { assistant, computer, user } from './turn-capture-harness.mjs';
 
 const first = { CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-first' }, second = { CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-second' };
@@ -39,7 +42,7 @@ async function recordedStart(f, account) {
 async function say(f, name, account, { prompt = true } = {}) {
   if (prompt) await until(f, () => f.ask(account), has('firstPromptAt'));
   await f.write(turn(name));
-  await f.save(undefined, 'Stop', account).catch(() => {});
+  await f.save(await f.size(), 'Stop', account);
 }
 const later = [['synthetic-second', 'Later question'], ['synthetic-second', 'Later answer']];
 const next = [['synthetic-second', 'Next question'], ['synthetic-second', 'Next answer']];
@@ -109,7 +112,7 @@ for (const noted of ['start', 'prompt', 'save']) test(`a position from before th
   f.offline = true;
   const before = await f.state();
   if (noted === 'save') await f.write(turn('Private'));
-  const hook = { start: () => f.start('resume', first), prompt: () => f.ask(first), save: () => f.save(undefined, 'Stop', first).catch(() => {}) }[noted];
+  const hook = { start: () => f.start('resume', first), prompt: () => f.ask(first), save: async () => f.save(await f.size(), 'Stop', first) }[noted];
   await until(f, hook, has('hostedAccount'));
   const { hostedAccount, ...kept } = await f.state();
   assert.deepEqual(kept, before, 'nothing else changes');
@@ -131,36 +134,97 @@ test('a save that stops half-way has already said whose the conversation is', { 
   assert.deepEqual(wordsOf(f), next);
 });
 
-for (const [hook, late] of [
-  ['save', f => f.save(undefined, 'Stop', first)], // Nobody measured where its turn ended.
-  ['prompt', f => f.ask(first)],
-  ['start', f => f.start('resume', first)],
-]) for (const portable of [false, true]) test(`a ${hook} that began before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 90000 }, async t => {
+// The second account comes while a hook of the first one waits for the website.
+for (const portable of [false, true]) for (const hook of ['prompt', 'save']) test(`a ${hook} that began before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 90000 }, async t => {
   const f = await computer(t, { portable });
   await f.start('startup', first); await say(f, 'Saved', first);
   const { hostedAccount } = await f.state();
   let state;
-  f.meanwhile = async () => {
+  f.before = async () => {
+    f.before = undefined;
     await until(f, () => f.start('resume', second), ({ hostedAccount: account }) => account !== hostedAccount);
     state = await f.state();
   };
-  await late(f);
+  if (hook === 'prompt') await f.ask(first);
+  else { await f.write(turn('Private')); await f.save(await f.size(), 'Stop', first); }
   assert.deepEqual(await f.state(), state);
   for (const words of ['Next', 'Later']) await say(f, words, second);
   assert.deepEqual(wordsOf(f).filter(([token]) => token === 'synthetic-second'), [...next, ...later]);
+  assert.equal(wordsOf(f).some(([, content]) => content.startsWith('Private')), false);
   // The first account can come back at any time.
   await until(f, () => f.start('resume', first), state => state.hostedAccount === hostedAccount);
   await say(f, 'Back', first);
   assert.deepEqual(wordsOf(f).slice(-2), [['synthetic-first', 'Back question'], ['synthetic-first', 'Back answer']]);
 });
 
-test('a clock that was set back by hours keeps no account out', { timeout: 60000 }, async t => {
+// Leaves a file once this save looks at the transcript, which is where it begins to wait.
+const lookout = `--import=data:text/javascript,${encodeURIComponent(`
+  import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
+  const { stat, writeFile } = fs;
+  fs.stat = async (path, ...rest) => { const found = await stat(path, ...rest);
+    if (path === process.env.LOOKOUT) await writeFile(path + '.seen', ''); return found; };
+  syncBuiltinESMExports();`)}`;
+// A save also waits for the last lines of its turn, before it asks anything.
+test('a save that waited for its answer while the second account came changes nothing', { timeout: 120000 }, async t => {
+  for (let tries = 0; tries < 5; tries++) {
+    const f = await computer(t);
+    await f.start('startup', first);
+    await f.write([user('Private question')]);
+    const { hostedAccount } = await f.state().catch(() => ({}));
+    const saving = f.save(await f.size(), 'Stop', { ...first, NODE_OPTIONS: lookout, LOOKOUT: f.transcript },
+      { answer: answerHash('Private answer') });
+    while (!(await access(`${f.transcript}.seen`).then(() => true, () => false))) await pause(5);
+    const up = performance.now();
+    await until(f, () => f.start('resume', second), state => state.hostedAccount !== undefined && state.hostedAccount !== hostedAccount);
+    const state = await f.state();
+    await f.write([assistant('Private answer')]);
+    const took = performance.now() - up;
+    await saving;
+    if (took > 2500) continue; // This computer was too slow: the save did not wait any more.
+    assert.deepEqual(await f.state(), state);
+    assert.deepEqual(wordsOf(f), []);
+    return;
+  }
+  assert.fail('this computer was too slow every time');
+});
+
+for (const ahead of [90_000, 3 * 3600_000]) test(`a clock that was set back by ${ahead / 1000} seconds keeps no account out`, { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.start('startup', first); await say(f, 'Saved', first);
-  const { hostedAccount, ...state } = await f.state(), hours = new Date(Date.now() + 3 * 3600_000).toISOString();
-  await writeFile(captureCursorPath(f.dataDir, f.session), JSON.stringify({ ...state, startedAt: hours, firstPromptAt: hours, hostedAccount }));
+  const { hostedAccount, ...state } = await f.state(), at = new Date(Date.now() + ahead).toISOString();
+  await writeFile(captureCursorPath(f.dataDir, f.session), JSON.stringify({ ...state, startedAt: at, firstPromptAt: at, hostedAccount }));
+  for (const words of ['Next', 'Later']) await say(f, words, second, { prompt: false });
+  await say(f, 'Back', first, { prompt: false });
+  assert.deepEqual(wordsOf(f).slice(2), later);
+});
+
+// What is owed is found by the name of the transcript.
+test('what an earlier conversation owes belongs to its account from the first try on', { timeout: 90000 }, async t => {
+  const f = await computer(t); f.session = 'transcript';
+  await f.start('startup', first); await say(f, 'Saved', first);
+  f.offline = true; await say(f, 'Private', first);
+  // The version before this one left it like that. A new conversation tries it again.
+  await forgetAccount(f);
+  await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, first);
+  f.offline = false;
+  assert.match((await f.state()).hostedAccount, /^[a-f0-9]{64}$/u);
   for (const words of ['Next', 'Later']) await say(f, words, second, { prompt: false });
   assert.deepEqual(wordsOf(f).filter(([token]) => token === 'synthetic-second'), later);
+});
+
+test('a late save of the first account leaves what the second one still owes', { timeout: 90000 }, async t => {
+  const f = await computer(t), owed = async () => (await readdir(join(f.dataDir, 'capture-due'))).length;
+  f.session = 'transcript';
+  await f.start('startup', first); await say(f, 'Saved', first);
+  const { hostedAccount } = await f.state(), late = await f.size();
+  await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
+  f.offline = true; await say(f, 'Next', second, { prompt: false }); f.offline = false;
+  const state = await f.state();
+  await f.save(late, 'Stop', first);
+  assert.deepEqual([await f.state(), await owed()], [state, 1]);
+  await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, second);
+  assert.deepEqual(wordsOf(f).slice(2), next);
+  assert.equal(await owed(), 0);
 });
 
 test('a late save of the first account does not use up the first prompt of the second one on Windows', { timeout: 90000 }, async t => {
@@ -195,7 +259,7 @@ test('a save that fails has noted the change of account', { timeout: 60000 }, as
   await f.start('startup', first); await say(f, 'Saved', first);
   // Neither a start nor a prompt could note it, and the network is down.
   f.offline = true;
-  await f.write(turn('Private')); await f.save(undefined, 'Stop', second);
+  await f.write(turn('Private')); await f.save(await f.size(), 'Stop', second);
   f.offline = false;
   await say(f, 'Later', first);
   assert.deepEqual(wordsOf(f), [['synthetic-first', 'Saved question'], ['synthetic-first', 'Saved answer'],

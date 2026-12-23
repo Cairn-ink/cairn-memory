@@ -33,7 +33,7 @@ export function nextTurn(bytes, prompt) {
     const end = newline < 0 ? bytes.length : newline;
     try {
       const record = JSON.parse(bytes.subarray(at, end).toString("utf8"));
-      if (record && ((opensTurn(record) && (prompt === undefined || record.promptId !== prompt)) ||
+      if (record && ((opensTurn(record) && (prompt === undefined || ![undefined, prompt].includes(record.promptId))) ||
           (record.type === "system" && record.subtype === "compact_boundary"))) return at;
     } catch { /* Not a whole record. */ }
     at = end + 1;
@@ -47,7 +47,7 @@ export const answerHash = (text) => typeof text === "string" && text.trim() !== 
 /**
  * Whether the last thing said in these bytes of a transcript is the answer with
  * this hash. The turn before can have ended with the same words, so what the
- * person sent has to belong to `prompt`, if the transcript says so.
+ * person sent has to belong to `prompt`. Undefined: nothing here tells whose it is.
  */
 export function endsWithAnswer(bytes, hash, prompt) {
   if (bytes.at(-1) !== 0x0a) return false; // The last line is not complete.
@@ -58,7 +58,7 @@ export function endsWithAnswer(bytes, hash, prompt) {
     try { record = JSON.parse(line); } catch { continue; } // Not a whole record.
     if (!["user", "assistant"].includes(record?.type) || record.isSidechain === true) continue;
     if (found) {
-      if (record.type === "user" && record.promptId !== undefined) return record.promptId === prompt;
+      if (record.type === "user" && record.promptId !== undefined && prompt !== undefined) return record.promptId === prompt;
       continue;
     }
     // One answer can take several records; all of them name the same message.
@@ -68,9 +68,8 @@ export function endsWithAnswer(bytes, hash, prompt) {
     parts.unshift(...(typeof content === "string" ? [content] :
       (Array.isArray(content) ? content : []).filter((block) => block?.type === "text").map(({ text }) => text)));
     found = answerHash(parts.join("\n")) === hash;
-    if (found && prompt === undefined) return true;
   }
-  return found;
+  return found ? undefined : false;
 }
 
 // Claude Code calls its hooks first and writes the last lines of the turn about a
@@ -88,19 +87,22 @@ export async function endOfTurn(file, { turn_size: measured, prompt_id: prompt, 
   if (!Number.isSafeInteger(measured) || measured < 0) return undefined;
   const started = time.now();
   try {
-    for (let size, grown;; await time.wait(LAST_LINES_POLL_MS)) {
+    for (let size, grown, perhaps;; await time.wait(LAST_LINES_POLL_MS)) {
       const length = await file.size();
       if (length !== size) {
         size = length;
         grown = time.now();
         const next = size > measured ? nextTurn(await file.read(measured, size), prompt) : undefined;
         if (next !== undefined) return measured + next;
-        if (answer && endsWithAnswer(await file.read(Math.max(0, size - ANSWER_BYTES), size), answer, prompt)) return size;
+        const found = answer ? endsWithAnswer(await file.read(Math.max(0, size - ANSWER_BYTES), size), answer, prompt) : false;
+        if (found) return size;
+        perhaps = found === undefined;
       }
-      // Before a compaction no answer is named: there the file has to be quiet. An
-      // older Claude Code names none at all, and its save starts at once as before.
+      // Before a compaction no answer is named: there the file has to be quiet, and also
+      // when nothing tells whose answer it is. An older Claude Code names none at all,
+      // and its save starts at once as before.
       const quiet = time.now() - grown >= LAST_LINES_QUIET_MS;
-      if (hook === "PreCompact" ? quiet : !answer) return size;
+      if (hook === "PreCompact" || perhaps ? quiet : !answer) return size;
       if (time.now() - started >= LAST_LINES_MS) return size;
     }
   } catch { return measured; } // It cannot be read just now. What came later is for the next save.

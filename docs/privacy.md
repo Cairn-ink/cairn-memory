@@ -12,7 +12,7 @@ The main risk in automatic memory is not bad retrieval. It is silently collectin
 
 ## Data flow
 
-Automatic memory is off until you turn it on. While it is on, content-free telemetry is on too unless you turn it off, and the plugin saves only from the newly appended range of a Claude Code transcript. To find the end of Claude's answer it also looks at the last part of that file on your computer, at most 1 MiB. It selects textual blocks whose top-level role is `user` or `assistant`, redacts likely credentials, batches at most 24 messages, and sends them to the configured service.
+Automatic memory is off until you turn it on (if you used it before plugin 0.3.13, the update keeps it on). While it is on, content-free telemetry is on too unless you turn it off, and the plugin saves only from the newly appended range of a Claude Code transcript. To find the end of Claude's answer it also looks at the last part of that file on your computer, at most 1 MiB. It selects textual blocks whose top-level role is `user` or `assistant`, redacts likely credentials, batches at most 24 messages, and sends them to the configured service.
 
 From plugin 0.1.1, a user-role record is not sent if any of these apply: Claude Code marks it as meta (local-command caveats, image-source notes); it is a compaction summary; it carries a tool result (the whole record is skipped, except the answers described below); or its text starts with a Claude Code wrapper (slash-command and local-command output, bash-mode input and output, system reminders, prompt-submit hook output, task notifications). The wrapper check is skipped for a record Claude Code marks as a submitted prompt (`promptSource`), so such a prompt is sent whatever it starts with. This holds for every request 0.1.1 makes, including retries of a capture window 0.1.0 had queued before the upgrade. It does not remove anything 0.1.0 already delivered, and a request 0.1.0 had already sent may still complete. Ordinary assistant text, including quotes from excluded records, remains eligible except for the plugin's own skill turns below. Only the recognized record shapes and wrappers are filtered; see [limitations](limitations.md#claude-plugin-011-filter-rests-on-narrow-evidence).
 
@@ -22,7 +22,7 @@ From plugin 0.3.15, what you say to Claude while a turn is running is sent too, 
 - your answer to a menu (the `AskUserQuestion` tool): the question as Claude's words, and as yours the names of the options you chose and what you typed. The descriptions, the previews and the options you did not choose are not sent;
 - your answer to a plan: the plan as Claude's words, and as yours "Approved." or "Not approved." (in Chinese for a Chinese plan) with what you typed. A plan you sent back without a word is not sent.
 
-Nothing else of a tool call or its result is sent. A menu or plan is sent only when Claude Code's own record says that you answered it. An answer that a settings hook or a subagent gave, and a record in a format the plugin does not know, are left out. The question and the answer go together or not at all. Credentials are masked in every part and once more in the joined text. What a subagent writes is not sent. A save that an earlier version had already begun is finished as it was.
+Nothing else of a tool call or its result is sent. A menu or plan is sent only when Claude Code's own record says that you answered it. An answer that a settings hook or a subagent gave, and a record in a format the plugin does not know, are left out. The question and the answer go together or not at all. Credentials are masked in every part and once more in the joined text. What a subagent writes is not sent. A save that an earlier released version had already begun is finished as it was.
 
 Also from 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not sent. Claude Code writes into every record what started it, so when a person and a program use the same conversation, only the person's turns are sent.
 
@@ -868,13 +868,14 @@ first byte: the start hook records the account hash, the hosted generation last
 seen for that account and the local generation, and the first capture uses the
 start only when all three are unchanged. A pause, another account, a resumed or
 forked conversation, an unknown source or an existing transcript leaves the first
-capture at EOF. Text waiting under one account is never sent to another one, from
+capture at EOF. Text waiting under one account is not sent to another one, from
 0.3.15 on every system: when the saved position names another account, the conversation
 goes on from the end of its transcript. The next session start does that, the next
 prompt when the start could not, or else the next save, before it asks the network for
 anything. The plugin sees only the token, so a new token of the
-same account counts as another account. A position from before 0.3.15 names no account
-on Linux and macOS; it belongs to the account that uses it first. A denied observation,
+same account counts as another account. On Linux and macOS a position from before 0.3.15,
+or one recorded while there was no token, names no account; it belongs to the account that
+uses it first. A denied observation,
 busy capture lock, unknown byte
 boundary or insufficient recall cleanup time leaves the first capture to establish
 EOF; Stop still requires a fresh observation matching both tags. POSIX-only

@@ -3,11 +3,13 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rm, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
 import { setPaused } from '../lib/control-state.mjs';
+import { withFileLock } from '../lib/file-lock.mjs';
 import { assistant, bytes, computer, user } from './turn-capture-harness.mjs';
 
 const turn = name => [user(`${name} question`), assistant(`${name} answer`)];
@@ -64,8 +66,21 @@ for (const [left, prompt] of [[['conversation']], [['computer']], [['conversatio
     assert.deepEqual(words(f), said('First'));
   });
 
-test('a copy of an older conversation keeps its first turn, and nothing that was copied', { timeout: 60000 }, async t => {
+test('a save that only noted the account costs no turn', { timeout: 60000 }, async t => {
+  const f = await computerAfterPause(t), path = captureCursorPath(f.dataDir, f.session);
+  f.offline = true; await f.save(0, 'PreCompact'); f.offline = false;
+  const { hostedAccount, ...rest } = await f.state();
+  assert.deepEqual(rest, {});
+  await ask(f, began, () => writeFile(path, JSON.stringify({ hostedAccount }), { mode: 0o600 }));
+  await f.write(turn('First'));
+  await f.save();
+  assert.deepEqual(words(f), said('First'));
+});
+
+for (const empty of [false, true]) test(`a copy of an older conversation keeps its first turn, and nothing that was copied${
+  empty ? ' into an empty file' : ''}`, { timeout: 60000 }, async t => {
   const f = await computerAfterPause(t);
+  if (empty) await f.write([]);
   assert.equal((await ask(f, began)).startPending, true);
   await f.write([...old(turn('Copied')), ...turn('First')]);
   await f.save();
@@ -109,6 +124,27 @@ test('a pause between the prompt and the save ends what the prompt recorded', { 
   }
 });
 
+test('a pause that comes while a save waits for another one ends it', { timeout: 60000 }, async t => {
+  const f = await computerAfterPause(t), path = captureCursorPath(f.dataDir, f.session);
+  await say(f, 'First', began);
+  await f.write(turn('Private'));
+  let saving, position;
+  await withFileLock(`${path}.lock`, async () => {
+    saving = f.save();
+    // It waits here once its own request for the lock stands beside this one.
+    const asks = name => name.startsWith(`${basename(path)}.lock.owner-`) && !name.includes(`-${process.pid}-`);
+    while (!(await readdir(dirname(path))).some(asks)) await delay(10);
+    await pause(f);
+    // Another save has already gone on after the pause.
+    position = { ...await f.state(), generation: await f.generation(), offset: await f.size() };
+    await writeFile(path, JSON.stringify(position), { mode: 0o600 });
+  });
+  await saving;
+  assert.deepEqual(await f.state(), position);
+  await say(f, 'Next');
+  assert.deepEqual(words(f), said('First', 'Next'));
+});
+
 test('only the first prompt records a beginning, and only when nothing else did', { timeout: 60000 }, async t => {
   const f = await computerAfterPause(t);
   let recorded;
@@ -121,6 +157,8 @@ test('only the first prompt records a beginning, and only when nothing else did'
   const { firstPromptAt, ...rest } = await f.state();
   assert.ok(firstPromptAt);
   assert.deepEqual(rest, recorded);
+  await f.ask();
+  assert.deepEqual(await f.state(), { firstPromptAt, ...recorded });
 });
 
 test('a computer that never paused needs no beginning', { timeout: 60000 }, async t => {
