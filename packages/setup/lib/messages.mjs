@@ -438,6 +438,10 @@ export const messages = {
     "zh": "需要 Node.js 22.16 以上。更新 Node.js 後再執行一次。",
     "en": "Node.js 22.16 or later is required. Update Node.js and retry."
   },
+  "node_windows": {
+    "zh": "這個 Node 版本在你的 Windows 上有問題，Cairn 會存不了。請更新 Node（22 版要 22.17 以上，24 版要 24.2 以上），再跑一次。",
+    "en": "This Node.js version has a problem on your Windows, and Cairn would not be able to save. Update Node.js (version 22 to 22.17 or later, version 24 to 24.2 or later), then run this again."
+  },
   "claude_missing": {
     "zh": "找不到 claude 指令。先安裝：https://code.claude.com/docs/en/setup",
     "en": "claude CLI not found on PATH. Install Claude Code: https://code.claude.com/docs/en/setup"
