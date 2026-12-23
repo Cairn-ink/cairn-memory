@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: on the new local engine, reading the original text of long conversations could run out of time and return nothing, especially in Chinese. When a long message contains many matches for your question, Cairn can now choose an excerpt faster.
 - Fixed: on the new local engine, a conversation that starts while another conversation of the same tool is being saved is now saved too. Before, its start could be dropped at that moment. A Claude Code conversation was then not saved at all, and a Codex conversation lost its first message. The start now waits until the other save is finished, at most 30 seconds.
 - Fixed: on the new local engine, saving Codex conversations no longer stops when Codex updates itself. The hook now checks the new Codex program, and a conversation that was being saved continues where it stopped. The first message after an update can wait about a second for this check. Until the check passes, `status` says that Codex saving is waiting. Before, saving stopped without a message until you ran setup again.
 - Fixed: on the new local engine, saving could stop for good in a long conversation, without any message. It happened after a record with very many small parts, such as the list of tool calls that Claude Code keeps, or a large result of a tool, and after a slash command with a very long text (more than about 32,000 characters). The rest of the conversation is now saved, also in a conversation where saving had already stopped.
