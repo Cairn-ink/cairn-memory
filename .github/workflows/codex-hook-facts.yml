@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, macos-15-intel, windows-latest]
+        os: [macos-15-intel, windows-latest, macos-latest]
     defaults:
       run:
         shell: bash
@@ -34,10 +34,16 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then native=$(cygpath -m "$native"); py=$(cygpath -m "$(command -v python)"); python -m pip install -q pywinpty; export PROBE_BASE=$(cygpath -m "$RUNNER_TEMP"); else py=$(command -v python3); export PROBE_BASE=$RUNNER_TEMP; fi
           echo "native ${native#"$root"} shell $SHELL"
           node probe/fingerprint.mjs cairn "$native" || true
-          node probe/run.mjs "$native" exec || true
-          node probe/run.mjs "$native" screen "$py" || true
+          if [ "$RUNNER_OS" = Windows ]; then
+            for form in outer plain field inner; do node probe/run.mjs "$native" exec "$py" $form || true; done
+            node probe/run.mjs "$native" screen "$py" outer || true
+          else node probe/run.mjs "$native" exec "$py" || true; fi
+          case "$RUNNER_OS-$RUNNER_ARCH" in macOS-X64) t=darwin-x64; f=/codex;; macOS-ARM64) t=darwin-arm64; f=/codex;; Windows-*) t=win32-x64; f=/codex.exe;; esac
+          v=26.51218.42203; p="$PROBE_BASE/extension/${f#/}"
+          python3 probe/part.py "https://open-vsx.org/api/openai/chatgpt/$t/$v/file/openai.chatgpt-$v@$t.vsix" "$f" "$p" || python probe/part.py "https://open-vsx.org/api/openai/chatgpt/$t/$v/file/openai.chatgpt-$v@$t.vsix" "$f" "$p" || true
+          echo "extension program:"; node probe/fingerprint.mjs cairn "$p" || true; node probe/run.mjs "$p" exec "$py" || true
           if [ "$RUNNER_OS" = macOS ]; then
-            mkdir -p "$RUNNER_TEMP/link"; ln -s "$native" "$RUNNER_TEMP/link/codex"; echo "through a link:"; node probe/run.mjs "$RUNNER_TEMP/link/codex" exec || true
-            file=$(find "$RUNNER_TEMP/codex-probe-exec/home/.codex/sessions" -name '*.jsonl' | head -1); node probe/fingerprint.mjs cairn "$native" "$file" || true
-            codesign -dv "$native" 2>&1 | grep -E '^(Identifier|TeamIdentifier|CDHash)' || true; sw_vers -productVersion
+            a=x64; [ "$RUNNER_ARCH" = ARM64 ] && a=arm64
+            python3 probe/part.py "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-$a-26.1218.42203.zip" /Contents/Resources/codex "$PROBE_BASE/app/codex" || true
+            echo "app program:"; node probe/fingerprint.mjs cairn "$PROBE_BASE/app/codex" || true
           fi
