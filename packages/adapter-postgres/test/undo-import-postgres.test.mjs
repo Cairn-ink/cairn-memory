@@ -460,10 +460,8 @@ test("forget across clients remains effective when a receipted import is undone 
       .some(text => text.includes(secret)))),
     titles: titles.items.some(item => item.title?.includes(secret)) || memberPage.topic?.title?.includes(secret) === true,
   }, { raw: false, memories: false, cards: false, amendments: false, titles: false });
-  await assertSentenceAbsentFromStorage(f, secret, 1);
-  assert.deepEqual((await f.pool.query(
-    "SELECT session_id, message_id FROM raw_messages WHERE strpos(content, $1) > 0", [secret])).rows,
-    [{ session_id: "third:workshop", message_id: message.id }]);
+  // The replay has the same message in another conversation, so it is a copy of the forgotten one.
+  await assertSentenceAbsentFromStorage(f, secret);
 });
 
 for (const rotate of [false, true]) {
