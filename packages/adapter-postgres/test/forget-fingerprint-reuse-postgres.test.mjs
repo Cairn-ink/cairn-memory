@@ -157,8 +157,8 @@ test("forget reuses fingerprints while purging the current Raw and ledger eviden
     digester.mock.restore();
     signer.mock.restore();
   }
-  // Each hosted spelling probes its first and last four code points.
-  assert.equal(boundaryMacs, 4);
+  // Each hosted spelling probes its first four code points. The last four are not in the forgotten text, so they need no signature.
+  assert.equal(boundaryMacs, 2);
   assert.deepEqual(counts, { rawPages: 6, ledgerPages: 6, aliasSha: 9, hmac: 32 });
   const { rows: archived } = await pool.query("SELECT id, content FROM raw_messages WHERE user_id = $1 ORDER BY id",
     [scope.owner]);
