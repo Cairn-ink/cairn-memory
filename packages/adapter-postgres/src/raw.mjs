@@ -1,4 +1,6 @@
 import { CoreError, validateSuppressionFact } from "../../core/src/index.mjs";
+import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
+import { factIncarnationBody } from "../../core/src/suppression-fact.mjs";
 import {
   copyArray, copyKey, copyMessages, copyScope, decodeOutboxMessages, hostedTime, identifier, readInput,
 } from "./capture-input.mjs";
@@ -8,6 +10,7 @@ import { pauseLockedWrite } from "./capture-lock.mjs";
 import { deleteRawCorrections } from "./raw-corrections.mjs";
 import { blankForgottenMessages, preparedArchive, terminateDirectClaims } from "./capture.mjs";
 import { toPostgresError } from "./errors.mjs";
+import { buildFactStorage } from "./facts.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex, FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
@@ -15,20 +18,22 @@ import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
 import {
-  archiveDenialKeys, denyForgottenSources, dropSourceQuantities, readArchivedSources, forgottenSourceFilter, purgeRawText, RAW_SOURCE_COLUMNS,
-  refusedImportSourceFilter, scrubLedger,
+  archiveDenialKeys, denyForgottenSources, dropSourceQuantities, readArchivedSources, forgottenSourceFilter, forgottenText, purgeRawText,
+  RAW_SOURCE_COLUMNS, refusedImportSourceFilter, scrubLedger,
 } from "./raw-purge.mjs";
 import { conversationSessions, rawSession } from "./raw-session.mjs";
+import { storeFact } from "./suppression-store.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { CaptureMessage, RawCapture } from "../../core/src/ports/capture.d.ts" */
 /** @import { RawSourceTuple, RawStore, SessionLineageStore, ProvenClosure } from "../../core/src/ports/privacy.d.ts" */
-/** @import { StoredFact, TextFact } from "../../core/src/suppression-fact.mjs" */
+/** @import { IdentityFact, StoredFact, TextFact } from "../../core/src/suppression-fact.mjs" */
 /** @import { Tx } from "../../core/src/ports/unit-of-work.d.ts" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { Connection } from "./driver.mjs" */
 /** @import { RawOptions } from "./raw-options.d.mts" */
+/** @import { ForgottenText, ReadKeys } from "./raw-purge.mjs" */
 /** @typedef {{client: string, sessionId: string}} Session */
 /** @typedef {{message_mac: string, content_mac: string | null}} Proof */
 /** @typedef {Connection["query"]} Query */
@@ -53,14 +58,43 @@ const FENCE = `INSERT INTO capture_raw_fences (user_id, client, session_id)
   FROM jsonb_to_recordset($2::jsonb) AS target(client text, session_id text)
   ON CONFLICT (user_id, client, session_id) DO NOTHING RETURNING 1`;
 
-const SUPPRESS = `INSERT INTO suppressions (id, user_id, kind, client, session_id, origin)
-  SELECT target.id, $1, 'session', target.client, target.session_id, 'forget'
+// The mark says that one memory of the conversation was forgotten. See rawOnlySession in memory-visibility.mjs.
+const MARKED = `(s.origin IS NOT DISTINCT FROM 'forget' AND to_jsonb(s) ->> 'subject_kind' IS NOT DISTINCT FROM 'memory')`;
+
+const CAN_MARK = `SELECT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_attribute
+    WHERE attrelid = to_regclass('suppressions') AND attname = 'subject_kind' AND NOT attisdropped
+  ) AND NOT EXISTS (
+    SELECT 1 FROM suppressions s
+    JOIN jsonb_to_recordset($2::jsonb) AS target(client text, session_id text)
+      ON (s.client, s.session_id) = (target.client, target.session_id)
+    WHERE s.user_id = $1 AND s.kind = 'session' AND NOT ${MARKED}
+  ) AS markable`;
+
+/** A row for the whole conversation is still written beside a marked one. @param {boolean} marked */
+const suppress = marked => `INSERT INTO suppressions (id, user_id, kind, client, session_id, origin${marked ? ", subject_kind" : ""})
+  SELECT target.id, $1, 'session', target.client, target.session_id, 'forget'${marked ? ", 'memory'" : ""}
   FROM jsonb_to_recordset($2::jsonb) AS target(id text, client text, session_id text)
   WHERE NOT EXISTS (
-    SELECT 1 FROM suppressions s WHERE s.user_id = $1
-      AND (s.client, s.session_id) = (target.client, target.session_id)
-      AND s.kind = 'session' AND s.origin = 'forget'
-  ) RETURNING 1`;
+    SELECT 1 FROM suppressions s
+    WHERE s.user_id = $1 AND s.client = target.client AND s.session_id = target.session_id
+      AND s.kind = 'session' AND s.origin = 'forget'${marked ? "" : ` AND NOT ${MARKED}`}
+  ) RETURNING client, session_id`;
+const SUPPRESS = suppress(false);
+const MARK = suppress(true);
+
+// The memories that a row for the whole conversation hides, except the forgotten one.
+const CONVERSATION_MEMORIES = `WITH target AS (
+    SELECT * FROM jsonb_to_recordset($2::jsonb) AS t(client text, session_id text)
+  )
+  SELECT m.id, m.text FROM memories m
+  WHERE m.user_id = $1 AND m.core_namespace IS NULL AND m.id IS DISTINCT FROM $3::text AND (
+    EXISTS (SELECT 1 FROM core_memory_receipts r JOIN target ON (r.client, r.session_id) = (target.client, target.session_id)
+      WHERE r.user_id = $1 AND r.memory_id = m.id AND r.forgotten_at IS NULL)
+    OR (EXISTS (SELECT 1 FROM target WHERE (m.source_client, m.source_session_id) = (target.client, target.session_id))
+      AND NOT EXISTS (SELECT 1 FROM core_memory_receipts r
+        WHERE r.user_id = $1 AND r.memory_id = m.id AND r.forgotten_at IS NULL))
+  )`;
 
 const DELETE = `DELETE FROM raw_messages r
   USING jsonb_to_recordset($2::jsonb) AS target(client text, session_id text)
@@ -76,8 +110,7 @@ function copySession(session) {
  * @param {RawSourceTuple[]} [deletedSources] */
 async function changeSessions(query, scope, sessions, statement, deletedSources) {
   if (!sessions.length) return 0;
-  const target = sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId,
-    ...(statement === SUPPRESS && { id: crypto.randomUUID() }) }));
+  const target = sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId }));
   const { rows } = await query(statement === DELETE ? `${DELETE} RETURNING r.id${deletedSources ? ", " + RAW_SOURCE_COLUMNS : ""}` : statement,
     [scope.owner, JSON.stringify(target)]);
   if (statement === DELETE) await deleteRawCorrections(query, scope.owner, rows.map(row => row.id));
@@ -85,11 +118,34 @@ async function changeSessions(query, scope, sessions, statement, deletedSources)
   return rows.length;
 }
 
+/** Withhold conversations after a forget. With the forgotten text, their other memories stay unless one says it
+ * too. Without it, nothing can tell them apart, so the rows cover them all.
+ * @param {Query} query @param {Run} run @param {Scope} scope @param {readonly Session[]} sessions
+ * @param {ForgottenText} [forgotten] @param {boolean} [late] Compare only the conversations that get a row now. */
+async function suppressSessions(query, run, { owner }, sessions, forgotten, late) {
+  if (!sessions.length) return 0;
+  const target = JSON.stringify(sessions.map(({ client, sessionId }) => ({ id: crypto.randomUUID(), client, session_id: sessionId })));
+  const marked = !!forgotten && (await query(CAN_MARK, [owner, target])).rows[0].markable;
+  const { rows } = await query(marked ? MARK : SUPPRESS, [owner, target]);
+  if (!marked) return rows.length;
+  const { rows: memories } = await query(CONVERSATION_MEMORIES,
+    [owner, late ? JSON.stringify(rows) : target, forgotten.memoryId ?? null]);
+  for (const { id: memoryId, text } of memories) {
+    if (!await forgotten.says(text)) continue;
+    /** @type {IdentityFact} */
+    const fact = { kind: "identity", owner, namespace: null, origin: "forget", actionId: "", memoryId };
+    const incarnation = await sha256Hex(factIncarnationBody(fact));
+    fact.actionId = `forget:${incarnation}`;
+    await storeFact(query, run, await buildFactStorage(fact), incarnation);
+  }
+  return rows.length;
+}
+
 /** @param {Query} query @param {Run} run @param {Scope} scope @param {readonly Session[]} sessions
- * @param {boolean} [includeDeletedSources] @param {RawOptions["purgeCards"]} [purgeCards] */
-async function erase(query, run, scope, sessions, includeDeletedSources, purgeCards) {
+ * @param {{includeDeletedSources?: boolean, forgotten?: ForgottenText, late?: boolean} & Pick<RawOptions, "purgeCards">} options */
+async function erase(query, run, scope, sessions, { includeDeletedSources, forgotten, late, purgeCards }) {
   const fenced = await changeSessions(query, scope, sessions, FENCE);
-  const suppressed = await changeSessions(query, scope, sessions, SUPPRESS);
+  const suppressed = await suppressSessions(query, run, scope, sessions, forgotten, late);
   /** @type {RawSourceTuple[] | undefined} */
   const deletedSources = includeDeletedSources ? [] : undefined;
   const rawDeleted = await changeSessions(query, scope, sessions, DELETE, deletedSources);
@@ -102,8 +158,8 @@ async function erase(query, run, scope, sessions, includeDeletedSources, purgeCa
 }
 
 /** @param {Query} query @param {Run} run @param {Scope} scope @param {Session} session @param {readonly Proof[]} proofs
- * @param {RawOptions["purgeCards"]} [purgeCards] */
-async function record(query, run, scope, { client, sessionId }, proofs, purgeCards) {
+ * @param {Pick<RawOptions, "purgeCards"> & Pick<ReadKeys, "fingerprintKeys">} options */
+async function record(query, run, scope, { client, sessionId }, proofs, { purgeCards, fingerprintKeys }) {
   if (!proofs.length) return;
   await query(RECORD, [scope.owner, client, sessionId, JSON.stringify(proofs)]);
   if (!proofs.some(({ content_mac }) => content_mac !== null)) return;
@@ -111,8 +167,10 @@ async function record(query, run, scope, { client, sessionId }, proofs, purgeCar
   const { rows: [closure] } = await query(LATE_PROVEN_CLOSURE, [scope.owner, client, [sessionId]]);
   if (closure.exceeded) throw new CoreError("lineage_closure_limit");
   if (closure.session_ids) {
+    // Any forgotten memory of the earlier conversations can repeat in this one, so compare with all of them.
+    const facts = await readVisibilityFacts(query, scope.owner, { textOnly: true });
     await erase(query, run, scope, closure.session_ids.map((/** @type {string} */ id) => ({ client, sessionId: id })),
-      undefined, purgeCards);
+      { forgotten: forgottenText(facts, forgottenSourceFilter(scope, facts, { fingerprintKeys })), late: true, purgeCards });
   }
 }
 
@@ -238,8 +296,9 @@ async function recoverImportDenials(session, batch, candidates, storedById, orig
 
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
-  const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards } = options ?? {};
+  const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards, keepSiblingMemories } = options ?? {};
   const denialKeys = archiveDenialKeys(fingerprintKeys);
+  const recordOptions = { purgeCards, fingerprintKeys: denialKeys.fingerprintKeys };
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @type {WeakMap<ProvenClosure, {tx: Tx, sessions: readonly Session[]}>} */
   const proven = new WeakMap();
@@ -288,7 +347,7 @@ export function createPostgresRawPorts(options) {
           if (matches && outbox.raw_lineage_key_id !== stamp) {
             await query(`UPDATE capture_events SET raw_lineage_key_id = $6 WHERE ${identity}`, [...params, stamp]);
           }
-          await record(query, run, scope, capture, proofs, purgeCards);
+          await record(query, run, scope, capture, proofs, recordOptions);
         };
       });
     },
@@ -375,7 +434,7 @@ export function createPostgresRawPorts(options) {
             }
           }
           await record(query, run, source.scope, source, eligible.flatMap(({ row, proof }) =>
-            storedById.get(row.message_id)?.content === row.content ? [proof] : []), purgeCards);
+            storedById.get(row.message_id)?.content === row.content ? [proof] : []), recordOptions);
           return { archived, existing: eligible.length - archived, withheld: batch.length - eligible.length };
         };
       });
@@ -434,7 +493,11 @@ export function createPostgresRawPorts(options) {
         const target = rawScope(copyScope(tx, scope));
         const proof = proven.get(closure);
         if (proof?.tx !== tx) throw new CoreError("raw_lineage_unavailable");
-        return (query, run) => erase(query, run, target, proof.sessions, includeDeletedSources, purgeCards);
+        return (query, run) => {
+          const forgotten = run.forgottenText;
+          run.forgottenText = undefined;
+          return erase(query, run, target, proof.sessions, { includeDeletedSources, forgotten, purgeCards });
+        };
       });
     },
 
@@ -457,9 +520,10 @@ export function createPostgresRawPorts(options) {
           const deletedSources = includeDeletedSources || purgeCards ? [] : undefined;
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
-          const { rawDeleted, ledgerBlanked, ledgerChanged, denied } = await purgeRawText(query, target, selected,
-            { fingerprintKeys, forgetTexts, scanFingerprints },
+          const { rawDeleted, ledgerBlanked, ledgerChanged, denied, forgotten } = await purgeRawText(query, target, selected,
+            { fingerprintKeys, forgetTexts, scanFingerprints, keepSiblingMemories },
             deletedSources, ledgerSources);
+          run.forgottenText = forgotten;
           if (purgeCards && deletedSources && ledgerSources) {
             await purgeCards(query, run, target, [...deletedSources, ...ledgerSources]);
           }
@@ -507,7 +571,7 @@ export function createPostgresRawPorts(options) {
           }
           return { message_mac: messageMac, content_mac: contentMac };
         });
-        return (query, run) => record(query, run, target, ref, proofs, purgeCards);
+        return (query, run) => record(query, run, target, ref, proofs, recordOptions);
       });
     },
 

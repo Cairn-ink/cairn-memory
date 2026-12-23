@@ -15,7 +15,7 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
  * mapError?: typeof toPostgresError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
  * visibilityFacts?: VisibilityFactsCache, preparedVisibilityFacts: PreparedVisibilityFacts,
- * forgetFingerprints?: RawFingerprintMemo }} Run */
+ * forgetFingerprints?: RawFingerprintMemo, forgottenText?: import("./raw-purge.mjs").ForgottenText }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
 const PAUSE_LOCK_KEY = "hashtextextended('cairn:memory-pause:' || $1, 0)";

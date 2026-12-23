@@ -3,7 +3,7 @@ import { copyReadScope, guardOwner, inputText, invalid } from "./memory-input.mj
 import { SUPPRESSION_DISTANCE, SUPPRESSION_DISTANCE_TOLERANCE } from "../../core/src/privacy/fact-match.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { CREATED_AT_US, memorySourceDenied, readCandidate } from "./memory-rows.mjs";
-import { readVisibility } from "./memory-visibility.mjs";
+import { MEMORY_VECTOR, nearFact, readVisibility, rowChecks, VECTOR_FACTS } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { ANN_SETUP_BATCH, DISABLE_SORT, HNSW_ITERATIVE_SCAN, READ_SORT, RESTORE_SORT } from "./statement-batches.mjs";
 import { queryBatchInRun, runOperation } from "./uow.mjs";
@@ -19,6 +19,106 @@ const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
 const NEWEST = 'updated_at DESC, id COLLATE "C" DESC';
 
+const FLOAT32_MIN_NORMAL = 2 ** -126;
+const float32Bits = new Float32Array(1);
+const float32Word = new Uint32Array(float32Bits.buffer);
+
+/** Whether a double lies exactly halfway between two adjacent finite float32 values.
+ * @param {number} value @param {number} near Math.fround(value), finite and nonzero */
+function float32Tie(value, near) {
+  if (near === value) return false;
+  float32Bits[0] = near;
+  float32Word[0] += (value > near) === (near > 0) ? 1 : -1;
+  return value === (near + float32Bits[0]) / 2;
+}
+
+/**
+ * Text for one normalized vector element that PostgreSQL reads as exactly the float4 it reads from String(value),
+ * the text this element had before. The column is vector(1536), which keeps float4 only, so the shorter text
+ * changes nothing PostgreSQL computes. For a normal, non-tie value in float4 range both texts name the float4 nearest it:
+ * Math.fround(value) printed with 9 significant digits, which always round-trip a float4 and lie far from any
+ * float4 midpoint. Ties, subnormals, zeros of either sign and values outside the float4 range keep String(value).
+ * @param {number} value
+ */
+export function float4Text(value) {
+  const near = Math.fround(value);
+  if (!(Math.abs(value) >= FLOAT32_MIN_NORMAL) || !Number.isFinite(near) || float32Tie(value, near)) return String(value);
+  const text = near.toPrecision(9);
+  const exponent = text.indexOf("e");
+  let digits = exponent < 0 ? text : text.slice(0, exponent);
+  if (digits.includes(".")) {
+    let end = digits.length;
+    while (digits[end - 1] === "0") end--;
+    if (digits[end - 1] === ".") end--;
+    digits = digits.slice(0, end);
+  }
+  return exponent < 0 ? digits : digits + text.slice(exponent);
+}
+
+/**
+ * The vector_facts parameter: a JSON array with one { namespace, exempt_after_us, embedding } object per full text
+ * fact that has an embedding, the embedding being the text of its normalized vector (or null when it cannot be
+ * normalized). Each element is written by float4Text, so PostgreSQL reads the same float4 values it read from
+ * JSON.stringify of the normalized vector, from about two thirds of the text. It is built from one fact at a time,
+ * so no string per fact outlives this call. Returns null when no fact has an embedding.
+ *
+ * An entry with an exemption time is left out when an entry with none (null, not "infinity") has the same namespace
+ * text and the same embedding text. The query reads vector_facts only in the suppression EXISTS, where the
+ * exemption can only narrow what an entry hides, so the entry without one already hides every row the other
+ * would: the result is the same for any data. A dual-write forget stores exactly such a pair (the core fact with
+ * no exemption, the legacy row with its creation time). Entries without an exemption are always sent.
+ * @param {readonly { fact: import("../../core/src/index.mjs").SuppressionFact }[]} facts
+ * @param {{ covered?: number }} [stats] receives how many entries were left out that way (a count only)
+ * @returns {string | null}
+ */
+export function factVectorsJson(facts, stats) {
+  /** @type {(string | null)[]} */
+  const parts = [];
+  /** Entries with a vector: where their embedding text sits in parts, and whether they carry an exemption time. */
+  /** @type {{ index: number, key: string, length: number, timed: boolean }[]} */
+  const vectors = [];
+  /** @type {Map<string, number[]>} entries without an exemption time, by namespace and embedding start */
+  const open = new Map();
+  for (const { fact } of facts) {
+    if (fact.kind !== "text" || fact.mode !== "full" || fact.text.embedding == null) continue;
+    const vector = fact.text.embedding;
+    // Normalize before the float32 cast so narrow but nonzero facts retain their direction.
+    const norm = Math.hypot(...vector);
+    const namespace = fact.namespace == null ? null : JSON.stringify(fact.namespace);
+    const exempt = fact.explicitSaveExemptAfterUs ?? null;
+    const embedding = vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
+      ? `[${vector.map(x => float4Text(x / norm)).join(",")}]` : null;
+    if (embedding !== null) {
+      // A bucket only: the whole embedding text is compared below.
+      const key = JSON.stringify([namespace, embedding.length, embedding.slice(0, 64)]);
+      vectors.push({ index: parts.length, key, length: embedding.length, timed: exempt !== null });
+      if (exempt === null) {
+        const same = open.get(key);
+        if (same) same.push(parts.length);
+        else open.set(key, [parts.length]);
+      }
+    }
+    parts.push(JSON.stringify({ namespace, exempt_after_us: exempt, embedding }));
+  }
+  // The embedding text needs no JSON escaping, so it sits verbatim at the end of its entry: ..."embedding":"<text>"}
+  const embeddingText = (/** @type {number} */ index, /** @type {number} */ length) => {
+    const part = /** @type {string} */ (parts[index]);
+    return part.slice(part.length - 2 - length, part.length - 2);
+  };
+  let covered = 0;
+  for (const { index, key, length, timed } of vectors) {
+    if (!timed) continue;
+    const text = embeddingText(index, length);
+    if (open.get(key)?.some(other => embeddingText(other, length) === text)) {
+      parts[index] = null;
+      covered++;
+    }
+  }
+  if (stats) stats.covered = covered;
+  const sent = parts.filter(part => part !== null);
+  return sent.length ? `[${sent.join(",")}]` : null;
+}
+
 /** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & {textMarks?: boolean, allowNonNullNamespace?: boolean}} [options]
  * @returns {{ lexical: LexicalCandidates, vector: VectorCandidates }} */
 export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = false, allowNonNullNamespace = false } = {}) {
@@ -32,7 +132,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
         if (!tokenizeT1(text).length) return { rows: [], matched: false };
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
-          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts);
+          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
           const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
           const batchSize = Math.min(BATCH_SIZE, depth);
@@ -80,8 +180,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             await restoreSort();
             return query(text, values);
           } : query;
-          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts);
-          const facts = visibility.selectedFacts(namespaces);
+          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
           const { rows: [counts] } = await query(`SELECT count(*)::text AS eligible,
             count(*) FILTER (WHERE $7::boolean AND embedding_model = $8)::text AS embedded
             FROM memories WHERE ${MEMORY_FILTER}`, [...params, matchesDimension, model]);
@@ -89,10 +188,10 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
           let embedded = Number(counts.embedded);
           const gap = eligible - embedded;
 
-          const identities = facts.flatMap(({ fact }) => fact.kind === "identity" ? [{
+          const identities = visibility.identityFacts(namespaces).map(fact => ({
             id: fact.memoryId, namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
             through_revision: fact.throughRevision ?? null,
-          }] : []);
+          }));
           const hiddenIds = new Set();
           if (identities.length) {
             const { rows } = await query(`SELECT DISTINCT m.id, m.embedding_model
@@ -122,16 +221,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
           }
           if (!embedded) return { rows: [], coverage: { eligible, embedded, complete: eligible === 0 } };
 
-          const vectors = facts.flatMap(({ fact }) => {
-            if (fact.kind !== "text" || fact.mode !== "full" || fact.text.embedding == null) return [];
-            const vector = fact.text.embedding;
-            // Normalize before the float32 cast so narrow but nonzero facts retain their direction.
-            const norm = Math.hypot(...vector);
-            return [{ namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
-              exempt_after_us: fact.explicitSaveExemptAfterUs ?? null,
-              embedding: vector.length === VECTOR_DIMENSION && norm > 0 && Number.isFinite(norm)
-                ? JSON.stringify(vector.map(x => x / norm)) : null }];
-          });
+          const forgottenVectors = visibility.hasVectors(namespaces);
           const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
           const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
@@ -161,16 +251,11 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             // The pool's distance is computed from the stored vector. Force a fresh sort of
             // that value because the index can emit candidates out of distance order.
             const rankDistance = ann ? "c.distance + 0" : "c.distance";
-            const vectorFacts = vectors.length ? `, vector_facts AS MATERIALIZED (
-              SELECT * FROM jsonb_to_recordset($11::jsonb) AS f(namespace text, embedding vector(1536), exempt_after_us numeric)
-            )` : "";
-            const suppression = vectors.length ? `EXISTS (
+            const suppression = forgottenVectors ? `EXISTS (
               SELECT 1 FROM vector_facts f
               WHERE f.namespace IS NOT DISTINCT FROM m.core_namespace
-                AND NOT (f.exempt_after_us IS NOT NULL AND m.source_kind IN ('mcp', 'web')
-                  AND ${CREATED_AT_US} > f.exempt_after_us)
-                AND (f.embedding IS NULL OR NOT ((m.embedding <=> f.embedding) > ${SUPPRESSION_CUTOFF}
-                  AND (m.embedding <=> f.embedding) <> 'NaN'::float8))
+                AND NOT (m.source_kind IN ('mcp', 'web') AND ${CREATED_AT_US} > f.exempt_after_us)
+                AND ${nearFact(SUPPRESSION_CUTOFF)}
             )` : "false";
             /** @type {number | null} */
             let afterDistance = null;
@@ -179,7 +264,6 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
               // Exclude every previously checked ID in the same snapshot, including hidden rows.
               const cursor = ann ? [...seen] : exact ? afterDistance : page * pageSize;
               const arguments_ = [...params, model, JSON.stringify(values), size, cursor];
-              if (vectors.length) arguments_.push(JSON.stringify(vectors));
               if (ann && previousSortOn && !sortDisabled) {
                 await query(DISABLE_SORT);
                 sortDisabled = true;
@@ -188,10 +272,10 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
                   SELECT id, updated_at, ${distance} AS distance FROM memories
                   WHERE ${MEMORY_FILTER} AND embedding_model = $7 AND $8::vector IS NOT NULL ${filter}
                   ${boundary}
-                )${vectorFacts}
+                )${forgottenVectors ? `, ${VECTOR_FACTS}` : ""}
                 SELECT page.*, c.distance FROM candidates c CROSS JOIN LATERAL (
                   SELECT ${columns}, ${suppression} AS vector_hidden, ${memorySourceDenied("m")} AS source_denied
-                  FROM memories m WHERE m.id = c.id AND m.user_id = $1
+                  FROM memories m${forgottenVectors ? ` ${MEMORY_VECTOR}` : ""} WHERE m.id = c.id AND m.user_id = $1
                   OFFSET 0
                 ) page ORDER BY ${rankDistance}, c.updated_at DESC, c.id COLLATE "C" DESC`, arguments_);
               if (ann) {
@@ -200,7 +284,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
               }
               const pending = rows.filter(row => !seen.has(row.id) && Number.isFinite(row.distance));
               const denied = new Set(pending.filter(row => row.source_denied).map(row => row.id));
-              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied);
+              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied, false);
               for (const [i, { memory, hidden }] of checked.entries()) {
                 seen.add(memory.id);
                 if (hidden || pending[i].vector_hidden) {
