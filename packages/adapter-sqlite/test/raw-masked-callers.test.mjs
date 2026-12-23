@@ -49,6 +49,7 @@ const originalOnly = [
   "migrate/raw-privacy.mjs:fenceArrival → eraseWithheldSourceVectors",
   "placement-visibility.mjs:createTitleScrubber → visibility",
   "procedural-tags.mjs:write → anchorsVisible",
+  "raw-facts.mjs:matchesPassage → forgetPassageMatcher",
   "raw-purge.mjs:denyForgottenTextSources → hides",
   "raw-purge.mjs:denyForgottenTextSources → hides",
   "raw-purge.mjs:matches → purges",
