@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClient, clientProjectId } from '../client/pairing.mjs';
 import { automaticPolicy, automaticGuard } from '../client/automatic-policy.mjs';
@@ -17,6 +17,7 @@ import { observeHostedPause, installedTransport, recallContext } from './hosted-
 import { captureStopNotice, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
 import { FORMAT } from './parser.mjs';
+import { recordUnclearRun } from './unclear-runs.mjs';
 
 // No --version/schema subprocess on the hook path. Ancestor detection and
 // identity-keyed cache reads are the only host work before capture/recall.
@@ -160,8 +161,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // automation. Resume appends to the old rollout without replacing its source
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
-    if (!session || ((!session.interactive || qualification.host.execSession === true) &&
-        config.captureExec !== true) || signal.aborted) return '';
+    const automatic = (!session?.interactive || qualification.host.execSession === true) && config.captureExec !== true;
+    // Status says how many conversations were not saved because of an unclear host. The end of
+    // such a turn starts a worker like any other. It counts, unless there is another reason.
+    const unclear = automatic && ['Stop', 'worker'].includes(event) && session?.interactive && qualification.host.unclear === true;
+    if (!session || (automatic && !unclear) || signal.aborted) return '';
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
     if (!resolved.enabled || resolved.root !== config.root || signal.aborted) return '';
@@ -172,6 +176,13 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       const token = await readCredential(configPath, config.endpoint);
       const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
+      if (unclear) {
+        // Saving has the same condition: since the end of the turn nothing was paused and nothing
+        // was forgotten. Both change this number.
+        const control = await readControlState(config.root);
+        if (control.generation === input.generation) await recordUnclearRun(dirname(configPath), input.sessionId);
+        return '';
+      }
       const { unread, release, ...handoff } = input;
       const guard = automaticGuard(config.root, config.endpoint, policy);
       // Another check of this program can end while the worker is still sending.
@@ -222,6 +233,10 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       await hand({ client: 'codex', parser: FORMAT, sessionId: hook.sessionId, path: hook.path, cwd: hook.cwd,
         generation: control.generation, byteEnd: seen.size, endIntent: event === 'SessionEnd', release: seen.file });
     };
+    if (unclear) {
+      if (seen) await late();
+      return '';
+    }
     const timer = seen && setTimeout(() => { late().catch(() => {}); }, Math.max(0, slowAt - performance.now()));
     try {
       const { output, status } = await withHookScan(summary, () => handleHook(input, { clientOptions: options, targetId,

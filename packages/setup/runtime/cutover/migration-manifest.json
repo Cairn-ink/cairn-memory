@@ -560,6 +560,11 @@
       "integrations/client/private-state.mjs",
       "node:path"
     ],
+    "integrations/codex/running-host-darwin.mjs": [
+      "node:child_process",
+      "node:fs/promises",
+      "node:path"
+    ],
     "packages/adapter-sqlite/src/context-lexical.mjs": [
       "node:crypto",
       "packages/adapter-sqlite/src/context-read-state.mjs",
@@ -1266,6 +1271,7 @@
     ],
     "packaging/core-local/capture-codex-qualification.mjs": [
       "integrations/client/private-state.mjs",
+      "integrations/codex/running-host-darwin.mjs",
       "node:crypto",
       "node:fs/promises",
       "node:path"
@@ -1385,6 +1391,7 @@
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
     "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
+    "integrations/codex/running-host-darwin.mjs": "fc0a2251e644a6a57634c03daa3b3b6fa2ee18e07e6dc5962d304238967dfd92",
     "packages/adapter-sqlite/src/context-lexical.mjs": "9c246fc46a8e579781406d4b5ef418dc901236bcc3adc11f5d419de946782830",
     "packages/adapter-sqlite/src/context-read-state.mjs": "8f3c659303722c965c496521f55e41573c7acfc075dd78c25ecb22e373e613fc",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "6ada67414dc63b3683ef6f63e1931358fad3da172aee8c07f682f1c29e3114eb",
@@ -1504,7 +1511,7 @@
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
     "packaging/core-local/capture-binding.mjs": "5d3191b9b8822560bdedc7f1e456d97e95dbe590134eb024359d0e121a212bca",
-    "packaging/core-local/capture-codex-qualification.mjs": "e92b328b45addc709b2f1b7bf10bb4bc7173b7ff7fa101cb00d7c9fc845b662a",
+    "packaging/core-local/capture-codex-qualification.mjs": "31b671303986c1222a187de7928ccb7ac233d18ce7b891b5dc58cd950c01ee6f",
     "packaging/core-local/capture-input.mjs": "0a41889a450e1616d0707787cceb38e37d75fcfa5e569bee974c9555cc9bcd91",
     "packaging/core-local/capture-lock.mjs": "e119a92fe41230329c5d5ffe639dd4886caf116e1f98ab8f9daffb34abfc46b1",
     "packaging/core-local/provider-config.mjs": "6972185a97f63effe517dd74c4ba3e024a59462288cfc26742d891ef8d78ebb4",

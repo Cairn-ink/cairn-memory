@@ -140,7 +140,9 @@ const durabilityRuntimeChanges = new Map([
     before: '0182cc90faddafeea34b8ba11a4c96805f74140117c1ee4b4ad118ca47b0d331',
     previousWaitsForDisk: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
     // A capture hook hands over to its worker after 500 ms.
-    current: 'b79c4bfb9e0c9b96d052e97220084ec9f73db0cf4db5d2ea5bce3b451991b851',
+    previousMacOS: 'b79c4bfb9e0c9b96d052e97220084ec9f73db0cf4db5d2ea5bce3b451991b851',
+    // macOS has no /proc: the hook that ends a turn gets more time there.
+    current: '06ce156cfb535179c06e1a41df1f01bb51141f8a7d3c050a0e8961d465db1aad',
   }],
   // Final admission needs synchronous owner-checked reads of pause metadata.
   ['integrations/client/private-state.mjs', {
@@ -192,7 +194,9 @@ const durabilityRuntimeChanges = new Map([
     // first turn of a program that is being checked has its boundary.
     previousSlowDisk: '2b06978c23e6367709d02b2f207e4c001a9b365b958593238a17672aa4772085',
     // Saving goes on while a program has not been checked yet; recall waits for the check.
-    current: 'bfc476e80b0dc475094b0f4298c6525767aef59eecbb66883ecd879ee5ded458',
+    previousMacOS: 'bfc476e80b0dc475094b0f4298c6525767aef59eecbb66883ecd879ee5ded458',
+    // On macOS the worker counts a conversation when nobody can tell who started Codex.
+    current: '167b68d560e258e8e5b0ba77b9acdd756ec935a86cfb393e36b56992cb7b1741',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',
@@ -222,7 +226,9 @@ const durabilityRuntimeChanges = new Map([
   ['integrations/codex/source.mjs', {
     historical: '6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580',
     before: '6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580',
-    current: '125e187180869b1f79b6d0e92a6ca1bec45969f8c667b9165ed8e9c2d864944a',
+    previousMacOS: '125e187180869b1f79b6d0e92a6ca1bec45969f8c667b9165ed8e9c2d864944a',
+    // The macOS way to open a conversation is here as well.
+    current: '783e7ad45cf5ff207c4d99bf6340c053ea3bbec5ca2201447fa10985496ec3a9',
   }],
 ]);
 // Capture metadata changes the contract/schema and worker, and extracts a pure
@@ -252,8 +258,15 @@ const captureRuntimeChanges = new Map([
       "historical": null,
       "current": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401"
     }
-  ]
+  ],
+  // macOS support: which Codex runs a hook, and the count for status.
+  ['integrations/codex/running-host-darwin.mjs', { historical: null,
+    current: 'fc0a2251e644a6a57634c03daa3b3b6fa2ee18e07e6dc5962d304238967dfd92' }],
+  ['integrations/codex/unclear-runs.mjs', { historical: null,
+    current: '8ce8cff62dea16633d9bc524d78fcb99c420efdd21112c9be3376d520516d9a3' }],
 ]);
+// The pinned old tree does not have these modules. Every current generation must.
+const addedRuntimeModules = [...captureRuntimeChanges].filter(([, pins]) => pins.historical === null).map(([path]) => path);
 const captureSourceModule = 'integrations/client/source-time.mjs';
 const historicalCaptureManifestHash = "3f03f7e0f15e3f4b482b383e2a8b01c5c51ce2903c22f2983d5f3da42b41b1dd";
 const hostedRuntimeExceptions = [...new Set([
@@ -338,10 +351,12 @@ function normalizeFile(name, bytes, home, { historical = false } = {}) {
   let text = verdict ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) : bytes.toString();
   if (runtimeManifest && historical && !Object.hasOwn(JSON.parse(text).files, captureSourceModule)) {
     assert.equal(sha256(bytes), historicalCaptureManifestHash, 'Only the pinned historical manifest lacks the calendar helper');
-    const next = '    "integrations/client/state-lock.mjs":';
-    assert.equal(text.split(next).length, 2);
-    text = text.replace(next, '    ' + JSON.stringify(captureSourceModule) + ': ' +
-      JSON.stringify(captureRuntimeChanges.get(captureSourceModule).current) + ',\n' + next);
+    for (const added of addedRuntimeModules) {
+      const next = '    ' + JSON.stringify(Object.keys(JSON.parse(text).files).find(path => path > added)) + ':';
+      assert.equal(text.split(next).length, 2);
+      text = text.replace(next, '    ' + JSON.stringify(added) + ': ' +
+        JSON.stringify(captureRuntimeChanges.get(added).current) + ',\n' + next);
+    }
   }
   const parsed = JSON.parse(text), translatedValues = new Map();
   if (verdict) {
@@ -429,9 +444,11 @@ function fileInventory(entries, normalize, home, { historical = false } = {}) {
     const generation = generationPath.exec(name);
     if (generation?.[2] !== '/manifest.json' || Object.hasOwn(JSON.parse(bytes).files, captureSourceModule)) continue;
     assert.equal(sha256(bytes), historicalCaptureManifestHash, 'Only the pinned historical inventory lacks the calendar helper');
-    const leaf = name.slice(0, -'manifest.json'.length) + captureSourceModule;
-    assert.ok(!entries.some(([path]) => path === leaf), 'Historical helper must be absent before its explicit classification');
-    entries.push([leaf, packagedHostedRuntime.get(captureSourceModule)]);
+    for (const added of addedRuntimeModules) {
+      const leaf = name.slice(0, -'manifest.json'.length) + added;
+      assert.ok(!entries.some(([path]) => path === leaf), 'Historical helper must be absent before its explicit classification');
+      entries.push([leaf, packagedHostedRuntime.get(added)]);
+    }
   }
   for (let [name, bytes] of entries) {
     const generation = generationPath.exec(name);
@@ -560,16 +577,16 @@ test('L06 version normalization preserves unrelated bytes and complete runtime g
     normalized('Cairn.ink Memory setup 0.5.3\nunrelated 0.5.3', home));
 });
 test('L06 hosted runtime exceptions require packaged bytes and preserve all other comparisons', async () => {
-  // Eight unpinned modules + recall (1) + durability (10) + capture (4),
-  // less the shared worker (1): twenty-two unique runtime exceptions. Merging
+  // Eight unpinned modules + recall (1) + durability (10) + capture (4) + macOS (2),
+  // less the shared worker (1): twenty-four unique runtime exceptions. Merging
   // synchronous metadata reads and pending replay changes pins, not membership.
-  assert.equal(hostedRuntimeExceptions.length, 22);
+  assert.equal(hostedRuntimeExceptions.length, 24);
   // Atomic output moved entry to whole-file pins; root replay and cancellable
   // admission add worker/state-lock. Immutable historical/before pins remain.
   assert.equal(recallRuntimeChanges.size, 1);
   assert.equal(durabilityRuntimeChanges.size, 10);
   // The worker belongs to both behaviors but shares one exact pin object.
-  assert.equal(captureRuntimeChanges.size, 4);
+  assert.equal(captureRuntimeChanges.size, 6);
   // Capture-stop diagnostics add installed-state; worker is already pinned.
   assert.equal(new Set(hostedRuntimeExceptions).size, hostedRuntimeExceptions.length);
   const home = '/synthetic/.codex';

@@ -1056,7 +1056,7 @@
   },
   {
     "path": "integrations/codex/source.mjs",
-    "source": "import { open } from 'node:fs/promises'",
+    "source": "import { open, lstat } from 'node:fs/promises'",
     "reason": "Bounded capture source/transcript input, not the engine SQLite path."
   },
   {
@@ -1915,24 +1915,19 @@
     "reason": "Private runtime directory only: opendir lists that one directory for crash-temp cleanup, and unlink removes only this identity's matched endpoint temps. No DB, WAL or SHM path is opened."
   },
   {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "import { constants } from 'node:fs'",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
+    "path": "integrations/codex/running-host-darwin.mjs",
+    "source": "import { stat } from 'node:fs/promises'",
+    "reason": "Compares the device and inode of the running Codex program with the file at its path; stat only, nothing is opened."
   },
   {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "import { open, lstat } from 'node:fs/promises'",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
+    "path": "integrations/codex/source.mjs",
     "source": "const handle = await open(prefix, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
   },
   {
-    "path": "integrations/client/raw/local-source-open.mjs",
+    "path": "integrations/codex/source.mjs",
     "source": "file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
   },
   {
     "path": "integrations/openclaw/src/setup.mjs",
