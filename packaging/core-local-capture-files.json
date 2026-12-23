@@ -24,6 +24,7 @@
   "integrations/codex/parser.mjs",
   "integrations/codex/qualification.mjs",
   "integrations/codex/running-host-darwin.mjs",
+  "integrations/codex/running-host-windows.mjs",
   "integrations/codex/schema-evidence.mjs",
   "integrations/codex/session-source.mjs",
   "integrations/codex/source.mjs",

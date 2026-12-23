@@ -8,7 +8,7 @@ import { delimiter, join, resolve, dirname, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveCLI, qualifyBinary, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 import { readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
-import { setupInstalledCodex, installedStatus, savesNow, controlCodex, startsOnMac } from './codex-runtime.mjs';
+import { setupInstalledCodex, installedStatus, savesNow, controlCodex, startsNow, inOwnFolder } from './codex-runtime.mjs';
 
 // Keep routing and all Codex behavior here; browser authorization can supply
 // credentials at the prompt seam without changing the config transaction.
@@ -162,12 +162,14 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
   expectedCodex, hostsStopped, coordinated, progress = {}, inspection = {}, clientEnvironment = process.env,
   platform = process.platform, toolsOnly = false }) {
   const fail = message => new SetupError(message);
-  if (process.platform === 'win32') {
+  const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
+  // Windows protects these files by the permissions of the person's own folder alone.
+  if (process.platform === 'win32' && !(await Promise.all([home, join(home, 'sessions'), join(home, 'cairn')]
+    .map(path => canonicalInspectionPath(path).then(inOwnFolder, () => false)))).every(Boolean)) {
     if (inspectOnly) return { qualified: false, reason: 'codex_windows' };
-    write(t('codex_windows'));
+    write(t('codex_windows', { folder: home }));
     fallback(write, t); automaticStatus(write, t); return 0;
   }
-  const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
   if (action === 'setup' && !flags.includes('--dry-run') && endpointOverride && !flags.includes('--reauthorize')) {
     const path = join(home, 'cairn/installation.json');
     const previous = await readInstallation(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -282,7 +284,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         Object.keys(transport?.http_headers??{}).length || Object.keys(transport?.env_http_headers??{}).length ||
         /(?:bearer_token_env_var|http_headers|env_http_headers|oauth|headers_helper)\s*(?:=|\])/u.test(before.text));
       return {qualified:hostVerdict.status==='qualified' && hostVerdict.version===hostVersion,
-        saves:await savesNow(installation,snapshot,hostVerdict,platform),startsOnMac:await startsOnMac(installedConfig,platform,Boolean(usable && existing.enabled)),
+        saves:await savesNow(installation,snapshot,hostVerdict,platform),starts:await startsNow(installedConfig,platform,Boolean(usable && existing.enabled)),
         endpoint:usable?new URL(transport.url).origin:undefined,installed:installedConfig,before,hostVersion,
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};
@@ -338,7 +340,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     await mkdir(home, { recursive: true, mode: 0o700 });
     const homeStat = await lstat(home);
     if (!homeStat.isDirectory() || homeStat.isSymbolicLink() ||
-        (process.getuid && homeStat.uid !== process.getuid()) || (homeStat.mode & 0o022)) {
+        (process.getuid && (homeStat.uid !== process.getuid() || (homeStat.mode & 0o022)))) {
       throw fail('codex_directory');
     }
     const endpoint = await selectEndpoint({ endpointOverride, existingEndpoint: existing ? transport.url.slice(0, -8) : undefined,

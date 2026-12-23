@@ -50,6 +50,7 @@ export const captureImports = {
       "fs": "closeSync constants fstatSync lstatSync openSync readFileSync readdirSync realpathSync",
       "async_hooks": "AsyncLocalStorage",
       "fs/promises": "link lstat mkdir open readdir realpath rename unlink",
+      "os": "userInfo",
       "path": "basename dirname isAbsolute join resolve",
       "crypto": "randomUUID"
     },
@@ -57,6 +58,10 @@ export const captureImports = {
       "getuid",
       "pid",
       "platform"
+    ],
+    "globals": [
+      "performance",
+      "setTimeout"
     ]
   },
   "integrations/client/raw/bounds.mjs": {
@@ -158,6 +163,21 @@ export const captureImports = {
       "Boolean"
     ]
   },
+  "integrations/codex/running-host-windows.mjs": {
+    "builtins": {
+      "child_process": "execFile",
+      "fs/promises": "stat",
+      "path": "win32"
+    },
+    "process": [
+      "env"
+    ],
+    "globals": [
+      "BigInt",
+      "Boolean",
+      "Buffer"
+    ]
+  },
   "integrations/codex/schema-evidence.mjs": {
     "builtins": {
       "child_process": "spawn",
@@ -166,7 +186,9 @@ export const captureImports = {
       "path": "join resolve"
     },
     "process": [
-      "getuid"
+      "env",
+      "getuid",
+      "platform"
     ],
     "globals": [
       "Buffer",
@@ -182,7 +204,7 @@ export const captureImports = {
   "integrations/codex/source.mjs": {
     "builtins": {
       "fs": "constants",
-      "fs/promises": "lstat open",
+      "fs/promises": "lstat open realpath",
       "path": "isAbsolute normalize",
       "async_hooks": "AsyncLocalStorage"
     },

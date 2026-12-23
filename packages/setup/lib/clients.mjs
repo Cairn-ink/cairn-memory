@@ -76,15 +76,17 @@ export async function setupDetected(argv, context) {
       write(t('codex_inspection_skipped', { reason: error instanceof SetupError ? t(error.key, error.params) : t('codex_failed') }));
     }
   }
-  // On macOS an earlier version was set up without automatic memory for Codex: ask before it starts.
-  const starts = codexVerdict?.qualified && codexVerdict.startsOnMac && codexVerdict.installed?.enabled !== false;
+  // On macOS and Windows an earlier version was set up without automatic memory for Codex: ask before it starts.
+  const starts = codexVerdict?.qualified && codexVerdict.starts && codexVerdict.installed?.enabled !== false;
+  // On Windows the two cannot be paired: each keeps its own names for the projects, and its own pause.
+  const apart = process.platform === 'win32';
   const codexReady = codexVerdict?.installed?.enabled && !starts;
   write('');
   if (claudeReady) write(t('claude_connected'));
   if (codexReady) write(t('codex_connected'));
   if (!claudeReady || (codexVerdict?.qualified && !codexReady)) {
     if (claudeReady || codexReady) write('');
-    if (starts) write(t('codex_macos_new'));
+    if (starts) write(t(apart ? 'codex_windows_new' : 'codex_macos_new'));
     write(t(claudeReady || !clients.includes('claude') ? 'privacy_codex' : 'privacy_both', { privacy: PRIVACY_URL }));
     write('');
   }
@@ -112,8 +114,8 @@ export async function setupDetected(argv, context) {
         }
       }
     // Whoever had the memory tools alone has not agreed to share Claude Code's memory yet.
-    } else if (codexReady || affirmative(await prompt(t(starts && (codexVerdict.installed || !claudeReady) ? 'codex_macos_start' :
-      claudeReady ? 'connect_codex_shared' : 'connect_codex')))) {
+    } else if (codexReady || affirmative(await prompt(t(starts && (codexVerdict.installed || !claudeReady || apart) ? 'codex_macos_start' :
+      claudeReady && !apart ? 'connect_codex_shared' : 'connect_codex')))) {
       agreed.push('codex');
     }
   }
@@ -123,8 +125,10 @@ export async function setupDetected(argv, context) {
   }
   // The check of Codex can pass a moment later. Automatic memory that is on then stays on;
   // whoever did not have it agreed to the memory tools alone.
-  const toolsOnly = fallback && !(codexVerdict.installed?.enabled && !codexVerdict.startsOnMac);
-  let shared = agreed.includes('claude') && agreed.includes('codex') && !fallback;
+  const toolsOnly = fallback && !(codexVerdict.installed?.enabled && !codexVerdict.starts);
+  const both = agreed.includes('claude') && agreed.includes('codex') && !fallback;
+  let shared = both && !apart;
+  if (both && apart && !(claudeReady && codexReady)) write(t('codex_windows_apart'));
   let authOptions = context.authOptions;
   const reauthorize = flags.includes('--reauthorize');
   let endpointChoice, forceClaude = false, forceCodex = false;
@@ -182,9 +186,9 @@ export async function setupDetected(argv, context) {
       signal: context.signal, replacesExisting: Boolean(reauthorize && codexCredential?.token) }) };
     if (claudeReady && !stored && !reauthorize && !forceClaude) write(t('codex_own_login'));
   }
-  // On hosts without automatic Codex capture, a fresh installation can
+  // On hosts without automatic Codex capture, and on Windows, a fresh installation can
   // reuse the newly issued memory login without sharing capture identity.
-  if (context.progress.wantsHandoff && fallback && agreed.includes('claude') && !claudeReady &&
+  if ((both && apart || context.progress.wantsHandoff && fallback && agreed.includes('claude')) && !claudeReady &&
       !codexEndpoint && !flags.includes('--manual-token') && (!claudeEndpoint || endpointOverride === claudeEndpoint)) {
     authOptions = { ...authOptions, authorization: await sharedAuthorization({ endpoint: endpointOverride,
       authOptions, signal: context.signal }) };

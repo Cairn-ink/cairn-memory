@@ -7,6 +7,7 @@ import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { routeLocalMode, localStatus, writeLocalResume } from './local-mode.mjs';
 import { boundedJSON } from './local-descriptor.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
+import { trustPersonalFolder } from '../runtime/integrations/client/private-state.mjs';
 import { setupDetected } from './clients.mjs';
 import { spawn } from 'node:child_process';
 import { writeSync, readFileSync } from 'node:fs';
@@ -259,6 +260,8 @@ export async function main(argv, {
       if (!coordinated && ['setup', 'status'].includes(selection.argv[0]))
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
+    // Codex's files there are protected by the permissions of the person's own folder. Elsewhere it stays without automatic memory.
+    if (process.platform === 'win32') try { trustPersonalFolder(); } catch { /* setup for Codex says so */ }
     // Can Cairn save with this Node? Opening any file tells: one that every Windows has, and one of setup's own.
     if (process.platform === 'win32' && ['setup', 'status'].includes(selection.argv[0])) {
       for (const path of [`${process.env.SystemRoot}\\System32\\cmd.exe`, fileURLToPath(new URL('../package.json', import.meta.url))]) {

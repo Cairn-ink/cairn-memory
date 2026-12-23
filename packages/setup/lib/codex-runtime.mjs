@@ -10,7 +10,7 @@ import { chooseIdentity, assertIdentityUnchanged, backupIdentity, restoreIdentit
 import { confirmStopped } from './hosts.mjs';
 import { selectEndpoint } from './options.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
-import { privateList, privateRead, privateWrite, privateDirectory, checkedPath, sameFile, trustPersonalFolder } from '../runtime/integrations/client/private-state.mjs';
+import { privateList, privateRead, privateWrite, privateDirectory, checkedPath, sameFile, inPersonalFolder } from '../runtime/integrations/client/private-state.mjs';
 import { resolveClient, detectClients, initializePairing, completePairing } from '../runtime/integrations/client/pairing.mjs';
 import { readControlState, setPaused } from '../runtime/integrations/client/control-state.mjs';
 import { inspectAutomaticPolicy, automaticGuard, policyPath, rotateAutomaticBoundary } from '../runtime/integrations/client/automatic-policy.mjs';
@@ -26,6 +26,7 @@ import { unreadCount, readLastCapture, readInstallation, validateInstallation, r
 import { observedHosts, qualifyBinary, refreshObservedHost, repairVerdicts, savingAllowed, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
 import { countReplaced } from '../runtime/integrations/codex/running-host-darwin.mjs';
+import { countReplacedOnWindows } from '../runtime/integrations/codex/running-host-windows.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
 const events = ['SessionStart','UserPromptSubmit','Stop','PreCompact'];
@@ -121,9 +122,12 @@ export async function copyRuntime(directory) {
   return runtime;
 }
 
+export const inOwnFolder = inPersonalFolder;
 function binary(name) {
-  for (const folder of (process.env.PATH ?? '').split(delimiter)) {
-    const path = resolve(folder || '.',name);
+  // npm puts a file for other shells beside the one that Windows starts.
+  const extensions = process.platform === 'win32' ? ['.exe','.cmd'] : [''];
+  for (const folder of (process.env.PATH ?? '').split(delimiter)) for (const extension of extensions) {
+    const path = resolve(folder || '.',name+extension);
     try { accessSync(path,constants.X_OK); return path; } catch { /* continue */ }
   }
   throw new Error('missing_binary');
@@ -153,6 +157,8 @@ export function supportsClaudePairing(version) {
     (current[1] > minimum[1] || (current[1] === minimum[1] && current[2] >= minimum[2]));
 }
 async function compatibleClaude(neutral) {
+  // Pairing needs file modes. On Windows each tool keeps its own identity.
+  if (process.platform === 'win32') return false;
   try {
     const inspected = await localClaude(['plugin','list','--json'],undefined,{cwd:neutral});
     const entries = JSON.parse(inspected.stdout).filter(entry=>entry.id==='cairn-memory@cairn-memory');
@@ -245,9 +251,9 @@ async function rotateBoundary(root) {
 
 // Before this version, the hooks found the running Codex through /proc only: on macOS they
 // saved and recalled nothing, and setup said so. That ends when setup runs again. Codex from npm
-// got no hooks there at all: tools says that this Codex has the memory tools.
-export const startsOnMac = async (config,platform=process.platform,tools=false) => platform==='darwin' && (config===undefined ? tools :
-  !await lstat(join(config.runtime,'integrations/codex/running-host-darwin.mjs')).then(()=>true,()=>false));
+// got no hooks there at all, and on Windows no Codex did: tools says that this one has the memory tools.
+export const startsNow = async (config,platform=process.platform,tools=false) => ['darwin','win32'].includes(platform) && (config===undefined ? tools :
+  !await lstat(join(config.runtime,`integrations/codex/running-host-${platform==='win32'?'windows':'darwin'}.mjs`)).then(()=>true,()=>false));
 
 async function stoppedCounts(root) {
   const counts = {current:0,refused:0,older:0};
@@ -297,14 +303,14 @@ async function hookState(path,snapshot) {
 }
 
 const hooksWork = (found,platform) => found.then(async ({config,state}) => state==='registered' && await savesUnchecked(config) &&
-  !await startsOnMac(config,platform) && !(await readControlState(config.root)).paused && await lastHostedPause(config)!=='paused').catch(() => false);
+  !await startsNow(config,platform) && !(await readControlState(config.root)).paused && await lastHostedPause(config)!=='paused').catch(() => false);
 // Whether the hooks save with this program. They also do before it was checked.
 export const savesNow = async (path,snapshot,verdict,platform) =>
   await hooksWork(hookState(path,snapshot),platform) && savingAllowed(path,verdict);
 
 export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform,dryRun=false}) {
   const earlier=await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined);
-  if (hostVerdict?.status==='qualified' && await startsOnMac(earlier,platform)) {
+  if (platform==='darwin' && hostVerdict?.status==='qualified' && await startsNow(earlier,platform)) {
     write(`Codex ${hostVersion}`);write(t('codex_macos'));
     // Claude Code does save there, and it shares the pause switch and the memory ID.
     if(!earlier.usesClaude)return;
@@ -375,7 +381,7 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     if(config.captureExec===true)write('  '+t('codex_exec_enabled'));
     const unclear = await countUnclearRuns(dirname(path));
     if(unclear)write('  '+t('codex_unclear_runs',{count:unclear}));
-    const replaced = platform==='darwin' && await countReplaced();
+    const replaced = platform==='darwin' ? await countReplaced() : platform==='win32' && await countReplacedOnWindows();
     if(replaced)write('  '+t('codex_replaced',{count:replaced}));
     if (await unreadCount(config.root) >= 3) write(t('codex_format_unread'));
     for (const [kind,count] of Object.entries(await stoppedCounts(config.root)))
@@ -487,7 +493,7 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
     }
     throw error;
   }
-  const macos = await startsOnMac(config,platform);
+  const macos = platform==='darwin' && await startsNow(config,platform);
   if (macos && ['resume','prompt-recall-on','config'].includes(action)) write(t('codex_macos'));
   if (action === 'pause') {
     await setPaused(config.root, true);
@@ -595,8 +601,8 @@ export async function setupInstalledCodex(context) {
   // All consent/identity questions precede runtime copies and authorization.
   if(!context.coordinated){
     const earlier=await readInstallation(join(home,'cairn','installation.json')).catch(error=>{if(error.code!=='ENOENT')throw error;});
-    const starts=await startsOnMac(earlier,context.platform,Boolean(existing));
-    if(starts)write(t('codex_macos_new'));
+    const starts=await startsNow(earlier,context.platform,Boolean(existing));
+    if(starts)write(t(context.platform==='win32'?'codex_windows_new':'codex_macos_new'));
     write(t('privacy_codex',{privacy:PRIVACY_URL}));
     if(starts && !/^(?:y|yes)$/iu.test((await prompt(t('codex_macos_start'))).trim())){write(t('clients_declined'));return 0;}
   }
@@ -608,7 +614,7 @@ export async function setupInstalledCodex(context) {
   }
   await mkdir(home,{recursive:true,mode:0o700});
   const info = await lstat(home);
-  if (!info.isDirectory() || info.isSymbolicLink() || info.uid!==process.getuid() || (info.mode&0o022)) throw new Error('unsafe_home');
+  if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && (info.uid!==process.getuid() || (info.mode&0o022)))) throw new Error('unsafe_home');
   const directory = join(home,'cairn');
   const path = join(directory,'installation.json');
   let previous;

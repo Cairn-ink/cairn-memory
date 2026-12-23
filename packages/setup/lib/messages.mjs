@@ -218,10 +218,10 @@ export const messages = {
     "en": "Cannot confirm that the saved Codex sign-in is still usable."
   },
   "codex_windows_skipped": {
-    "zh": "Windows 上的 Codex 還不支援自動記憶，這次只裝 Claude Code。\n" +
+    "zh": "Codex 的資料夾不在你的個人資料夾裡，Windows 上的自動記憶先不開，這次只裝 Claude Code。\n" +
       "  要手動使用：\n" +
       "npx @cairn-ink/memory setup --client codex",
-    "en": "Automatic memory is not supported for Codex on Windows yet.\n" +
+    "en": "Automatic memory for Codex on Windows needs the Codex folder inside your personal folder.\n" +
       "  Only Claude Code is set up.\n" +
       "  For manual tools:\n" +
       "npx @cairn-ink/memory setup --client codex"
@@ -709,8 +709,18 @@ export const messages = {
     "en": "You can use the Cairn tools in Codex /mcp to save and find memories manually."
   },
   "codex_windows": {
-    "zh": "Windows 上的 Codex 還不支援自動記憶。",
-    "en": "Automatic memory is not supported for Codex on Windows yet."
+    "zh": "Codex 的資料夾（{folder}）不在你的個人資料夾裡，Windows 沒辦法只讓你讀得到，所以自動記憶先不開。",
+    "en": "Automatic memory for Codex stays off: the Codex folder ({folder}) is outside your personal folder, where Windows does not keep it to you alone."
+  },
+  "codex_windows_new": {
+    "zh": "Codex：自動記憶現在支援 Windows。這台電腦上目前只有記憶工具。",
+    "en": "Codex: automatic memory now works on Windows. Right now, this computer has\n" +
+      "  only the memory tools."
+  },
+  "codex_windows_apart": {
+    "zh": "Windows 上，Claude Code 和 Codex 用同一個 Cairn 帳號，但專案裡的記憶各記各的，在這台電腦上暫停也要分開按。",
+    "en": "On Windows, Claude Code and Codex use the same Cairn account, but each keeps its own\n" +
+      "  memories of a project, and each is paused on its own on this computer."
   },
   "codex_macos": {
     "zh": "Codex：自動記憶現在支援 macOS，這台電腦上的還沒打開。要打開，請再執行一次：\n" +
