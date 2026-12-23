@@ -85,7 +85,7 @@ export async function openStorage(database, localAuthority,
         readContext: (readSet, input) => withSource('recall', async () => {
           let embedding, deadlineAtMs;
           const read = readContextMethod({ storage, clock, find: findForAssembly, fetch,
-            counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true, sessionLinkedCards,
+            counter: contextReadCounter, format: formatBlock, includeCompactItemRank: true, sessionLinkedCards, rankCardsFirst: true,
             compactOrder: contextReadOrder, documentCardBody,
             startEmbedding(set, candidate, options) {
               if (deadlineAtMs === undefined) {
@@ -138,7 +138,7 @@ export async function openStorage(database, localAuthority,
           ...(supportsCardVectors && { cardQueryTarget: target }) });
       const readContext = readContextMethod({ storage, clock, find: findForAssembly,
         startEmbedding: startAssemblyEmbedding, fetch: fetchForAssembly(storage), counter: contextReadCounter, format: formatBlock,
-        sessionLinkedCards, compactOrder: contextReadOrder, documentCardBody });
+        sessionLinkedCards, rankCardsFirst: true, compactOrder: contextReadOrder, documentCardBody });
       service.findCandidates = (...args) => withSource('find_memory_candidates', () => findCandidates(...args));
       service.readContext = (...args) => withSource('read_memory_context', () => readContext(...args));
       if (supportsCardVectors) {

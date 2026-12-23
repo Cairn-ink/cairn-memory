@@ -10,6 +10,7 @@ const nativeSettings = (client, env) => async () => join(await clientConfigDirec
   client === 'claude' ? 'settings.json' : 'hooks.json');
 const tools = ['claude', 'codex'];
 const read = root => readDescriptor(root, { allowV2: true });
+const names = (context, clients) => clients.length > 1 ? context.t('shared_clients') : label(clients[0]);
 
 // A paused record will come back on its own. An active upgrade also keeps
 // a copy of that record, but can no longer restore it.
@@ -50,12 +51,13 @@ async function stopTool(root, descriptor, client, receipt, state, context) {
       for (const { binding, path } of await generations(home)) {
         await privateWrite(path, JSON.stringify({ ...binding, phase: 'staged' }) + '\n');
       }
-    }, { timeoutMs: 45000 });
+    // Ctrl-C ends one wait. The next tool is stopped too when it is not busy.
+    }, context.signal?.aborted ? {} : { timeoutMs: 45000, signal: context.signal });
   } finally { clearTimeout(timer); }
   // Both cleanup paths take the tool lock themselves.
   if (state.legacy) return disableLegacy(root, client, receipt, context);
   if (maintenance) await reconcileActiveCapture(root, maintenance, descriptor, client, {
-    enabled: false, stopping: true, nativePath: nativeSettings(client, context.env),
+    enabled: false, stopping: true, nativePath: nativeSettings(client, context.env), context,
   });
 }
 
@@ -68,8 +70,8 @@ async function unfinished(root, descriptor, settings, selected) {
   return pending;
 }
 
-function retry(context, client, scope, recorded) {
-  context.write(context.t(recorded ? 'local_saving_pending' : 'local_saving_not_recorded', { client: label(client) }));
+function retry(context, clients, scope, recorded) {
+  context.write(context.t(recorded ? 'local_saving_pending' : 'local_saving_not_recorded', { client: names(context, [clients].flat()) }));
   context.write.literal('npx @cairn-ink/memory config --local-capture off' + (scope ? ' --client ' + scope : ''));
   return 2;
 }
@@ -143,7 +145,7 @@ export async function turnOffCapture(root, context, { scope, request = false, se
         } catch { failed.push(client); }
       }
       if (pending) throw new SetupError(pending, 2);
-      if (failed.length) return retry(context, failed[0], scope, true);
+      if (failed.length) return retry(context, failed, scope, true);
       if (request && !setup) for (const client of selected) {
         if (descriptor?.clients[client]) showCapture(client, { status: 'disabled' }, context);
       }
@@ -171,11 +173,32 @@ export async function checkTurnOff(root, scope, context) {
   } catch { return retry(context, selected[0], scope, true); }
 }
 
+// pending: no tool's hooks save anything until this setup, or a later one, is finished.
 export async function repairActiveCapture(root, maintenance, descriptor, engineId, repairing, selected,
   options, context, previousCapture = {}) {
   const settings = await captureSettings(root);
   const executable = join(dirname(executableFor(root, engineId)), 'capture-cli.mjs');
-  const outcomes = [];
+  const repaired = [], outcomes = [], saving = new Set(repairing.filter(client => settings.clients[client]?.enabled));
+  // A tool that waits for the rest of the setup is not said to be on.
+  const say = async complete => {
+    const waiting = repairing.filter(client => options.pending && !complete && saving.has(client) &&
+      (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
+    for (const { client, receipt, outcome, offerCapture } of repaired) {
+      if (outcome.status === 'active' && waiting.includes(client)) continue;
+      if (outcome.status === 'active' && client === 'codex' && selected.includes(client)) {
+        outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
+          outcome.request.installation.qualificationConfigPath, context);
+      }
+      const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+      const advice = [];
+      // Once a line waits, the lines after it wait too. Their order stays the same.
+      const write = line => advice.length ? advice.push(line) : context.write(line);
+      outcomes.push({ client, advice, offerCapture, requested: outcome.status !== 'disabled', failed: outcome.failed,
+        ...showCapture(client, outcome, { ...context, write, advice }, skippedOverLimitRecords) });
+    }
+    if (waiting.length)
+      context.write(context.t('local_capture_unsaved', { clients: names(context, waiting) }));
+  };
   for (const client of repairing) {
     const report = selected.includes(client);
     const receipt = settings.clients[client];
@@ -188,10 +211,14 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
         enabled, nativePath,
         publish: requested && enabled ? () => recordCaptureChoice(root, descriptor, settings, [client], true, { context }) : undefined,
-        desired: { executable, node: process.execPath }, previous: previousCapture[client],
+        desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
+      if (outcome.status === 'active') saving.add(client);
     } catch (error) {
-      if (!report || options.noCapture) throw error;
+      if (!report || options.noCapture || ['local_saving_busy', 'codex_lock', 'auth_interrupted'].includes(error.key)) {
+        await say(false).catch(() => {});
+        throw error;
+      }
       outcome = { status: 'blocked', reason: error.reason ?? 'configuration_conflict', failed: true };
     }
     let offerCapture;
@@ -199,18 +226,9 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
       await keepCaptureOff(root, descriptor, settings, client);
       offerCapture = outcome.staged ? 'setup' : 'unavailable';
     }
-    if (outcome.status === 'active' && client === 'codex' && report) {
-      outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
-        outcome.request.installation.qualificationConfigPath, context);
-    }
-    if (report || offerCapture) {
-      const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-      const advice = [];
-      // Once a line waits, the lines after it wait too. Their order stays the same.
-      const write = line => advice.length ? advice.push(line) : context.write(line);
-      outcomes.push({ client, advice, offerCapture, requested: outcome.status !== 'disabled', failed: outcome.failed,
-        ...showCapture(client, outcome, { ...context, write, advice }, skippedOverLimitRecords) });
-    }
+    if (report || offerCapture) repaired.push({ client, receipt, outcome, offerCapture });
   }
+  // Said last: a tool that is still busy stops the repair of the others too.
+  await say(!repaired.some(({ outcome }) => outcome.failed));
   return outcomes;
 }

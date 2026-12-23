@@ -1,4 +1,5 @@
 import { recordLastCapture } from "./installed-state.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes } from "node:crypto";
 import { completeHostedPauseRotation } from '../client/hosted-pause.mjs';
 import { transcriptDigest } from "./digest.mjs";
@@ -19,6 +20,29 @@ const closed = (x, allowed) =>
   !Array.isArray(x) &&
   Object.keys(x).every((k) => allowed.includes(k));
 const fileId = (stat, path) => hash(path, stat.dev, stat.ino);
+// What a hook sees of its file: no content.
+export async function seenSource(path) {
+  const source = await openSource(path);
+  try {
+    const stat = await source.stat();
+    return { size: stat.size, file: fileId(stat, path) };
+  } finally {
+    await source.close();
+  }
+}
+// Codex can run a program that Cairn is still checking. A boundary of that time carries this
+// token in place of the tripwire's. It holds for that program alone, once it has passed. To
+// every other program it is a broken tripwire, so nothing written before the next observation
+// is sent.
+export const armWhileChecked = (token, program) =>
+  hash("checking", token, program).slice(0, 32);
+// The program that a hook or worker serves. It has passed its first check.
+export const servedProgram = new AsyncLocalStorage();
+function passed(cursor, control) {
+  const program = servedProgram.getStore();
+  if (cursor && program && cursor.arm === armWhileChecked(control.arm, program))
+    cursor.arm = control.arm;
+}
 const wireBinding = (b) => ({
   projectId: b.projectId,
   sessionId: hash("wire-session-v1", "codex", b.sessionId),
@@ -89,14 +113,21 @@ async function prepared(binding, options, action) {
   return stateLock(
     cp.replace(/\.json$/, ".lock"),
     async () => {
+      // A launched worker reads what the hooks have released of its own file. Only a hook
+      // moves the session to another file, sets a boundary or moves the end forward. A worker
+      // with "release" does the last one for a hook that could not write in time, and only for
+      // the file and to the end that this hook saw.
+      const { launched } = options;
+      if (launched) launched.entered = true;
       let s = await readCursor(cp, { recover: options.reset });
+      const control = await codexControl(root);
+      passed(s, control);
       let prior = s ? structuredClone(s) : null;
       const save = async () => {
         if (s.version === 1) return;
         await publishCursor(cp, s, prior);
         prior = structuredClone(s);
       };
-      const control = await codexControl(root);
       const opaque = hash(targetId, projectId, wireBinding(binding).sessionId);
       if (
         options.byteEnd !== undefined &&
@@ -121,7 +152,7 @@ async function prepared(binding, options, action) {
       try {
         file = await openSource(path);
       } catch (error) {
-        if (s) {
+        if (s && !launched) {
           s.status = "source_unavailable";
           s.unconfirmedTail = true;
           await save();
@@ -131,9 +162,9 @@ async function prepared(binding, options, action) {
       try {
         const stat = await file.stat();
         const size = stat.size;
-        const end = options.byteEnd === undefined ? size : Math.min(options.byteEnd, size);
-        if (!Number.isSafeInteger(end) || end < 0) throw new Error("invalid_byte_end");
         const id = fileId(stat, path);
+        const end = Math.min(options.byteEnd ?? size, launched && launched.release !== id ? (s?.observedEnd ?? 0) : size, size);
+        if (!Number.isSafeInteger(end) || end < 0) throw new Error("invalid_byte_end");
         let digest;
         try {
           digest = await transcriptDigest(binding);
@@ -142,7 +173,9 @@ async function prepared(binding, options, action) {
             throw error;
         }
         if (!s) s = initialCursor(opaque, id, control.generation, control.arm);
+        if (launched && s.file !== id) return { status: "superseded", state: s };
         async function boundary(reason, newEpoch = false) {
+          if (launched) return { status: "superseded", state: s };
           const quotaRefusal = s.quotaRefusal;
           if (newEpoch) {
             s = initialCursor(opaque, id, control.generation, control.arm);
@@ -249,7 +282,8 @@ async function prepared(binding, options, action) {
           return await boundary("pause_boundary");
         if (s.pending && options.byteEnd !== undefined && options.byteEnd < s.pending.end)
           return { status: "pending", state: s };
-        s.observedEnd = Math.max(s.observedEnd, size);
+        // A hook releases the text up to the size that it sees. A shorter file lowers the end.
+        s.observedEnd = Math.max(end, Math.min(s.observedEnd, size));
         s.unconfirmedTail = true;
         let bytes, scanned, batches;
         if (s.pending) {
@@ -270,6 +304,8 @@ async function prepared(binding, options, action) {
             hash(s.pending.batches)
           )
             throw new Error("cursor_manifest_mismatch");
+          // Keep the end that this hook saw; its worker goes on from the frozen range.
+          if (!action) await save();
         } else {
           const start = s.offset;
           bytes = await readBytes(file, start, Math.min(end, start + WINDOW));
@@ -325,7 +361,7 @@ async function prepared(binding, options, action) {
 
 export const prepareCapture = (binding, options = {}) => prepared(binding, options);
 // SessionStart needs a pause boundary, not a transcript parse/history upload.
-export async function establishPauseBoundary(binding, options = {}) {
+export async function establishPauseBoundary(binding, { checking, ...options } = {}) {
   const cp = cursorPath(binding.root, binding.targetId, binding.sessionId);
   await checkedPath(binding.root, { directory: true });
   return stateLock(
@@ -333,12 +369,14 @@ export async function establishPauseBoundary(binding, options = {}) {
     async () => {
       const control = await codexControl(binding.root),
         previous = await readCursor(cp);
+      passed(previous, control);
       if (
         ["invalid_reply", "unsupported_format"].includes(previous?.status) ||
         (previous?.status === "digest_key_reset" && !previous.anchor)
       )
         return { status: previous.status, state: previous };
       if (control.paused || !control.valid) return { status: "paused" };
+      const arm = checking ? armWhileChecked(control.arm, checking) : control.arm;
       const opaque = hash(binding.targetId, binding.projectId, wireBinding(binding).sessionId);
       const changed = previous && previous.binding !== opaque;
       const migration = previous?.version === 1;
@@ -347,7 +385,7 @@ export async function establishPauseBoundary(binding, options = {}) {
         !migration &&
         previous &&
         previous.generation === control.generation &&
-        previous.arm === control.arm
+        previous.arm === arm
       )
         return { status: "context_unavailable" };
       const digest = await transcriptDigest(binding);
@@ -359,7 +397,7 @@ export async function establishPauseBoundary(binding, options = {}) {
           previous && (changed || migration || previous.file !== id || stat.size < previous.offset);
         const s =
           !previous || replaced
-            ? initialCursor(opaque, id, control.generation, control.arm)
+            ? initialCursor(opaque, id, control.generation, arm)
             : structuredClone(previous);
         if (replaced) s.epoch = previous.epoch + 1;
         const reason = changed
@@ -373,7 +411,7 @@ export async function establishPauseBoundary(binding, options = {}) {
         s.offset = stat.size;
         s.observedEnd = stat.size;
         s.generation = control.generation;
-        s.arm = control.arm;
+        s.arm = arm;
         s.pending = null;
         s.quotaRefusal = previous?.quotaRefusal ?? null;
         s.notBefore = 0;
@@ -436,7 +474,7 @@ export async function runWorker(
   const started = now();
   const deadlineMs = Math.min(options.deadlineMs ?? Infinity, performance.now() + overallMs);
   let lastCapture;
-  const result = await prepared(binding, { ...options, deadlineMs, hosted: mode === 'hosted' }, async ({ s, save, batches, records, bytes, stat, digest }) => {
+  const readWindow = (byteEnd, launched) => prepared(binding, { ...options, byteEnd, launched, deadlineMs, hosted: mode === 'hosted' }, async ({ s, save, batches, records, bytes, stat, digest }) => {
     if (s.quotaRefusal && !s.quotaRefusal.latched) {
       try {
         const latch = await guard.refuse({ resetAt: s.quotaRefusal.resetAt });
@@ -664,6 +702,36 @@ export async function runWorker(
     await save();
     return { status: s.status, state: s };
   });
+  // Is there time for a full request, on both clocks?
+  const again = () => !options.signal?.aborted && now() - started + requestMs <= overallMs &&
+    performance.now() + requestMs <= deadlineMs;
+  const launchedWindow = async (byteEnd, release) => {
+    for (;;) {
+      const launched = { release };
+      try { return await readWindow(byteEnd, launched); } catch (error) {
+        // Another worker of this session holds the cursor, for one window at a time.
+        if (launched.entered || error.message !== "state_busy") throw error;
+        if (again()) await new Promise(resolve => setTimeout(resolve, 50));
+        if (!again()) throw error;
+      }
+    }
+  };
+  let result;
+  if (options.byteEnd === undefined) result = await readWindow();
+  else {
+    // The hook froze one window. A turn with much tool output holds several, so a launched
+    // worker goes on to the end of the file that the last hook saw. Every window repeats
+    // the pause, source, binding and usage checks; all windows share one deadline.
+    result = await launchedWindow(options.byteEnd, options.release);
+    // "superseded" and "pending" are about this range alone. The next window looks under the
+    // lock for released text that is left. Each window must get something done.
+    for (let last; again() && ["idle", "excluded", "superseded", "pending"].includes(result.status);) {
+      const { offset, observedEnd, pending } = result.state, position = `${offset} ${pending === null}`;
+      if (offset >= observedEnd || position === last) break;
+      last = position;
+      result = await launchedWindow();
+    }
+  }
   // Publish only after capture work and its locks finish. A failed diagnostic
   // write cannot hold up dispatch of any remaining batches.
   if (lastCapture) await recordLastCapture(binding.root, lastCapture.at, lastCapture.count);

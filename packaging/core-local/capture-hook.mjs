@@ -1,10 +1,11 @@
-import { lstat, realpath, stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { performance } from 'node:perf_hooks';
 import { captureLock } from './capture-lock.mjs';
 import { privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
-import { detectRunningHost, cachedQualification, boundBinary, hasQualifiedCreator } from './capture-codex-qualification.mjs';
+import { detectRunningHost, boundBinary, hasQualifiedCreator } from './capture-codex-qualification.mjs';
+import { checkCodexHost, statusIsCurrent } from './capture-codex-check.mjs';
 import { sessionSourceMetadata } from '../../integrations/codex/session-source.mjs';
 import { openLocalSource } from '../../integrations/client/raw/local-source-open.mjs';
 import { withCaptureBinding } from './capture-binding.mjs';
@@ -14,6 +15,11 @@ import { loadIdentity, bindRoot, readSession, initializeSession } from './captur
 import { markSessionStart, readSessionStart, zeroStartSources } from './capture-start.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource } from './capture-source.mjs';
 import { advanceCapture } from './capture-progress.mjs';
+
+// Conversations of one tool take turns. Nothing repeats an event that gives up:
+// a Claude Code conversation without its start is never saved, and a Codex
+// conversation loses its first message. Saving can include a model call.
+const TURN_MS = 30000, NO_TURN_MS = 250;
 
 async function openBoundAdapter(binding, operation) {
   const { captureAdapter } = await import('./capture-slot.mjs');
@@ -43,11 +49,7 @@ async function sourcePresent(binding, path, allowMissing) {
 async function codexFormat(configPath, context, signal) {
   const host = await detectRunningHost();
   if (!host || host.execSession === true) fault('capture_refused');
-  const path = await boundBinary(host);
-  if (!path) fault('capture_refused');
-  const executable = await stat(path);
-  if (!executable.isFile() || executable.uid !== process.getuid() || executable.mode & 0o022) fault('capture_refused');
-  const qualification = await cachedQualification(configPath, host);
+  const qualification = await checkCodexHost(configPath, host);
   if (qualification.status !== 'qualified') fault('capture_refused');
   const selection = await sessionSourceMetadata(context.sourcePath, context.sessionId, {
     signal, qualifiedCreatorVersion: qualification.version,
@@ -55,6 +57,25 @@ async function codexFormat(configPath, context, signal) {
   });
   if (!selection?.interactive || !await boundBinary(host)) fault('capture_refused');
   return selection.formatAuthority;
+}
+
+// Nobody should wait for another conversation when there is nothing to save: in
+// a headless Claude Code run, in codex exec, and for a prompt in a conversation
+// that already has a position. This look takes no lock. It decides only how
+// long the event waits.
+async function savesNothing({ directory, event, payload, headless }) {
+  try {
+    const { authority, supportPath } = JSON.parse(await privateRead(join(directory, 'binding.json'))), legacy = dirname(directory);
+    if (authority.client === 'claude-code') return headless === true;
+    const context = hookSelection(payload, event, authority.client), host = await detectRunningHost();
+    if (host?.execSession === true) return context.source !== 'fork';
+    // Another program needs its check, also when the conversation has a position.
+    if (event !== 'UserPromptSubmit' || !await statusIsCurrent(supportPath, host)) return false;
+    const identity = await loadIdentity({ authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') },
+      context, { check() {} });
+    identity.key.fill(0);
+    return await privateRead(identity.cursorPath, { missing: true }) !== undefined;
+  } catch { return false; }
 }
 
 async function markUsed(directory) {
@@ -184,12 +205,13 @@ export async function runBoundCapture(input, signal) {
     delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
+    const turn = await savesNothing(input) ? NO_TURN_MS : TURN_MS;
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
       async (binding, legacy) => {
         const allowed = () => savingAllowed(legacy, binding.authority.client);
         if (!await allowed()) return { status: 'disabled' };
         return capture(binding, legacy, input, operation, allowed);
-      });
+      }, turn);
   } catch (error) {
     return { status: 'blocked', reason: error.reason ?? error.code ?? 'authority_changed' };
   } finally {
