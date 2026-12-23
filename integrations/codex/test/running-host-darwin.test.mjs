@@ -84,7 +84,8 @@ test('the Codex that runs the hook has to be the same one until the end',async()
 test('a Codex further up can end at any moment of the look',async()=>{
   const seen=async(chain,options)=>{const host=await mac(chain,options).detect();return host && [host.execSession,host.unclear];};
   // It was a run by a program, or nobody can tell any more: the server that it started is still there.
-  for(const tree of [[server,run],[server,between,run],[editor,'a question'],[server,between,'a question'],['resume 0199',between,run],[...own,between,run],[...own,'resume 0199',between,run]]) {
+  for(const tree of [[server,run],[server,between,run],[editor,'a question'],[server,between,'a question'],['resume 0199',between,run],
+    ...owns.flatMap(own=>[[...own,between,run],[...own,'resume 0199',run],[...own,'resume 0199',between,run]])]) {
     const chain=above(...tree),last=chain.at(-2);
     for(const value of [LATER,null])assert.deepEqual(await seen(chain,{after:{[last.pid]:value}}),[true,true],JSON.stringify(tree.map(String)));
     // It ended while ps was reading its name. What is left of it can still stand in the second list.
@@ -92,7 +93,7 @@ test('a Codex further up can end at any moment of the look',async()=>{
       assert.deepEqual(await seen(chain.map(value=>value===last?{...value,name,args:''}:value),{binary:NPM,after}),[true,true],name);
   }
   // The terminal that started Codex's own server means nothing, also when it is closed just then.
-  for(const args of ['a question','resume 0199',run,again]) {
+  for(const own of owns)for(const args of ['a question','resume 0199',run,again]) {
     const chain=above(...own,args),last=chain.at(-2);
     for(const value of [LATER,null])assert.deepEqual(await seen(chain,{after:{[last.pid]:value}}),[undefined,undefined],args);
     assert.deepEqual(await seen(chain.map(value=>value===last?{...value,name:'(codex)'}:value),{after:{[last.pid]:null}}),[undefined,undefined],args);
@@ -129,8 +130,8 @@ test('how Codex was started is told from its joined arguments',()=>{
     ['maybe','-C /Users/some one/work exec a question','-C /Users/some one/work spiega questo e quello','-c instructions=be brief why does exec fail','-m test please exec this'],
     ['other','','a question','resume --last','-m test resume --last','please exec this and resume that','why does app-server exec twice and resume','-- exec resume --last'],
     ['app-server','app-server','app-server --listen stdio://','-c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled'],
-    ['own-server','app-server --listen unix:// --analytics-default-enabled -c features.x=true --managed-daemon','app-server daemon','app-server daemon start'],
-    ['manager','app-server daemon pid-update-loop'],
+    ['own-server','app-server --listen unix:// --analytics-default-enabled -c features.x=true --managed-daemon'],
+    ['manager','app-server daemon pid-update-loop'],['starter','app-server daemon','app-server daemon start','app-server daemon stop'],
     // Some options have no value. Behind them the next word is certain.
     ['other','--search why did exec fail, and how do I resume it?','--no-daemon --yolo why did exec fail, and how do I resume it?','--no-daemon -- exec resume --last','--oss resume --last'],
     ['new','--search exec a question','--no-daemon e a question'],
@@ -143,21 +144,25 @@ test('how Codex was started is told from its joined arguments',()=>{
 });
 // Every known way in which Codex is started. What is fine here is still left to the first line of the conversation.
 const run='exec run the smoke test',hidden='-C /Users/some one/work exec run the smoke test',again='exec resume --last go on';
-const own=['app-server --listen unix:// --managed-daemon','app-server daemon pid-update-loop'],server='app-server --listen stdio://';
+const own='app-server --listen unix:// --managed-daemon',manager='app-server daemon pid-update-loop',server='app-server --listen stdio://';
+// A terminal starts the server and the manager side by side. After an update the manager starts the server.
+const owns=[[own],[own,manager]];
 const editor='-c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled';
 for(const [name,refused,...trees] of [
   ['a person in a terminal',false,['a question'],['resume 0199'],['fork 0199'],['-m test'],['']],
   ['a question that begins with exec, or has that word behind an option',false,['exec format error, what is wrong?'],['-C /Users/some one/work why does exec fail']],
   ['a question that reads like exec resume',true,['exec resume --last fails in CI. Why?'],['-C /Users/some one/work exec and resume']],
-  ["Codex's own server, whatever the terminal that started it was asked",false,...['','a question',run,hidden,again,'exec resume --last fails in CI. Why?'].map(args=>[...own,args])],
-  ["Codex's own server, after that terminal was closed",false,own,[own[0]]],
+  ["Codex's own server, whatever the terminal that started it was asked",false,
+    ...owns.flatMap(own=>['','a question',run,hidden,again,'exec resume --last fails in CI. Why?'].flatMap(args=>[[...own,args],['a question',between,...own,args]]))],
+  ["Codex's own server, after that terminal was closed",false,...owns],
   ['the editor extension, and any other program that is no Codex',false,[editor],[server],[server,between]],
   ['codex exec, codex review and codex mcp-server, which their own conversations tell',false,[run],[hidden],['review --uncommitted'],['mcp-server'],[run,between,'a question'],[run,'a question']],
   ['codex exec resume',true,[again],['-m test '+again]],
   ['a terminal that a run by a program started',true,...[run,hidden,again].flatMap(args=>[['resume 0199',between,args],['resume 0199',args]])],
-  ["the same with Codex's own server",true,...[run,hidden,again].map(args=>[...own,'resume 0199',between,args])],
+  ["the same with Codex's own server",true,...owns.flatMap(own=>[run,hidden,again].flatMap(args=>[[...own,'resume 0199',between,args],[...own,'resume 0199',args]]))],
   ['a server that a run by a program started',true,...[run,hidden,again].flatMap(args=>[[server,between,args],[server,args],[editor,args]])],
-  ["Codex's own server, when a run by a program started that",true,...[run,hidden,again].flatMap(args=>[[...own,between,args],[...own,'app-server daemon start',args],[own[0],args],[own[0],between,args]])],
+  ["Codex's own server, when a run by a program had it started",true,
+    ...owns.flatMap(own=>[run,hidden,again].flatMap(args=>[[...own,between,args],[...own,'app-server daemon start',args],[...own,'app-server daemon start',between,args]]))],
 ])test(name+(refused?' cannot be told from a run by a program':' is not refused'),async()=>{
   for(const tree of trees) {
     const host=await mac(above(...tree)).detect(),label=JSON.stringify(tree.map(String));
@@ -182,7 +187,7 @@ test('nothing from the arguments is returned, also when a list fails',async()=>{
   assert.deepEqual(Object.keys(host).sort(),['binaryPath','execSession','identity','kind','pid','unclear']);
   assert.doesNotMatch(JSON.stringify(host),/private|please|instructions/u);
   for(const line of ['private-first-word more','-c private exec resume','exec private','-m private','-c private words exec','app-server private','app-server daemon private'])
-    assert.ok(['unclear','new','maybe','app-server','own-server','manager','other'].includes(launchKind(' '+line)),line);
+    assert.ok(['unclear','new','maybe','app-server','own-server','manager','starter','other'].includes(launchKind(' '+line)),line);
   for(const fail of [1,2,3])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
 });
 test('a circle of parents ends the search, a very long line of them does not',async()=>{
@@ -225,14 +230,14 @@ test('status counts the open programs whose file an update took away',async()=>{
   assert.equal(await count([['a question',GONE,'another']]),1);
   assert.equal(await count([['a question',GONE,'no name']]),1);
   assert.equal(await count([['a question',GONE,'ended']]),0);
-  // A question can look like codex exec, and nothing is saved in both. The manager runs no conversation.
+  // A question can look like codex exec, and nothing is saved in both. The manager runs no conversation, and no other command for the server does.
   const questions=['exec format error, why?','--no-daemon exec format error, why?','--no-daemon -m test why does exec fail',again];
   for(const args of questions)assert.equal(await count([[args]]),1,args);
-  assert.equal(await count([[own[1]]]),0);
+  for(const args of [manager,'app-server daemon start'])assert.equal(await count([[args]]),0,args);
   // The conversation of a terminal can run in Codex's own server, which has its file. Not with this option.
-  for(const args of ['a question','-m test a question','exec format error, why?','what does --no-daemon do?','-- what does --no-daemon do?'])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),0,args);
-  for(const args of ['--no-daemon','--no-daemon why?','-m test --no-daemon a question',...questions.slice(1,3)])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),1,args);
-  assert.equal(await count([['a question'],[own[0]]]),1);
+  for(const args of ['a question','-m test a question','exec format error, why?','what does --no-daemon do?','-- what does --no-daemon do?'])assert.equal(await count([[args],[own,HERE],[manager]]),0,args);
+  for(const args of ['--no-daemon','--no-daemon why?','-m test --no-daemon a question',...questions.slice(1,3)])assert.equal(await count([[args],[own,HERE],[manager]]),1,args);
+  assert.equal(await count([['a question'],[own]]),1);
   // At most 32 are looked at. Many runs at the same time do not hide a terminal.
   assert.equal(await count([...Array.from({length:40},()=>[run,HERE]),['a question']]),1);
   for(const fail of [1,2])assert.equal(await count([['a question']],{fail}),0);

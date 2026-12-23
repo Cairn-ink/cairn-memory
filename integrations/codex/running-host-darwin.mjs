@@ -58,15 +58,16 @@ const command = words => {
  * a space in its name looks like more words. All that can be codex exec resume is unclear. All
  * else that can be codex exec is new, or maybe where an option hides the command: the
  * conversation itself says whether a person began it.
- * own-server and manager belong to the server in which Codex runs terminal conversations.
- * An editor or another program started every other app-server.
+ * Codex runs terminal conversations in a server of its own, own-server. Its manager keeps that one
+ * up to date, and starter is any other command for it, which ends by itself. An editor or another
+ * program started every other app-server.
  */
 export function launchKind(text) {
   const words=text.split(' ').filter(Boolean),at=command(words),begin=words.find(word=>!FLAGS.has(word));
   const first=begin?.startsWith('-') && begin!=='--'?words.findIndex(isExec):isExec(words[at])?at:-1;
   if(first!==-1)return words.includes('resume',first+1)?'unclear':isExec(words[at])?'new':'maybe';
   if(words[at]!=='app-server')return 'other';
-  if(words[at+1]==='daemon')return words[at+2]==='pid-update-loop'?'manager':'own-server';
+  if(words[at+1]==='daemon')return words[at+2]==='pid-update-loop'?'manager':'starter';
   return words.includes('--managed-daemon',at+1)?'own-server':'app-server';
 }
 // For each of these programs its word, and whether it was told to use no server of Codex's own; undefined
@@ -101,25 +102,22 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
     if(await replaced(entry,file))return undefined;
     const kinds=(await kindsOf(list,candidates)).map(value=>value?.kind),[closest]=kinds;
     if(!closest)return undefined;
-    // Codex runs terminal conversations in a server of its own. A terminal starts the manager of
-    // that server, as its own child, and codex exec starts none. So the Codex right above the
-    // manager is that terminal, whatever its words look like.
-    let from=0;
-    while(['own-server','manager'].includes(kinds[from]))from++;
-    const own=from>0;
-    if(kinds[from-1]==='manager' && candidates[from-1].parent===candidates[from]?.id)from++;
+    // A terminal starts Codex's own server and the manager, both as its own children, and after an
+    // update the manager starts the server. codex exec starts neither of them. So the Codex right
+    // above one of these two is no run by a program, whatever its words look like.
+    const started=index=>['own-server','manager'].includes(kinds[index-1]) && candidates[index-1].parent===candidates[index].id;
     // The conversation itself says who began the closest Codex. Further up, all that can be
     // codex exec is a program that started this one. What has ended since can have been anything.
-    const fine=index=>['app-server','other',...(own || index?['own-server','manager']:['new','maybe'])];
-    const unclear=kinds.slice(from).some((kind,index)=>!fine(index).includes(kind));
-    return {identity:key,binaryPath,kind:['own-server','manager','app-server'].includes(closest)?'app-server':'cli',pid,
+    const servers=['app-server','own-server','manager','starter'];
+    const unclear=kinds.some((kind,index)=>!started(index) && ![...servers,'other',...(index?[]:['new','maybe'])].includes(kind));
+    return {identity:key,binaryPath,kind:servers.includes(closest)?'app-server':'cli',pid,
       ...(closest==='new'?{newRun:true}:{}),...(unclear?{execSession:true,unclear:true}:{})};
   } catch {return undefined;}
 }
 
 /**
  * How many open Codex programs have lost their file in an update of Codex. detectDarwinHost gives no
- * host for them, so nothing is saved. The manager runs no conversation. While a server of Codex's own
+ * host for them, so nothing is saved. manager and starter run no conversation. While a server of Codex's own
  * is open, a terminal does not have to run its own either, unless it was told to use no server.
  * codex exec counts as well: a question can look like it, and nothing is saved in both. At most 32
  * are looked at, those that can be codex exec last.
@@ -130,7 +128,7 @@ export async function countReplaced({list=run,file=stat}={}) {
       .map(([,number,start,name])=>{const id=Number(number);return {id,start,name};}).filter(({name})=>program(name));
     if(!open.length)return 0;
     const kinds=await kindsOf(list,open),own=kinds.some(value=>value?.kind==='own-server');
-    const hosts=open.map(({id},index)=>({id,...kinds[index]})).filter(({kind,alone})=>['app-server','own-server'].includes(kind) || kind && kind!=='manager' && (alone || !own));
+    const hosts=open.map(({id},index)=>({id,...kinds[index]})).filter(({kind,alone})=>['app-server','own-server'].includes(kind) || kind && !['manager','starter'].includes(kind) && (alone || !own));
     const run=({kind})=>['new','maybe','unclear'].includes(kind);
     const lost=await Promise.all([...hosts.filter(value=>!run(value)),...hosts.filter(run)].slice(0,32).map(async({id})=>{
       // One that ends meanwhile is not open any more.
