@@ -261,21 +261,25 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   const f = fixture(t);
   startServer(f, 'first', '0.162.0');
   await currentEngine(f);
-  const whileSaving = async args => {
+  const whileSaving = async (seconds, command) => {
     const hook = spawn(process.execPath, ['--input-type=module', '-e', `
       const { stateLock } = await import(${JSON.stringify(pathToFileURL(join(repo, 'integrations/client/state-lock.mjs')).href)});
       await stateLock(${JSON.stringify(join(f.root, 'capture/codex/.setup.lock'))}, async () => {
         process.stdout.write('saving');
-        await new Promise(resolve => setTimeout(resolve, 12000));
+        await new Promise(resolve => setTimeout(resolve, ${seconds * 1000}));
       });`], { env: f.env, stdio: ['ignore', 'pipe', 'inherit'] });
     const finished = once(hook, 'exit');
     await once(hook.stdout, 'data');
-    const output = ok(f, args);
+    const output = command();
     assert.deepEqual(await finished, [0, null]);
-    assert.match(output, /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
+    return output;
   };
-  await whileSaving([...setup, '--client', 'codex', '--no-capture']);
-  await whileSaving(['uninstall', '--local', '--yes']);
+  const off = [...setup, '--client', 'codex', '--no-capture'];
+  const busy = await whileSaving(60, () => run(f, off));
+  assert.equal(busy.status, 2);
+  assert.match(busy.output, /^Codex is still saving conversations, so its setting was not\s+changed\./mu);
+  for (const args of [off, ['uninstall', '--local', '--yes']])
+    assert.match(await whileSaving(12, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
 });
 
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {

@@ -1806,6 +1806,7 @@ Object.assign(messages, {
   "local_capture_qualification": {"en": "Codex capture waits for format qualification. After a Codex update, capture resumes once background qualification passes; rerun setup after a Codex update if it stays pending or failed.", "zh": "Codex 擷取正在等待格式驗證。Codex 更新後，背景驗證通過就會恢復擷取；若持續等待或驗證失敗，請重新執行 setup。"},
   "local_capture_unsaved": {"en": "{clients} conversations are not saved until the upgrade is finished.", "zh": "升級完成前，{clients} 的對話不會保存。"},
   "local_saving_wait": {"en": "Waiting for {client} to finish saving the current message...", "zh": "正在等 {client} 存完目前這一則…"},
+  "local_saving_busy": {"en": "{client} is still saving conversations, so its setting was not changed. Run the same command again in a moment.", "zh": "{client} 還在存對話，所以它的設定沒有改。請過一會再執行一次同一個指令。"},
   "local_root_invalid": {"zh": "本機記憶目錄不安全，請檢查路徑、擁有者和權限。", "en": "The local memory directory is unsafe. Check its path, owner and permissions."},
   "local_lock_stale": {"zh": "找到已停止的安裝鎖檔。請確認沒有 npm 安裝仍在執行，再刪除鎖檔重試。", "en": "A stopped setup left a lock file. Confirm no npm install is running before removing it and trying again."},
   "local_operation_pending": {"zh": "本機安裝尚未完成，請先解除所有本機連接，不能只選一個工具。", "en": "Local setup is unfinished. Uninstall all local connections without --client."},

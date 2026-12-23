@@ -108,6 +108,8 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
     const notice = setTimeout(() => context.write(context.t('local_saving_wait', { client: caption(client) })), 2000);
     try {
       return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); }, { timeoutMs: 45000 });
+    } catch (error) {
+      throw error.message === 'state_busy' ? new SetupError('local_saving_busy', 2, { client: caption(client) }) : error;
     } finally { clearTimeout(notice); }
   };
   return nativeSettingsLock(journal.settings + '.cairn-local.lock', request, () =>
