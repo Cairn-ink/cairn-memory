@@ -35,15 +35,15 @@ jobs:
           echo "native ${native#"$root"} shell $SHELL"
           node probe/fingerprint.mjs cairn "$native" || true
           if [ "$RUNNER_OS" = Windows ]; then
-            for form in outer plain field inner; do node probe/run.mjs "$native" exec "$py" $form || true; done
-            node probe/run.mjs "$native" screen "$py" outer || true
+            for form in amp wrap; do node probe/run.mjs "$native" exec "$py" $form || true; done
+            node probe/run.mjs "$native" screen "$py" amp || true
           else node probe/run.mjs "$native" exec "$py" || true; fi
           case "$RUNNER_OS-$RUNNER_ARCH" in macOS-X64) t=darwin-x64; f=/codex;; macOS-ARM64) t=darwin-arm64; f=/codex;; Windows-*) t=win32-x64; f=/codex.exe;; esac
           v=26.51218.42203; p="$PROBE_BASE/extension/${f#/}"
-          python3 probe/part.py "https://open-vsx.org/api/openai/chatgpt/$t/$v/file/openai.chatgpt-$v@$t.vsix" "$f" "$p" || python probe/part.py "https://open-vsx.org/api/openai/chatgpt/$t/$v/file/openai.chatgpt-$v@$t.vsix" "$f" "$p" || true
-          echo "extension program:"; node probe/fingerprint.mjs cairn "$p" || true; node probe/run.mjs "$p" exec "$py" || true
+          "$py" probe/part.py "https://open-vsx.org/api/openai/chatgpt/$t/$v/file/openai.chatgpt-$v@$t.vsix" "$p" || true
+          echo "extension program:"; node probe/fingerprint.mjs cairn "$p" || true; node probe/run.mjs "$p" exec "$py" amp || true
           if [ "$RUNNER_OS" = macOS ]; then
             a=x64; [ "$RUNNER_ARCH" = ARM64 ] && a=arm64
-            python3 probe/part.py "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-$a-26.1218.42203.zip" /Contents/Resources/codex "$PROBE_BASE/app/codex" || true
-            echo "app program:"; node probe/fingerprint.mjs cairn "$PROBE_BASE/app/codex" || true
+            "$py" probe/part.py "https://persistent.oaistatic.com/codex-app-prod/ChatGPT-darwin-$a-26.1218.42203.zip" "$PROBE_BASE/app/codex" || true
+            echo "app program:"; node probe/fingerprint.mjs cairn "$PROBE_BASE/app/codex" || true; node probe/run.mjs "$PROBE_BASE/app/codex" exec "$py" || true
           fi

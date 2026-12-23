@@ -2,6 +2,7 @@
 import { appendFileSync, closeSync, constants, existsSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 const started = performance.now(), [out, event] = process.argv.slice(2), facts = { event, platform: process.platform, arch: process.arch, node: process.version, shell: process.env.SHELL, comspec: process.env.COMSPEC };
 if (event === 'late') { await new Promise(done => setTimeout(done, 3000)); appendFileSync(out, JSON.stringify({ event, alive: true, parent: process.ppid }) + '\n'); process.exit(0); }
 const timed = (name, work) => { const t = performance.now(); let value; try { value = work(); } catch (error) { value = { error: error.code ?? error.message }; } facts[name] = { ms: Math.round((performance.now() - t) * 10) / 10, ...(value && typeof value === 'object' ? value : { value }) }; return value; };
@@ -37,5 +38,5 @@ timed('transcript', () => { const file = input.transcript_path; if (!file) retur
   const fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)), head = Buffer.alloc(65536), n = readSync(fd, head, 0, head.length, 0); closeSync(fd); const line = head.subarray(0, n).toString('utf8').split('\n')[0];
   try { const meta = JSON.parse(line).payload; Object.assign(seen, { version: meta.cli_version, source: meta.source, originator: meta.originator, headerKeys: Object.keys(meta).sort() }); } catch { seen.header = 'unreadable'; } return seen; });
 facts.lines = undefined;
-if (event === 'Stop') { const child = spawn(process.execPath, [new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/u, '$1'), out, 'late'], { detached: true, stdio: 'ignore', windowsHide: true }); child.unref(); }
+if (event === 'Stop') { const child = spawn(process.execPath, [fileURLToPath(import.meta.url), out, 'late'], { detached: true, stdio: 'ignore', windowsHide: true }); child.unref(); }
 facts.doneAtMs = Math.round(performance.now()); appendFileSync(out, JSON.stringify(facts) + '\n');
