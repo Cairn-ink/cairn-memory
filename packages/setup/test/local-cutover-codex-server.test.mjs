@@ -258,7 +258,7 @@ test('a tool that is turned off does not stop the upgrade', slow, async t => {
 });
 
 test('turning saving off and uninstalling wait for a conversation that is being saved', slow, async t => {
-  const f = fixture(t);
+  const f = fixture(t, { claude: true });
   startServer(f, 'first', '0.162.0');
   await currentEngine(f);
   // The other process keeps the lock for this many seconds, or until the command has ended.
@@ -270,22 +270,38 @@ test('turning saving off and uninstalling wait for a conversation that is being 
         ${seconds ? `setTimeout(resolve, ${seconds * 1000})` : "process.stdin.on('end', resolve).resume()"};
       }));`], { env: f.env, stdio: ['pipe', 'pipe', 'inherit'] });
     const finished = once(hook, 'exit');
-    assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
-    const result = command();
-    hook.stdin.end();
-    assert.deepEqual(await finished, [0, null]);
-    return result;
+    try {
+      assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
+      return command();
+    } finally {
+      hook.stdin.end();
+      assert.deepEqual(await finished, [0, null]);
+    }
   };
+  const { migration } = await descriptor(f), settingsLock = join(f.env.CODEX_HOME, 'hooks.json.cairn-local.lock');
+  // An engine change that is not finished stops the hooks of both tools.
+  const change = join(f.root, '.cutover-' + migration.cutover.id, 'repair.json');
+  writeFileSync(change, JSON.stringify({ version: 1, from: migration.targetEngineId, to: migration.targetEngineId }), { mode: 0o600 });
   const off = [...setup, '--client', 'codex', '--no-capture'];
   for (const args of [setup, off]) {
     const { status, output } = await whileSaving(undefined, () => run(f, args));
     assert.equal(status, 2, output);
     assert.match(output, /^Waited 45 seconds, but Codex was still busy, so its saving setting was not\s+changed\. Run the same command again in a moment\.$/mu);
-    // Neither a wrong state nor a command without the user's options may follow.
-    assert.doesNotMatch(output, /OFF|configuration_conflict|setup --local/u);
+    // Neither a wrong state nor a command without the user's options may be given.
+    assert.doesNotMatch(output, /local capture: |OFF|configuration_conflict|^npx @cairn-ink\/memory setup --local$/mu);
+    assert.match(output, unsaved(args === setup ? 'Claude Code and Codex' : 'Claude Code'));
   }
+  assert.match(ok(f, setup), /Claude Code local capture: on[^]*Codex local capture: on/u);
+  assert.equal(existsSync(change), false);
+  writeFileSync(settingsLock, '', { mode: 0o600 });
+  const locked = run(f, setup);
+  unlinkSync(settingsLock);
+  assert.equal(locked.status, 2, locked.output);
+  assert.match(locked.output, /^Another Cairn setup is running\.$/mu);
+  assert.ok(locked.output.includes(settingsLock), locked.output);
+  assert.doesNotMatch(locked.output, /local capture: |OFF|configuration_conflict/u);
   for (const args of [off, ['uninstall', '--local', '--yes']])
-    assert.match(await whileSaving(12, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
+    assert.match(await whileSaving(25, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
 });
 
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {

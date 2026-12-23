@@ -105,8 +105,9 @@ export async function repairActiveLocal(options, selection, detection, context, 
     for (const client of repairing) if (await register(client)) registered.push(client);
     const manual = registered.length !== repairing.length;
     if (!registered.length || (switchGeneration && manual)) return 1;
-    const repairCapture = group => repairActiveCapture(root, maintenance, current, next, group, selected, options, { ...context, onChild });
-    const capture = await repairCapture(registered);
+    const repairCapture = (group, pending = false) => repairActiveCapture(root, maintenance, current, next, group, selected,
+      { ...options, pending }, { ...context, onChild });
+    const capture = await repairCapture(registered, switchGeneration);
     if ((switchGeneration || consent === 2) && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     if (switchGeneration) {
       const attached = current.engine?.id === old;

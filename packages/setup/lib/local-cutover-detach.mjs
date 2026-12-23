@@ -112,7 +112,9 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
       throw error.message === 'state_busy' ? new SetupError('local_saving_busy', 2, { client: caption(client) }) : error;
     } finally { clearTimeout(notice); }
   };
-  return nativeSettingsLock(journal.settings + '.cairn-local.lock', request, () =>
+  const settingsLock = journal.settings + '.cairn-local.lock';
+  const held = error => { throw error.message === 'state_busy' ? new SetupError('codex_lock', 2, { path: settingsLock }) : error; };
+  return nativeSettingsLock(settingsLock, request, () =>
     turn(async () => {
       const path = join(directory, 'binding.json');
       const binding = trustedBinding(parseStrictJSON(await privateRead(path)), directory);
@@ -141,7 +143,7 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
       if (enable && (binding.phase !== 'armed' || desired.executable !== binding.executable))
         await privateWrite(path, JSON.stringify({ ...binding, executable: desired.executable, phase: 'armed' }) + '\n');
       return enable ? { status: 'active', request } : { status: 'disabled' };
-    }));
+    })).catch(held);
 }
 
 export async function disableActiveCapture(root, maintenance, descriptor, client, { t, write }) {
