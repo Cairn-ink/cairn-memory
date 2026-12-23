@@ -6,7 +6,7 @@ import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { accountFingerprint as fingerprintOf } from "../lib/account.mjs";
-import { automaticMemoryEnabled, migrateAutomaticMemory } from "../lib/automatic-memory.mjs";
+import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine } from "../lib/automatic-memory.mjs";
 
 const action = process.argv[2] ?? "status";
 // Automatic memory (capture, prompt recall and start telemetry) stays off until
@@ -17,6 +17,9 @@ const action = process.argv[2] ?? "status";
 // Installs from before 0.3.13 that already used automatic memory keep it on:
 // the session start saves the option once for them, and it applies from the
 // next session start (lib/automatic-memory.mjs).
+// A save or recall that ran here with a token left both of these.
+const usedWithToken = ["start", "start-boundary"].includes(action) && isAbsolute(process.env.CLAUDE_PLUGIN_DATA ?? "") &&
+  ["project-key", "sessions"].every((name) => existsSync(join(process.env.CLAUDE_PLUGIN_DATA, name)));
 const automaticMemoryOn = action === "start"
   ? migrateAutomaticMemory(process.env)
   : automaticMemoryEnabled(process.env);
@@ -31,8 +34,12 @@ if (action === "start") {
     } else if (marker) rmSync(marker, { recursive: true, force: true });
   } catch { /* Status wording only; never block a session. */ }
 }
-if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
 const captureDisabled = process.env.CAIRN_MEMORY_CAPTURE === "off";
+if (action === "start-boundary" && !captureDisabled) {
+  const line = missingTokenLine(process.env, { usedWithToken });
+  if (line) await new Promise((resolve) => process.stdout.write(JSON.stringify({ systemMessage: line }) + "\n", resolve));
+}
+if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
 if (captureDisabled && ["capture", "capture-detached", "start-boundary"].includes(action)) process.exit(0);
 const statusDataArgument = process.argv[3] === "--plugin-data" ? process.argv[4] : undefined;
 const statusOffMarker = action === "status" ? automaticOffMarker(
