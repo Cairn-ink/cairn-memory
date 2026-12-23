@@ -132,7 +132,7 @@ test("row checks for an owner with many forgotten vectors", { ...migrationDbTest
       add("found", (await f.service.find(f.scope, text, { kinds: ["memory"], limit: 5 })).memories);
       add("context", (await f.service.readContext({ owner: f.owner, namespaces: [null], accessGenerations: [1] },
         { query: text, types: ["memory"], intent: "current", raw: false, representation: "memory-compact-v1",
-          budget: { maxItems: 24, maxTokens: 1500 } })).assembly.items);
+          deadlineMs: 5000, budget: { maxItems: 24, maxTokens: 1500 } })).assembly.items);
     }
     const pages = async list => { // Small pages, so that hidden memories fall inside and between them.
       const ids = [];
