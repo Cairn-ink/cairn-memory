@@ -2,14 +2,17 @@
 
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { accountFingerprint } from "../lib/account.mjs";
 import { captureEvent } from "../lib/capture-event.mjs";
 import { readHookInput } from "../lib/hook-input.mjs";
 import { normalizeEndpoint } from "../lib/config.mjs";
 import { resolveClient, parsePairingRecord } from "../lib/pairing.mjs";
 import { readControlState } from "../lib/control-state.mjs";
 import { automaticMemoryEnabled } from "../lib/automatic-memory.mjs";
+import { dueAuthority, markDue, noteMissed } from "../lib/capture-due.mjs";
 
 let dataDir;
+let endpoint;
 let workerEnv;
 const token = process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN ?? "";
 
@@ -17,7 +20,7 @@ const token = process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN ?? "";
 const automaticMemoryOn = automaticMemoryEnabled(process.env);
 if (!automaticMemoryOn || !token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
 try {
-  normalizeEndpoint(
+  endpoint = normalizeEndpoint(
     process.env.CLAUDE_PLUGIN_OPTION_API_ENDPOINT ?? "https://cairn.ink",
   );
 } catch {
@@ -35,10 +38,19 @@ try {
 const control = await readControlState(dataDir);
 if (control.paused) process.exit(0);
 
-// Leave headroom inside the host's one-second launcher timeout, including
-// startup and binding resolution. Expiry discards input and launches no worker.
+// Leave headroom inside the host's ten-second launcher timeout, including
+// startup and binding resolution. On a busy computer startup alone can take
+// seconds while the input already waits in the pipe, so reading it always gets
+// its own second. Expiry discards input, launches no worker and leaves a record.
+const LAUNCH_READ_END_MS = 5_000;
+const LAUNCH_READ_MIN_MS = 1_000;
+const recordDir = process.env.CLAUDE_PLUGIN_DATA ?? dataDir;
 const input = await readHookInput(process.stdin, undefined,
-  { deadlineMs: Math.max(0, 800 - performance.now()) });
+  { deadlineMs: Math.max(LAUNCH_READ_MIN_MS, LAUNCH_READ_END_MS - performance.now()) });
+if (!input) {
+  if (!process.stdin.readableEnded) await noteMissed(recordDir).catch(() => {});
+  process.exit(0);
+}
 let event;
 try {
   event = captureEvent(JSON.parse(input));
@@ -46,6 +58,9 @@ try {
   process.exit(0);
 }
 if (!event) process.exit(0);
+// Recorded before the worker starts: it stays until the worker settles it.
+await accountFingerprint(endpoint, token)
+  .then((account) => markDue(recordDir, event, dueAuthority(control.generation, account))).catch(() => {});
 const payload = JSON.stringify({
   ...event,
   capture_generation: control.generation,
