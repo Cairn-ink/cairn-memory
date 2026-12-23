@@ -21,6 +21,13 @@ export function validateHook(input) {
     throw new Error('invalid_hook_input');
   return {event:input.hook_event_name,sessionId:input.session_id,cwd:input.cwd,path:input.transcript_path};
 }
+// On Windows, Codex sometimes puts \\?\ in front of a path. It means the same place.
+function plainPaths(input) {
+  if (process.platform !== 'win32' || !input || typeof input !== 'object') return input;
+  for (const name of ['transcript_path','cwd'])
+    if (typeof input[name] === 'string') input[name] = input[name].replace(/^\\\\\?\\(?=[a-z]:\\)/iu,'');
+  return input;
+}
 export async function readHookInput(stream,{limit=65536,deadlineMs=750}={}) {
   return new Promise((resolve,reject)=>{
     let bytes=0, chunks=[];
@@ -30,7 +37,7 @@ export async function readHookInput(stream,{limit=65536,deadlineMs=750}={}) {
     };
     const fail=()=>finish(new Error('invalid_hook_input'));
     const data=chunk=>{bytes+=chunk.length; if(bytes>limit) fail(); else chunks.push(chunk);};
-    const end=()=>{try {finish(null,JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks))));} catch {fail();}};
+    const end=()=>{try {finish(null,plainPaths(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)))));} catch {fail();}};
     const timer=setTimeout(fail,deadlineMs);
     stream.on('data',data); stream.once('end',end); stream.once('error',fail);
   });

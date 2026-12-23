@@ -10,7 +10,7 @@ import { chooseIdentity, assertIdentityUnchanged, backupIdentity, restoreIdentit
 import { confirmStopped } from './hosts.mjs';
 import { selectEndpoint } from './options.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
-import { privateList, privateRead, privateWrite, privateDirectory, checkedPath } from '../runtime/integrations/client/private-state.mjs';
+import { privateList, privateRead, privateWrite, privateDirectory, checkedPath, sameFile, trustPersonalFolder } from '../runtime/integrations/client/private-state.mjs';
 import { resolveClient, detectClients, initializePairing, completePairing } from '../runtime/integrations/client/pairing.mjs';
 import { readControlState, setPaused } from '../runtime/integrations/client/control-state.mjs';
 import { inspectAutomaticPolicy, automaticGuard, policyPath, rotateAutomaticBoundary } from '../runtime/integrations/client/automatic-policy.mjs';
@@ -30,7 +30,13 @@ import { countReplaced } from '../runtime/integrations/codex/running-host-darwin
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
 const events = ['SessionStart','UserPromptSubmit','Stop','PreCompact'];
 const shellQuote = value => "'" + value.replace(/'/gu,"'\\''") + "'";
-export const hookCommand = (config, path, event) => ['/usr/bin/env','-i',`HOME=${config.home}`,
+// On Windows, Codex gives the command to PowerShell, 7 or 5.1. It takes four other signs for a single quote, too. What
+// could change how node starts is emptied before node starts. No command from a module: loading one can take 20 seconds.
+const powershellQuote = value => "'" + value.replace(/['\u2018-\u201b]/gu,'$&$&') + "'";
+const windowsStart = ['OPTIONS','PATH','EXTRA_CA_CERTS','TLS_REJECT_UNAUTHORIZED','USE_ENV_PROXY'].map(name => `$env:NODE_${name}=$null; `).join('')+'& ';
+const windowsCommand = (config, path, event) => windowsStart +
+  [config.node,join(config.runtime,'integrations/codex/entry.mjs'),path,event].map(powershellQuote).join(' ')+' 2>$null; exit 0';
+export const hookCommand = (config, path, event) => process.platform === 'win32' ? windowsCommand(config,path,event) : ['/usr/bin/env','-i',`HOME=${config.home}`,
   `PATH=${dirname(config.node)}:/usr/bin:/bin`,'LANG=C.UTF-8',
   config.node,join(config.runtime,'integrations/codex/entry.mjs'),path,event]
   .map(shellQuote).join(' ')+' 2>/dev/null || true';
@@ -41,7 +47,7 @@ async function readRuntime(path) {
   const file = await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
   try {
     const info = await file.stat();
-    if (info.ino!==before.ino || info.dev!==before.dev || info.size>1048576 || info.nlink!==1) throw new Error('runtime_changed');
+    if (!sameFile(before,info) || info.size>1048576 || info.nlink!==1) throw new Error('runtime_changed');
     return await file.readFile('utf8');
   } finally {await file.close();}
 }
@@ -60,6 +66,8 @@ async function hostWrite(path, text, before, {snapshot,unchanged}) {
 // too; commands for another installation and unrelated handlers are preserved.
 function ownedHook(hook, path, event) {
   const command = hook?.command;
+  if (process.platform === 'win32') return typeof command === 'string' && hook.type === 'command' && command.startsWith(windowsStart) &&
+    command.endsWith("\\integrations\\codex\\entry.mjs' "+powershellQuote(path)+' '+powershellQuote(event)+' 2>$null; exit 0');
   return typeof command === 'string' && hook.type === 'command' &&
     command.startsWith("'/usr/bin/env' '-i' 'HOME=") &&
     command.includes(" 'LANG=C.UTF-8' ") &&
@@ -81,7 +89,7 @@ export function mergeHooks(text, path, config, previous, enabled) {
     value.hooks[event] = groups.map(group => ({ ...group,
       hooks: group.hooks.filter(hook => !commands.has(hook.command) && !ownedHook(hook,path,event)) })).filter(group => group.hooks.length);
     if (enabled) value.hooks[event].push({ hooks: [{ type: 'command', command: hookCommand(config,path,event),
-      timeout: ['Stop','PreCompact'].includes(event) ? (process.platform === 'darwin' ? 3 : 1) : event === 'UserPromptSubmit' ? 4 : 3,
+      timeout: process.platform === 'win32' ? 10 : ['Stop','PreCompact'].includes(event) ? (process.platform === 'darwin' ? 3 : 1) : event === 'UserPromptSubmit' ? 4 : 3,
       statusMessage: 'Cairn automatic memory', ...(['SessionStart','UserPromptSubmit'].includes(event) ? {additionalContextLimit:0} : {}) }] });
     if (!value.hooks[event].length) delete value.hooks[event];
   }

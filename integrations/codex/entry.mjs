@@ -27,9 +27,10 @@ const finish = output => {
   if (!output) process.exit(0);
   flushOutput(output).then(() => process.exit(0));
 };
-// macOS has no /proc: finding Codex there runs ps and lsof, which a busy computer slows down.
-const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : capture ? (process.platform === 'darwin' ? 2500 : 750) : event === 'UserPromptSubmit' ? 3000 : 2000;
-const slowAt = process.platform === 'darwin' ? 2000 : 500;
+// macOS has no /proc: finding Codex there runs ps and lsof, which a busy computer slows down. On Windows it asks PowerShell,
+// and the hooks get ten seconds.
+const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : process.platform === 'win32' ? 9000 : capture ? (process.platform === 'darwin' ? 2500 : 750) : event === 'UserPromptSubmit' ? 3000 : 2000;
+const slowAt = { darwin: 2000, win32: 7000 }[process.platform] ?? 500;
 const timer = setTimeout(() => { controller.abort(); finish(capture ? '{}' : ''); },
   Math.max(1,budget - process.uptime()*1000 - 50));
 process.on('uncaughtException', () => finish(capture ? '{}' : ''));

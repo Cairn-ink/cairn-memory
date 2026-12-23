@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClient, clientProjectId } from '../client/pairing.mjs';
@@ -12,10 +13,11 @@ import { cursorPath, readCursor } from './cursor.mjs';
 import { codexControl } from './tripwire.mjs';
 import { detectRunningHost, savingAllowed, cachedQualification, observeHost, qualifyBinary, validHost, boundBinary,
   scheduleQualification, finishQualification, readableCreator } from './qualification.mjs';
-import { readInstallation, readCredential, clientOptions, childEnvironment, promptRecallEnabled } from './installed-state.mjs';
+import { readInstallation, readCredential, clientOptions, childEnvironment, windowsEnvironment, promptRecallEnabled } from './installed-state.mjs';
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
 import { captureStopNotice, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
+import { trustPersonalFolder } from '../client/private-state.mjs';
 import { FORMAT } from './parser.mjs';
 import { recordUnclearRun } from './unclear-runs.mjs';
 
@@ -38,7 +40,7 @@ export async function currentHost(configPath,{detect=detectRunningHost,launch=la
 }
 function launchQualification(configPath,host) {
   const child=spawn(process.execPath,[fileURLToPath(new URL('./entry.mjs',import.meta.url)),configPath,'qualify'],{
-    detached:true,env:{HOME:'/tmp',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
+    detached:true,windowsHide:true,env:{HOME:'/tmp',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',...windowsEnvironment(homedir()),
       ...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})},stdio:['pipe','ignore','ignore']});
   return new Promise((resolve,reject)=>{
     child.once('error',reject);child.stdin.once('error',reject);
@@ -60,7 +62,7 @@ async function promptBoundary(binding, file) {
 function launchWorker(configPath, config, content) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(config.runtime,'integrations/codex/entry.mjs'),
-      configPath, 'worker'], { detached: true, cwd: config.home,
+      configPath, 'worker'], { detached: true, windowsHide: true, cwd: config.home,
       env: childEnvironment(config.home), stdio: ['pipe','ignore','ignore'] });
     child.once('error', reject);
     child.stdin.once('error', reject);
@@ -74,6 +76,7 @@ function launchWorker(configPath, config, content) {
 
 export async function runInstalled(configPath, event, stream, { signal, launch = launchWorker,
   detectHost = detectRunningHost, launchProbe = launchQualification, deliver, recallDeadline, slowAt, noticeOptions = {} } = {}) {
+  trustPersonalFolder(); // Windows only: there the person's own folder protects these files
   const gateDeadline = recallDeadline ?? performance.now() + (event === 'worker' ? 62500 : 2000);
   const config = await readInstallation(configPath);
   if (!config.enabled || signal.aborted) return '';

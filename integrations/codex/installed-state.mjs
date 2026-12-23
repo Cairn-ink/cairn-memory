@@ -53,8 +53,13 @@ export const writeCredential = (path, endpoint, token) => privateWrite(join(dirn
 
 // Deliberately closed: do not inherit host tokens, proxy credentials, Node
 // preload/debug flags or plugin options into the launcher, worker or version CLI.
+// Windows needs a few more to start a program, to reach the network and to have a place for temporary files.
+export function windowsEnvironment(home) {
+  if (process.platform !== 'win32') return {};
+  return { USERPROFILE: home, ...Object.fromEntries(['SystemRoot','SystemDrive','TEMP','TMP','LOCALAPPDATA','APPDATA','PATHEXT'].filter(name => process.env[name]).map(name => [name, process.env[name]])) };
+}
 export function childEnvironment(home) {
-  return { HOME: home, PATH: process.env.PATH ?? '/usr/bin:/bin',
+  return { HOME: home, ...windowsEnvironment(home), PATH: process.env.PATH ?? '/usr/bin:/bin',
     ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}), LANG: 'C.UTF-8' };
 }
 export function clientOptions(config) {
