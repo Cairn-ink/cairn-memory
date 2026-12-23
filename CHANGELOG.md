@@ -35,6 +35,7 @@
 ### Known limits
 
 - Codex still has automatic memory only on Linux and WSL. On macOS and Windows, only the memory tools work in Codex. Claude Code is not affected.
+- New local engine: when you give your assistant a task, such as writing code, it often starts without reading your memory. If your earlier decisions matter for the task, ask it to check your memory first.
 - New local engine: once you turn saving off, you cannot turn it back on in this version. The command says so.
 - New local engine: forgetting with a command in the terminal, or by a subagent, is not recognized, so that turn is still saved. An earlier turn that mentions the memory stays saved, too, for example the one in which your assistant asks whether it should forget it.
 - New local engine: if a conversation is compacted while your assistant is still working and you close it before the answer is finished, that turn is saved only when you open the conversation again and go on.
