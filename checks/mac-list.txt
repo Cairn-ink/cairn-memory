@@ -136,3 +136,7 @@ setup packages/setup/test/local-cutover-retirement.test.mjs
 setup packages/setup/test/local-cutover-daemon-reply.test.mjs
 node packaging/test/core-local-capture.check.mjs
 setup packages/setup/test/local-cutover-sweep-reclaim.test.mjs
+iso integrations/client/test/file-lock-monotonic.test.mjs
+setup packages/setup/test/local-cutover-tool-saves.test.mjs
+setup core/test/sqlite-journal-probe.test.mjs
+setup packaging/test/local-setup.test.mjs

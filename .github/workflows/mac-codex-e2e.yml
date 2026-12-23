@@ -87,6 +87,11 @@ jobs:
           npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
           node packages/setup/build-runtime.mjs
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      - name: packages of the packaging test
+        working-directory: source
+        run: |
+          node tools/testing/run.mjs --script packaging/verify-clean-cache.mjs
+          node tools/testing/run.mjs --script packaging/prepare-cache.mjs
       - name: run
         run: bash probe/checks/run-list.sh source probe/checks/mac-list.txt ${{ matrix.part }} 2
   run:

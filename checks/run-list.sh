@@ -10,6 +10,9 @@ while read -r runner file; do
     iso) c=(node integrations/client/testing/run.mjs --isolated-host "$file");;
     obs) c=(node integrations/client/testing/run.mjs --isolated-host --import ./integrations/client/test/fixtures/local-host-observer.mjs "$file");;
     setup) c=(node tools/testing/run.mjs "$file");;
+    mcp) c=(bash -c 'cd adapters/mcp && exec node ../../tools/testing/run.mjs "test/$(basename "$1")"' run "$file");;
+    core) c=(bash -c 'cd packages/core && exec node --test "test/$(basename "$1")"' run "$file");;
+    wire) c=(bash -c 'cd packages/core && exec node --test "../../$1"' run "$file");;
     *) echo "unknown runner $runner"; exit 9;;
   esac
   log=$logs/$(tr / - <<< "$file").txt; began=$SECONDS
