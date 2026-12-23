@@ -1061,10 +1061,15 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   }
   const skipped = copiedPrefix(slice, markers.prefixCutoff);
   if (skipped) {
+    // The cutoff can fall into a turn that is not sent. Then the rest of it is not sent, either.
+    const turnState = { ownSkillTurn: cursor.ownSkillTurn === true };
+    turnWindow(slice.subarray(0, skipped).toString("utf8"), hookInput.session_id, { turnState });
+    cursor.ownSkillTurn = turnState.ownSkillTurn;
     offset += skipped;
     slice = slice.subarray(skipped);
     if (!slice.length) {
-      await writeCursor(statePath, { ...markers, offset, generation, discardUntilNewline: false });
+      await writeCursor(statePath, { ...markers, offset, generation, discardUntilNewline: false,
+        ...(cursor.ownSkillTurn ? { ownSkillTurn: true } : {}) });
       return;
     }
     cursor.discardUntilNewline = false; // The rest of a line that began before was skipped, too.

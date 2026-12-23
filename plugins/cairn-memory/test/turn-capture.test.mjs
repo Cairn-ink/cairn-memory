@@ -312,6 +312,26 @@ test('a fork does not send the turn in which its original forgot something', { t
   assert.deepEqual(f.texts(), [['New question', 'New answer']]);
 });
 
+for (const [turn, opening, sent] of [
+  ['such a turn', () => [user('Forget the kettle'), ...now(forgets)], []],
+  ['a turn of our own commands', () => [user('<command-message>cairn-memory:forget</command-message>\n<command-name>/cairn-memory:forget</command-name>',
+    { promptSource: undefined, origin: undefined })], []],
+  ['any other turn', () => [user('Where is the kettle?')], [['About the kettle']]],
+]) for (const twice of [false, true]) {
+  test(`a fork a moment after ${turn} takes its last words for ${sent.length ? 'new' : 'what they are'}${twice ? ', also when they are copied later' : ''}`, { timeout: 60000 }, async t => {
+    const f = await computer(t), { session } = f;
+    f.session = 'synthetic-original'; await f.ask(); // From then on a start is noted, too.
+    f.session = session; await f.start('fork'); await f.ask();
+    const started = Date.parse((await f.state()).startedAt);
+    const at = (seconds, records) => records.map(record => ({ ...record, timestamp: new Date(started - seconds * 1000).toISOString() }));
+    await f.write(at(8, opening()));
+    if (twice) await f.save(await f.size());
+    await f.write(at(2, [assistant('About the kettle')])); await f.save(await f.size());
+    await f.write([user('New question'), assistant('New answer')]); await f.save(await f.size());
+    assert.deepEqual(f.texts(), [...sent, ['New question', 'New answer']]);
+  });
+}
+
 test('a fork sends nothing of what was said in the turns it copied', { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.start('fork'); await f.ask();
