@@ -262,7 +262,7 @@ export async function main(argv, {
       const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
         agreeCardEmbeddings: options.agreeCardEmbeddings,
-        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, localFreshRoute, platform, progress, beforeRouting, inspection });
+        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, localFreshRoute, platform, progress, beforeRouting, inspection, signal });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
       desktopOnly = routed.handoffDesktop === true;
@@ -538,12 +538,15 @@ export async function main(argv, {
       if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
-      const recoveryOnly = ['local_capture_use_setup', 'local_capture_legacy_off', 'local_capture_after_upgrade',
+      const recoveryOnly = ['local_saving_busy', 'local_capture_use_setup', 'local_capture_legacy_off', 'local_capture_after_upgrade',
         'local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_legacy_recovery_required', 'local_operation_pending', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence', 'local_sqlite_upgrade_store_newer'];
       // The pending cutover messages already give the recovery commands.
       if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
         if (!progress.localCutover) write(t('local_data_kept'));
         write.literal(progress.localUninstallCommand);
+      } else if (error.code === 130 && progress.localAction === 'repair') {
+        // A shorter command could connect another tool or turn its saving on.
+        write(t('local_setup_repeat'));
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {
         write(t('phase_details', { phase: 'local engine', code: params.exitCode ?? params.spawnError ?? 'unknown' }));

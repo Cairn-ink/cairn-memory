@@ -687,11 +687,11 @@ export const messages = {
     "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools."
   },
   "codex_macos_skipped": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次先裝 Claude Code。\n" +
-      "  要加入記憶工具：\n" +
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次不會改到 Codex。\n" +
+      "  要在 Codex 加入記憶工具：\n" +
       "npx @cairn-ink/memory setup --client codex",
     "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
-      "  Only Claude Code is set up now. To add the tools to Codex:\n" +
+      "  This run does not change Codex. To add the tools to it:\n" +
       "npx @cairn-ink/memory setup --client codex"
   },
   "codex_tmpdir": {
@@ -1835,6 +1835,10 @@ Object.assign(messages, {
     en: "Waiting for {client} to finish saving the current message...",
     zh: "正在等 {client} 存完目前這一則…",
   },
+  "local_saving_busy": {
+    en: "Waited 45 seconds, but {client} was still busy, so its saving setting was not changed. Run the same command again in a moment.",
+    zh: "等了 45 秒，{client} 還在忙，所以它的保存設定沒有改。請過一會再執行一次同一個指令。",
+  },
   "local_disable_abort": {
     en: "An upgrade is waiting for confirmation, so saving cannot be turned off yet. Cancel the upgrade, then turn saving off:",
     zh: "升級正在等待確認，現在還不能關閉對話儲存。請先取消升級，再關閉：",
@@ -1989,6 +1993,7 @@ Object.assign(messages, {
   "progress_local_engine": {"zh": "本機引擎已安裝", "en": "local engine installed"},
   "progress_local_claude": {"zh": "Claude Code 已連接本機記憶", "en": "Claude Code connected to local memory"},
   "progress_local_codex": {"zh": "Codex 已連接本機記憶", "en": "Codex connected to local memory"},
+  "local_setup_repeat": {"zh": "設定尚未完成。請把同樣的指令再執行一次。", "en": "Setup is incomplete. Run the same command again to continue."},
   "recovery_local_setup": {"zh": "設定尚未完成，重新執行可從中斷處繼續：", "en": "Setup is incomplete. Rerun to continue:"},
 });
 export function detectLanguage(env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale) {

@@ -166,6 +166,18 @@ export async function codexCaptureNeedsQualification(root, context, { requireQua
   const result = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
   return result.exitCode !== 0 || result.status !== 'unchanged';
 }
+// The upgrade moves only hooks that are installed. A tool that does not have
+// them yet could never be saved again after the upgrade.
+export async function captureNotInstalled(root, clients, context) {
+  const receipts = (await captureSettings(root)).clients;
+  for (const client of clients) {
+    const receipt = receipts[client];
+    if (!receipt?.enabled || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    const record = await legacyCaptureRecord(root, client).catch(() => null);
+    if (record === undefined || record && record.phase !== 'active') return true;
+  }
+  return false;
+}
 // Codex runs its conversations in a background server. The server has its own
 // copy of the program, so the command on PATH is not the one the hooks see.
 // Check both. The server comes last: it decides the result and the status.
