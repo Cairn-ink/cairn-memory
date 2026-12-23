@@ -161,6 +161,7 @@ setup packages/setup/test/local-cutover-sqlite-upgrade-chain.test.mjs
 setup packages/setup/test/local-cutover-staging-lock.test.mjs
 setup packages/setup/test/local-cutover-stale-target.test.mjs
 setup packages/setup/test/local-cutover-sweep-reclaim.test.mjs
+setup packages/setup/test/local-cutover-tool-saves.test.mjs
 setup packages/setup/test/local-cutover-unfinished-update.test.mjs
 setup packages/setup/test/local-cutover-upgrade-next-step.test.mjs
 setup packages/setup/test/local-cutover-withdraw-consent-daemon.test.mjs

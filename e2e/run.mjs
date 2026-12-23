@@ -3,7 +3,7 @@
 // upgrade: local mode, set up by a released installer (PROBE_EARLIER) first.
 // The programs after the launcher are started like the editor extension starts its own one. No account, no key, synthetic words only.
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
@@ -24,8 +24,8 @@ writeFileSync(config, ['model = "synthetic-offline"', 'model_provider = "offline
   '[model_providers.offline]', 'name = "Offline"', `base_url = "http://127.0.0.1:${model.port}/v1"`, 'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false', 'request_max_retries = 0', 'stream_max_retries = 0',
   '[analytics]', 'enabled = false', '[feedback]', 'enabled = false', ...[work, spaced].flatMap(path => [`[projects.${JSON.stringify(path)}]`, 'trust_level = "trusted"']), ''].join('\n'), { mode: 0o600 });
 
-const run = (file, args, { extra = {}, timeout = 400000 } = {}) => new Promise(done => {
-  const child = spawn(file, args, { cwd: work, env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] }); let text = '';
+const run = (file, args, { extra = {}, timeout = 400000, cwd = work } = {}) => new Promise(done => {
+  const child = spawn(file, args, { cwd, env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] }); let text = '';
   for (const stream of [child.stdout, child.stderr]) stream.on('data', part => { text += part; });
   const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
   child.on('error', error => { text += error.code; }); child.on('close', code => { clearTimeout(timer); done({ code, text: clean(text) }); });
@@ -37,10 +37,17 @@ async function setup(...args) {
   return { code, text: text.replace(/\s+/gu, ' ') };
 }
 
+// A stand-in for a codex exec whose tool starts another program: node under the name codex, with a script file called exec.
+const script = at('script'); mkdirSync(script); copyFileSync(process.execPath, join(script, 'codex')); chmodSync(join(script, 'codex'), 0o755);
+writeFileSync(join(script, 'exec'), "const [file, ...args] = JSON.parse(process.env.STARTS);\nrequire('node:child_process').spawn(file, args, { cwd: process.env.STARTS_IN, stdio: 'inherit' }).on('close', code => process.exit(code ?? 1));\n");
+const scripted = command => [join(script, 'codex'), ['exec'], { STARTS: JSON.stringify(command), STARTS_IN: work }];
+
 // What the editor extension does: the same arguments, variable and client name, one server for a conversation.
-async function server(program, work_) {
-  const child = spawn(program, ['-c', 'features.code_mode_host=true', '-c', 'features.windows_sandbox_service=true', 'app-server', '--analytics-default-enabled'],
-    { cwd: work, stdio: ['pipe', 'pipe', 'ignore'], env: { ...env, RUST_LOG: 'warn', CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'codex_vscode' } });
+async function server(program, work_, { byScript = false } = {}) {
+  const command = [program, '-c', 'features.code_mode_host=true', '-c', 'features.windows_sandbox_service=true', 'app-server', '--analytics-default-enabled'];
+  const [file, args, extra] = byScript ? scripted(command) : [program, command.slice(1), {}];
+  const child = spawn(file, args,
+    { cwd: byScript ? script : work, stdio: ['pipe', 'pipe', 'ignore'], env: { ...env, ...extra, RUST_LOG: 'warn', CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'codex_vscode' } });
   const pending = new Map(), notes = [], exit = new Promise(done => child.once('close', done)); let next = 0, buffer = '';
   child.on('error', () => {});
   child.stdout.on('data', part => { buffer += part; for (let n; (n = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(n + 1)) { const row = JSON.parse(buffer.slice(0, n)); if (pending.has(row.id)) { pending.get(row.id)(row); pending.delete(row.id); } else notes.push(row); } });
@@ -86,9 +93,11 @@ async function check(label, expected, action) {
   console.log(`CASE ${row.ok ? measured ? 'note' : 'ok  ' : 'DIFF'} ${mode} ${label} | wanted ${measured ? '-' : expected.map(Number).join('')} | saved ${row.actual.map(Number).join('')} ${row.note ?? ''}${row.error ? ' | ' + row.error.split('\n')[0] : ''}`);
 }
 const python = process.env.PROBE_PYTHON ?? 'python3';
-async function talk(count, options = [], { typed = false, between, program = join(bin, 'codex'), begin = 'The synthetic lantern is', ending = 'please exec nothing' } = {}) {
+async function talk(count, options = [], { typed = false, between, program = join(bin, 'codex'), begin = 'The synthetic lantern is', ending = 'please exec nothing', byScript = false } = {}) {
   const words = Array.from({ length: count }, word), questions = words.map(value => `${begin} ${value}, ${ending}.`);
-  const { code, text } = await run(python, [join(here, 'talk.py'), JSON.stringify(questions), program, ...options, ...(typed ? [] : [questions[0]])], { extra: { ...(typed ? { TALK_TYPED: '1' } : {}), ...(between ? { TALK_BETWEEN: between } : {}) } });
+  const command = [python, join(here, 'talk.py'), JSON.stringify(questions), program, ...options, ...(typed ? [] : [questions[0]])];
+  const [file, args, more] = byScript ? scripted(command) : [python, command.slice(1), {}];
+  const { code, text } = await run(file, args, { cwd: byScript ? script : work, extra: { ...more, ...(typed ? { TALK_TYPED: '1' } : {}), ...(between ? { TALK_BETWEEN: between } : {}) } });
   const last = text.trim().split('\n').pop(); let told; try { told = JSON.parse(last); } catch { throw new Error('the terminal run ended early: ' + code + ' ' + text.slice(-600)); }
   if (told.answered !== count) throw new Error('not every question was answered: ' + last.slice(0, 1200));
   return { words };
@@ -128,6 +137,20 @@ if (mode === 'local') { report.engine = first.text.includes('ready on the curren
 report.hooks = await approve(launcher).catch(error => clean(error.message)); console.log('HOOKS', report.hooks);
 const status = async () => { const { text } = await setup('status', '--lang', 'en'); return text; };
 const unclear = text => Number(/Codex conversations not saved in the last 30 days: (\d+)/u.exec(text)?.[1] ?? 0);
+// Only macOS cannot tell some of them apart. Status then counts the conversation, in cloud mode a moment later.
+async function counted(action) {
+  const before = unclear(await status()), row = await action(); let after;
+  for (const end = Date.now() + 15000; (after = unclear(await status())) === before && mac && Date.now() < end;) await sleep(1000);
+  if (after !== before + Number(mac)) throw new Error(`status counted ${before}, then ${after}`);
+  return { ...row, note: `(counted ${before}, then ${after})` };
+}
+// Codex's own background servers of this run, with their managers.
+const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number(line.trim().split(' ')[0]));
+async function stopServers() {
+  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
+  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
+  return old.length;
+}
 
 // The first conversation starts Codex's background server, whose program has to pass its check first.
 await check('the very first conversation', null, () => talk(2));
@@ -139,28 +162,50 @@ await check('codex e', [false], () => single([], 'e'));
 await check('one-word setting', [true], () => talk(1, ['-c', 'model_reasoning_effort=high']));
 await check('resumed in the terminal', [true], () => talk(1, ['resume', '--last'], { typed: true }));
 // A program continues the conversation of a person. Its header still says that a person began it.
+// Codex refuses that for as long as its background server has the conversation open.
 let program;
-await check('codex exec resume', [false], async () => program = await single([], 'exec', join(bin, 'codex'), ['resume', '--last']));
+await check('codex exec resume', [false], async () => { await stopServers(); return program = await single([], 'exec', join(bin, 'codex'), ['resume', '--last']); });
 await check('the next turn of the person', [true], () => talk(1, ['resume', '--last'], { typed: true }));
 if (program) console.log(`LATER ${asked} the turn of the program is ${saved(program.words[0]) ? 'saved with the next turn of the person' : 'not saved'}`);
 await check('a folder with a space in its name', [true], () => talk(1, ['--no-daemon', '-C', spaced]));
 const command = { begin: 'exec format error in the synthetic lantern' };
 await check('a question that begins with exec', [true], () => talk(1, ['--no-daemon'], command));
 // The background server is a child of the program that starts it, and so is every conversation in it.
-await check('the same question starts the background server', [true], async () => {
-  const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8' }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number.parseInt(line, 10));
-  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
-  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
-  const row = await talk(1, [], command);
-  return { ...row, note: `(servers ${old.length}, then ${servers().filter(pid => !old.includes(pid)).length} new)` };
+for (const [label, begin] of [['the same question starts the background server', command.begin], ['a question that reads like exec resume starts it', 'exec format error, resume the synthetic lantern']]) {
+  await check(label, [true, true], async () => {
+    const old = await stopServers(), told = at('tree.json'), row = await talk(2, [], { begin, between: `'${process.execPath}' '${join(here, 'tree.mjs')}' '${codexHome}' '${told}'` });
+    const starters = JSON.parse(readFileSync(told, 'utf8')), text = JSON.stringify(starters);
+    if (!starters.length || starters.some(({ program, word }) => program !== 'codex' || word !== 'exec')) throw new Error('the manager was not started by that terminal: ' + text);
+    return { ...row, note: `(servers ${old}, then ${servers().length}, manager started by ${text})` };
+  });
+}
+await check('codex exec starts no background server', [false], async () => {
+  await stopServers(); const row = await single();
+  if (servers().length) throw new Error('codex exec has started a background server');
+  return row;
 });
 // Without the background server the hooks belong to the program that the person started, with its arguments.
 await check('without the background server, two turns', [true, true], () => talk(2, ['--no-daemon']));
-if (mac) await check('unclear arguments', [false], async () => {
-  const before = unclear(await status()), row = await talk(1, ['--no-daemon'], { ending: 'please exec nothing and resume nothing' }), after = unclear(await status());
-  if (after !== before + 1) throw new Error(`status counted ${before}, then ${after}`);
-  return row;
-});
+const both = { ending: 'please exec nothing and resume nothing' };
+await check('both words behind an option without a value', [true], () => talk(1, ['--no-daemon'], both));
+await check('both words behind an option with a value', [!mac], () => counted(() => talk(1, ['--no-daemon', '-C', work], both)));
+await check('a question that reads like exec resume', [!mac], () => counted(() => talk(1, ['--no-daemon'], { begin: 'exec format error, resume the synthetic lantern' })));
+// A tool of codex exec goes on with the conversation of a person, in a terminal or in a server of its own.
+await check('a terminal that a program started', [false], () => counted(() => talk(1, ['--no-daemon', 'resume', '--last'], { typed: true, byScript: true })));
+const known = () => {
+  const list = (folder, found = []) => { for (const entry of readdirSync(folder, { withFileTypes: true })) { const path = join(folder, entry.name); if (entry.isDirectory()) list(path, found); else if (/^rollout-.*\.jsonl$/u.test(entry.name)) found.push(path); } return found; };
+  const people = list(join(codexHome, 'sessions')).sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs).map(path => JSON.parse(readFileSync(path, 'utf8').split('\n', 1)[0]).payload).filter(({ source }) => source === 'cli');
+  return people[0].id;
+};
+const goesOn = options => server(join(bin, 'codex'), async api => {
+  const threadId = known(), value = word();
+  await api.call('thread/resume', { threadId, cwd: work, approvalPolicy: 'never', sandbox: 'read-only' });
+  const { turn } = await api.call('turn/start', { threadId, input: [{ type: 'text', text: `The synthetic lantern is ${value}.`, text_elements: [] }] });
+  await api.wait('turn/completed', note => note.turn.id === turn.id); await sleep(4000);
+  return { words: [value] };
+}, options);
+await check('a server that a program started', [false], () => counted(() => goesOn({ byScript: true })));
+await check('the same server without that program', [true], () => goesOn());
 for (const [label, program] of others.map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) {
   if (!existsSync(program)) { console.log('SKIP', label); continue; }
   await check(label + ' like the editor, two turns', [true, true], () => editor(program, 2));
@@ -181,7 +226,14 @@ if (process.env.PROBE_NATIVE) {
   await check('program replaced, background server', [true, true], () => talk(2, [], { between: `cp '${copy}' '${copy}2' && mv '${copy}2' '${native}'` }));
   // The new program gets its check first, so that the next case is about the replacement alone.
   await check('the new program, first conversation', null, () => talk(1, ['--no-daemon'])); await sleep(12000);
-  await check('program replaced during the conversation', process.platform === 'darwin' ? [true, false] : [true, true], async () => { const row = await talk(2, ['--no-daemon'], { between: `mv '${copy}' '${native}'` }); ({ words } = row); return row; });
+  await check('program replaced during the conversation', mac ? [true, false] : [true, true], async () => {
+    // With a background server open, a terminal does not have to run the hooks itself.
+    await stopServers(); const told = at('status.txt');
+    const row = await talk(2, ['--no-daemon'], { between: `mv '${copy}' '${native}' && '${process.execPath}' '${memory}' status --lang en > '${told}' 2>&1` }); ({ words } = row);
+    const open = Number(/still run the version from before an update: (\d+)/u.exec(readFileSync(told, 'utf8').replace(/\s+/gu, ' '))?.[1] ?? 0);
+    if (open !== Number(mac)) throw new Error('status named ' + open + ' programs from before the update: ' + clean(readFileSync(told, 'utf8')).slice(-900));
+    return { ...row, note: `(status named ${open})` };
+  });
   await sleep(25000);
   await check('the same conversation, opened again', [true], () => talk(1, ['resume', '--last'], { typed: true }));
   if (words) console.log(`LATER ${mode} the turn after the replacement is ${saved(words[1]) ? 'saved now' : 'not saved'}`);
@@ -189,6 +241,12 @@ if (process.env.PROBE_NATIVE) {
 if (mode === 'local') {
   await setup('config', '--local-capture', 'off', '--client', 'codex', '--lang', 'en');
   await check('saving turned off', [false], () => talk(1));
+}
+if (mac) {
+  // How ps shows arguments with several lines, a tab and other languages. Synthetic words only.
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)', 'one\ntwo\tthree 四 é'], { stdio: 'ignore' }); await sleep(800);
+  const { stdout } = spawnSync('/bin/ps', ['-ww', '-o', 'pid=,lstart=,args=', '-p', String(child.pid)], { encoding: 'utf8', env: { LC_CTYPE: 'en_US.UTF-8', LC_TIME: 'C' } });
+  console.log('PS ' + JSON.stringify(stdout.slice(stdout.indexOf('20000)') + 7))); child.kill();
 }
 report.status = await status();
 report.unclear = unclear(report.status); report.routes = service && [...new Set(service.routes)];
