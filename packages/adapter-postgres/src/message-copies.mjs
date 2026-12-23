@@ -53,21 +53,32 @@ export async function copiesOfSources(query, scope, memoryId, signer) {
   return rows;
 }
 
+/** @param {Conversation} conversation @param {Batch} batch */
+const addresses = ({ scope, client, sessionId }, batch) => [scope.owner, client, sessionId, batch.map(({ id }) => id)];
+
+/** The copies of messages that were forgotten in other conversations, with their proofs.
+ * @param {Query} query @param {Conversation} conversation @param {Batch} batch @param {Signer} signer
+ * @param {string} [statement] What to do with them. */
+export async function forgottenElsewhere(query, conversation, batch, signer, statement = COPIES_OF_FORGOTTEN) {
+  const readable = batch.filter(({ id }) => pgText(id));
+  if (!readable.length) return new Map();
+  const proofs = await signer(conversation, readable);
+  if (proofs === null) throw new CoreError("fingerprint_unavailable");
+  const { rows } = await query(statement, [...addresses(conversation, readable),
+    JSON.stringify(readable.map(({ id, role }, at) => ({ message_id: id, role, ...proofs[at] })))]);
+  const copies = new Set(rows.map(({ message_id: id }) => id));
+  return new Map(readable.flatMap(({ id }, at) => copies.has(id) ? [[id, proofs[at]]] : []));
+}
+
 /** @param {Query} query @param {Conversation} conversation @param {Batch} batch @param {Signer} signer
  * @param {string} statement What to do with the copies. @returns {Promise<{forgotten: Set<string>, copies: Set<string>}>} */
 async function findForgotten(query, conversation, batch, signer, statement) {
   const readable = batch.filter(({ id }) => pgText(id));
   if (!readable.length) return { forgotten: new Set(), copies: new Set() };
-  const params = [conversation.scope.owner, conversation.client, conversation.sessionId, readable.map(({ id }) => id)];
-  const { rows: here } = await query(FORGOTTEN_HERE, params);
+  const { rows: here } = await query(FORGOTTEN_HERE, addresses(conversation, readable));
   const forgotten = new Set(here.map(({ message_id: id }) => id));
   const others = forgotten.delete(null) ? readable.filter(({ id }) => !forgotten.has(id)) : [];
-  if (!others.length) return { forgotten, copies: new Set() };
-  const proofs = await signer(conversation, others);
-  if (proofs === null) throw new CoreError("fingerprint_unavailable");
-  const { rows } = await query(statement,
-    [...params, JSON.stringify(others.map(({ id, role }, at) => ({ message_id: id, role, ...proofs[at] })))]);
-  const copies = new Set(rows.map(({ message_id: id }) => id));
+  const copies = new Set((await forgottenElsewhere(query, conversation, others, signer, statement)).keys());
   return { forgotten: new Set([...forgotten, ...copies]), copies };
 }
 

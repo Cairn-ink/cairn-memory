@@ -14,7 +14,7 @@ import { buildFactStorage } from "./facts.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-import { forgottenMessages, markForgottenMessages } from "./message-copies.mjs";
+import { forgottenElsewhere, markForgottenMessages } from "./message-copies.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
@@ -347,12 +347,15 @@ export function createPostgresRawPorts(options) {
           }
           /** @type {CaptureMessage[]} */
           const kept = matches ? stored : batch;
-          // The proof of a forgotten message still shows what this conversation is a branch of.
-          const cleared = sent.filter(({ content }, index) => content !== "" && kept[index].content === "");
-          const forgotten = await forgottenMessages(query, capture, cleared, captureProofs);
-          const proofs = await captureProofs(capture, kept.map((message, index) => forgotten.has(message.id) ? sent[index] : message));
+          const proofs = await captureProofs(capture, kept);
           if (proofs === null) throw new CoreError("fingerprint_unavailable");
           const stamp = "content:" + await captureProofs.keyId();
+          if (!matches || outbox.raw_lineage_key_id !== stamp) {
+            // The original has this proof too. It shows what this conversation is a branch of.
+            const cleared = sent.filter(({ content }, at) => content !== "" && kept[at].content === "");
+            const copies = await forgottenElsewhere(query, capture, cleared, captureProofs);
+            kept.forEach(({ id }, at) => { proofs[at] = copies.get(id) ?? proofs[at]; });
+          }
           if (matches && outbox.raw_lineage_key_id !== stamp) {
             await query(`UPDATE capture_events SET raw_lineage_key_id = $6 WHERE ${identity}`, [...params, stamp]);
           }
