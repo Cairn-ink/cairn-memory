@@ -31,6 +31,21 @@ const run = (f, args, entry = installer) => {
   assert.ifError(error);
   return { status, output: stdout + stderr };
 };
+// Presses Ctrl-C when the command says that it waits.
+const interrupted = async (f, args) => {
+  assertFixtureClients(f.env, f.parent);
+  const child = spawn(process.execPath, ['--import', f.preload, installer, ...args, '--lang', 'en'],
+    { env: f.env, cwd: f.parent, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000, killSignal: 'SIGKILL' });
+  let output = '', pressed;
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', text => {
+    output += text;
+    if (pressed || !output.includes('to finish saving the current message')) return;
+    pressed = performance.now();
+    child.kill('SIGINT');
+  });
+  const [status] = await once(child, 'close');
+  return { status, output, seconds: (performance.now() - pressed) / 1000 };
+};
 const ok = (f, args) => {
   const { status, output } = run(f, args);
   assert.equal(status, 0, output);
@@ -272,7 +287,7 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     const finished = once(hook, 'exit');
     try {
       assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
-      return command();
+      return await command();
     } finally {
       hook.stdin.end();
       assert.deepEqual(await finished, [0, null]);
@@ -291,17 +306,26 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     assert.doesNotMatch(output, /local capture: |OFF|configuration_conflict|^npx @cairn-ink\/memory setup --local$/mu);
     assert.match(output, unsaved(args === setup ? 'Claude Code and Codex' : 'Claude Code'));
   }
+  // Ctrl-C ends the wait at once, and setup can run again.
+  const cancelled = await whileSaving(undefined, () => interrupted(f, setup));
+  assert.equal(cancelled.status, 130, cancelled.output);
+  assert.ok(cancelled.seconds < 20, `setup went on for ${cancelled.seconds} seconds`);
+  assert.match(cancelled.output, /^Cancelled\.$/mu);
+  assert.match(cancelled.output, unsaved('Claude Code and Codex'));
+  assert.equal(existsSync(join(f.root, '.setup.lock')), false);
   // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
   // Claude Code has its hooks here, but no record of the choice.
   const hooks = join(f.env.CODEX_HOME, 'hooks.json'), { hooks: { Stop, ...events }, ...rest } = readJSON(hooks);
   const choices = join(f.root, 'capture-settings.json'), recorded = readFileSync(choices);
   writeFileSync(hooks, JSON.stringify({ ...rest, hooks: events }));
   writeFileSync(choices, JSON.stringify({ version: 1, clients: { codex: readJSON(choices).clients.codex } }));
-  const conflict = run(f, setup);
-  assert.equal(conflict.status, 2, conflict.output);
-  assert.match(conflict.output, /Codex local capture: blocked \(configuration_changed\)/u);
-  assert.match(conflict.output, unsaved('Claude Code and Codex'));
-  assert.doesNotMatch(conflict.output, /local capture: on/u);
+  for (const args of [setup, [...setup, '--client', 'codex']]) {
+    const { status, output } = run(f, args);
+    assert.equal(status, 2, output);
+    assert.match(output, /Codex local capture: blocked \(configuration_changed\)/u);
+    assert.match(output, unsaved('Claude Code and Codex'));
+    assert.doesNotMatch(output, /local capture: on/u);
+  }
   writeFileSync(hooks, JSON.stringify({ ...rest, hooks: { ...events, Stop } }));
   writeFileSync(choices, recorded);
   assert.match(ok(f, setup), /Claude Code local capture: on[^]*Codex local capture: on/u);
@@ -313,7 +337,8 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   assert.equal(locked.status, 2, locked.output);
   assert.match(locked.output, /^Another Cairn setup is running\.$/mu);
   assert.ok(locked.output.includes(settingsLock), locked.output);
-  assert.doesNotMatch(locked.output, /local capture: |OFF|configuration_conflict/u);
+  assert.match(locked.output, /Claude Code local capture: on/u);
+  assert.doesNotMatch(locked.output, /Codex local capture: |OFF|configuration_conflict/u);
   assert.ok((await descriptor(f)).clients.claude);
   for (const args of [off, ['uninstall', '--local', '--yes']])
     assert.match(await whileSaving(25, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);

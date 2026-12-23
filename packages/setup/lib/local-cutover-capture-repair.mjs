@@ -8,13 +8,25 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
   { noCapture, reattach = false, pending = false }, context, previousCapture = {}) {
   const settings = await captureSettings(root);
   const executable = join(dirname(executableFor(root, engineId)), 'capture-cli.mjs');
-  const repaired = [], outcomes = [];
+  const repaired = [], outcomes = [], active = new Set();
   const stopped = () => repairing.filter(client => pending && !(noCapture && selected.includes(client)) &&
-    (settings.clients[client]?.enabled || repaired.some(item => item.client === client && item.outcome.status === 'active')) &&
+    (settings.clients[client]?.enabled || active.has(client)) &&
     (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
-  const unfinished = (clients = stopped()) => {
-    if (clients.length) context.write(context.t('local_capture_unsaved', { clients: clients.length > 1
-      ? context.t('shared_clients') : clients[0] === 'claude' ? 'Claude Code' : 'Codex' }));
+  // A tool that waits for the rest of the setup is not said to be on.
+  const say = async complete => {
+    const waiting = complete ? [] : stopped();
+    for (const { client, receipt, outcome } of repaired) {
+      if (outcome.status === 'active' && waiting.includes(client)) continue;
+      if (outcome.status === 'active' && client === 'codex') {
+        outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
+          outcome.request.installation.qualificationConfigPath, context);
+      }
+      const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+      outcomes.push({ client, requested: outcome.status !== 'disabled', failed: outcome.failed,
+        ...showCapture(client, outcome, context, skippedOverLimitRecords) });
+    }
+    if (waiting.length) context.write(context.t('local_capture_unsaved', { clients: waiting.length > 1
+      ? context.t('shared_clients') : waiting[0] === 'claude' ? 'Claude Code' : 'Codex' }));
   };
   for (const client of repairing) {
     const report = selected.includes(client);
@@ -28,25 +40,18 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
         enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
+      if (outcome.status === 'active') active.add(client);
       if (disabled) await disableCapturePreference(root, descriptor, client);
     } catch (error) {
-      if (!report || disabled || ['local_saving_busy', 'codex_lock'].includes(error.key)) { unfinished(); throw error; }
+      if (!report || disabled || ['local_saving_busy', 'codex_lock', 'auth_interrupted'].includes(error.key)) {
+        await say(false).catch(() => {});
+        throw error;
+      }
       outcome = { status: 'blocked', reason: error.reason ?? 'configuration_conflict', failed: true };
     }
     if (report) repaired.push({ client, receipt, outcome });
   }
   // Said last: a tool that is still busy stops the repair of the others too.
-  const failed = repaired.some(({ outcome }) => outcome.failed);
-  for (const { client, receipt, outcome } of repaired) {
-    if (failed && outcome.status === 'active' && stopped().includes(client)) continue;
-    if (outcome.status === 'active' && client === 'codex') {
-      outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
-        outcome.request.installation.qualificationConfigPath, context);
-    }
-    const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    outcomes.push({ client, requested: outcome.status !== 'disabled', failed: outcome.failed,
-      ...showCapture(client, outcome, context, skippedOverLimitRecords) });
-  }
-  if (failed) unfinished();
+  await say(!repaired.some(({ outcome }) => outcome.failed));
   return outcomes;
 }

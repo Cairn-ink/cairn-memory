@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { SetupError } from './errors.mjs';
+import { AuthError, SetupError } from './errors.mjs';
 import { captureTargetFor, cutoverId } from './local-cutover-journal.mjs';
 import { boundedJSON, parseStrictJSON } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
@@ -107,8 +107,10 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
   const turn = async work => {
     const notice = setTimeout(() => context.write(context.t('local_saving_wait', { client: caption(client) })), 2000);
     try {
-      return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); }, { timeoutMs: 45000 });
+      return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); },
+        { timeoutMs: 45000, signal: context.signal });
     } catch (error) {
+      if (context.signal?.aborted) throw new AuthError('interrupted');
       throw error.message === 'state_busy' ? new SetupError('local_saving_busy', 2, { client: caption(client) }) : error;
     } finally { clearTimeout(notice); }
   };
@@ -146,7 +148,7 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
     })).catch(held);
 }
 
-export async function disableActiveCapture(root, maintenance, descriptor, client, { t, write }) {
-  await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, context: { t, write } });
+export async function disableActiveCapture(root, maintenance, descriptor, client, { t, write, signal }) {
+  await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, context: { t, write, signal } });
   write(t('local_capture_status', { client: caption(client), state: 'off', reason: 'off' }));
 }
