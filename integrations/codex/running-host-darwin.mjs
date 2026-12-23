@@ -43,9 +43,9 @@ const VALUES=new Set(['-c','--config','--enable','--disable','-m','--model','-p'
   '--service-tier','--web-search','--approvals-reviewer','--thread-source','--cyber-access-program','--output-schema','--color','-o','--output-last-message']);
 // Options of codex that never have a value. All others at the beginning hide the command.
 const FLAGS=new Set(['--search','--no-daemon','--no-alt-screen','--oss','--yolo','--dangerously-bypass-approvals-and-sandbox','--approve-for-me']);
-const isExec = word => word==='exec' || word==='e';
+export const isExec = word => word==='exec' || word==='e';
 // The position of the first word that is no option, or of the -- that ends them.
-const command = words => {
+export const command = words => {
   let index=0;
   while(words[index]?.startsWith('-') && words[index]!=='--')index+=VALUES.has(words[index])?2:1;
   return index;
