@@ -17,6 +17,9 @@ if (spawnSync('tar', ['-xzf', tgz, '-C', root]).status !== 0) throw new Error('t
 const memory = at('package/bin/memory.mjs'), report = { mode: asked, platform: process.platform, arch: process.arch, node: process.version, steps: [], cases: [] };
 const model = await standIn.model(), service = mode === 'cloud' ? await standIn.cairn() : undefined;
 const env = { HOME: home, CODEX_HOME: codexHome, PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin'].join(':'), TMPDIR: at('tmp'), LANG: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8', TERM: 'xterm-256color',
+  // Whoever closes the terminal while the last reply is still being saved waits about five minutes for the rest of
+  // that conversation, on every system (PROBE_CUT shows it). A small Mac needs more than six seconds for one turn.
+  ...(process.platform === 'darwin' ? { TALK_PAUSE: '14' } : {}),
   npm_config_update_notifier: 'false', npm_config_cache: at('tmp/npm'),
   ...Object.fromEntries(['CAIRN_SETUP_NPM_CACHE', 'CAIRN_SETUP_NPM_OFFLINE'].filter(name => process.env[name]).map(name => [name, process.env[name]])) };
 const clean = text => String(text ?? '').replaceAll(root, '$ROOT').replace(/synthetic-token-[a-f0-9]+/gu, '$TOKEN');
