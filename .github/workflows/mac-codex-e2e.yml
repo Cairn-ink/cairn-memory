@@ -1,8 +1,9 @@
 name: mac codex end to end
-# Two branches, so that the few macOS machines are only asked for when the rest is right.
+# Three branches, so that the few macOS machines are only asked for when the rest is right.
+# The build refuses a temporary folder behind a link, which is what macOS has: it gets another one.
 on:
   push:
-    branches: [ci/mac-codex-linux, ci/mac-codex-mac]
+    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple]
 permissions:
   contents: read
 concurrency:
@@ -48,7 +49,7 @@ jobs:
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
           npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
-          node packages/setup/build-runtime.mjs
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
       - name: run
         run: bash probe/checks/run-list.sh source probe/checks/list.txt ${{ matrix.part }} 4
@@ -86,7 +87,7 @@ jobs:
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
           npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
-          node packages/setup/build-runtime.mjs
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
       - name: packages of the packaging test
         working-directory: source
@@ -103,7 +104,7 @@ jobs:
       fail-fast: false
       max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 2 }}
       matrix:
-        os: ${{ fromJSON(github.ref_name == 'ci/mac-codex-linux' && '["ubuntu-latest"]' || '["macos-15-intel","macos-latest"]') }}
+        os: ${{ fromJSON(github.ref_name == 'ci/mac-codex-linux' && '["ubuntu-latest"]' || github.ref_name == 'ci/mac-codex-mac' && '["macos-15-intel"]' || '["macos-latest"]') }}
         mode: [local, upgrade, cloud]
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -129,7 +130,7 @@ jobs:
           git rev-parse HEAD
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
-          node packages/setup/build-runtime.mjs
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
           (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -1)
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
       - name: programs

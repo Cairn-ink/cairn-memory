@@ -42,7 +42,7 @@ jobs:
         run: |
           npm ci --prefix adapters/mcp | tail -1
           npm ci --prefix adapters/openai | tail -1
-          node packages/setup/build-runtime.mjs
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
       - name: packages of the packaging tests
         if: matrix.list == 'more-a'
         working-directory: source
@@ -97,7 +97,7 @@ jobs:
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
-          node packages/setup/build-runtime.mjs
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
       - name: Fetch the packages that the checks install later without a network
         working-directory: source
         env:
