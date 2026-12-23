@@ -10,6 +10,7 @@ const nativeSettings = (client, env) => async () => join(await clientConfigDirec
   client === 'claude' ? 'settings.json' : 'hooks.json');
 const tools = ['claude', 'codex'];
 const read = root => readDescriptor(root, { allowV2: true });
+const names = (context, clients) => clients.length > 1 ? context.t('shared_clients') : label(clients[0]);
 
 // A paused record will come back on its own. An active upgrade also keeps
 // a copy of that record, but can no longer restore it.
@@ -50,7 +51,8 @@ async function stopTool(root, descriptor, client, receipt, state, context) {
       for (const { binding, path } of await generations(home)) {
         await privateWrite(path, JSON.stringify({ ...binding, phase: 'staged' }) + '\n');
       }
-    }, { timeoutMs: 45000, signal: context.signal });
+    // Ctrl-C ends one wait. The next tool is stopped too when it is not busy.
+    }, context.signal?.aborted ? {} : { timeoutMs: 45000, signal: context.signal });
   } finally { clearTimeout(timer); }
   // Both cleanup paths take the tool lock themselves.
   if (state.legacy) return disableLegacy(root, client, receipt, context);
@@ -68,8 +70,8 @@ async function unfinished(root, descriptor, settings, selected) {
   return pending;
 }
 
-function retry(context, client, scope, recorded) {
-  context.write(context.t(recorded ? 'local_saving_pending' : 'local_saving_not_recorded', { client: label(client) }));
+function retry(context, clients, scope, recorded) {
+  context.write(context.t(recorded ? 'local_saving_pending' : 'local_saving_not_recorded', { client: names(context, [clients].flat()) }));
   context.write.literal('npx @cairn-ink/memory config --local-capture off' + (scope ? ' --client ' + scope : ''));
   return 2;
 }
@@ -143,7 +145,7 @@ export async function turnOffCapture(root, context, { scope, request = false, se
         } catch { failed.push(client); }
       }
       if (pending) throw new SetupError(pending, 2);
-      if (failed.length) return retry(context, failed[0], scope, true);
+      if (failed.length) return retry(context, failed, scope, true);
       if (request && !setup) for (const client of selected) {
         if (descriptor?.clients[client]) showCapture(client, { status: 'disabled' }, context);
       }
@@ -195,7 +197,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
         ...showCapture(client, outcome, { ...context, write, advice }, skippedOverLimitRecords) });
     }
     if (waiting.length)
-      context.write(context.t('local_capture_unsaved', { clients: waiting.length > 1 ? context.t('shared_clients') : label(waiting[0]) }));
+      context.write(context.t('local_capture_unsaved', { clients: names(context, waiting) }));
   };
   for (const client of repairing) {
     const report = selected.includes(client);

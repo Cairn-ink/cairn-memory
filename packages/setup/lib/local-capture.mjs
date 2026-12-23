@@ -172,7 +172,7 @@ export async function captureNotInstalled(root, clients, context) {
   const receipts = (await captureSettings(root)).clients;
   for (const client of clients) {
     const receipt = receipts[client];
-    if (!receipt?.enabled || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
     const record = await legacyCaptureRecord(root, client).catch(() => null);
     if (record === undefined || record && record.phase !== 'active') return true;
   }

@@ -46,6 +46,23 @@ const interrupted = async (f, args, when = 'to finish saving the current message
   const [status] = await once(child, 'close');
   return { status, output, seconds: (performance.now() - pressed) / 1000 };
 };
+// Another process keeps the lock of this tool for so many seconds, or until the command has ended.
+const whileSaving = async (f, client, seconds, command) => {
+  const hook = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { stateLock } = await import(${JSON.stringify(pathToFileURL(join(repo, 'integrations/client/state-lock.mjs')).href)});
+    await stateLock(${JSON.stringify(join(f.root, 'capture', client, '.setup.lock'))}, () => new Promise(resolve => {
+      process.stdout.write('saving');
+      ${seconds ? `setTimeout(resolve, ${seconds * 1000})` : "process.stdin.on('end', resolve).resume()"};
+    }));`], { env: f.env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const finished = once(hook, 'exit');
+  try {
+    assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
+    return await command();
+  } finally {
+    hook.stdin.end();
+    assert.deepEqual(await finished, [0, null]);
+  }
+};
 const ok = (f, args) => {
   const { status, output } = run(f, args);
   assert.equal(status, 0, output);
@@ -276,35 +293,18 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   const f = fixture(t, { claude: true });
   startServer(f, 'first', '0.162.0');
   await currentEngine(f);
-  // The other process keeps the lock for this many seconds, or until the command has ended.
-  const whileSaving = async (seconds, command) => {
-    const hook = spawn(process.execPath, ['--input-type=module', '-e', `
-      const { stateLock } = await import(${JSON.stringify(pathToFileURL(join(repo, 'integrations/client/state-lock.mjs')).href)});
-      await stateLock(${JSON.stringify(join(f.root, 'capture/codex/.setup.lock'))}, () => new Promise(resolve => {
-        process.stdout.write('saving');
-        ${seconds ? `setTimeout(resolve, ${seconds * 1000})` : "process.stdin.on('end', resolve).resume()"};
-      }));`], { env: f.env, stdio: ['pipe', 'pipe', 'inherit'] });
-    const finished = once(hook, 'exit');
-    try {
-      assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
-      return await command();
-    } finally {
-      hook.stdin.end();
-      assert.deepEqual(await finished, [0, null]);
-    }
-  };
   const { migration } = await descriptor(f), settingsLock = join(f.env.CODEX_HOME, 'hooks.json.cairn-local.lock');
   // An engine change that is not finished stops the hooks of both tools.
   const change = join(f.root, '.cutover-' + migration.cutover.id, 'repair.json');
   writeFileSync(change, JSON.stringify({ version: 1, from: migration.targetEngineId, to: migration.targetEngineId }), { mode: 0o600 });
-  const busy = await whileSaving(undefined, () => run(f, setup));
+  const busy = await whileSaving(f, 'codex', undefined, () => run(f, setup));
   assert.equal(busy.status, 2, busy.output);
   assert.match(busy.output, /^Waited 45 seconds, but Codex was still busy, so its saving setting was not\s+changed\. Run the same command again in a moment\.$/mu);
   // Neither a wrong state nor a command without the user's options may be given.
   assert.doesNotMatch(busy.output, /local capture: |OFF|configuration_conflict|^npx @cairn-ink\/memory setup --local$/mu);
   assert.match(busy.output, unsaved('Claude Code and Codex'));
   // Ctrl-C ends the wait at once, and the same command can run again.
-  const cancelled = await whileSaving(undefined, () => interrupted(f, setup));
+  const cancelled = await whileSaving(f, 'codex', undefined, () => interrupted(f, setup));
   assert.equal(cancelled.status, 130, cancelled.output);
   assert.ok(cancelled.seconds < 20, `setup went on for ${cancelled.seconds} seconds`);
   assert.match(cancelled.output, /^Cancelled\.$/mu);
@@ -348,13 +348,45 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   // Turning off is recorded first, so a tool that is still busy only delays the rest.
   const off = [...setup, '--client', 'codex', '--no-capture'];
   for (const command of [() => run(f, off), () => interrupted(f, off)]) {
-    const { status, output, seconds = 0 } = await whileSaving(undefined, command);
+    const { status, output, seconds = 0 } = await whileSaving(f, 'codex', undefined, command);
     assert.equal(status, 2, output);
     assert.ok(seconds < 20, `setup went on for ${seconds} seconds`);
     assert.match(output, /^Conversation saving for Codex could not be turned off yet\. Your choice is\s+saved\./mu);
   }
   for (const args of [off, ['uninstall', '--local', '--yes']])
-    assert.match(await whileSaving(25, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
+    assert.match(await whileSaving(f, 'codex', 25, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
+});
+
+test('Ctrl-C while one tool is busy still turns the other one off', slow, async t => {
+  const f = fixture(t, { claude: true }), off = ['config', '--local-capture', 'off'];
+  startServer(f, 'first', '0.162.0');
+  assert.equal(run(f, setup, previousEngine).status, 0);
+  const phases = () => ['claude', 'codex'].map(client => readJSON(join(f.root, 'capture', client, 'installation.json')).phase);
+  assert.deepEqual(phases(), ['active', 'active']);
+  const { status, output, seconds } = await whileSaving(f, 'claude', undefined, () => interrupted(f, off));
+  assert.equal(status, 2, output);
+  assert.ok(seconds < 20, `the command went on for ${seconds} seconds`);
+  assert.match(output, /^Conversation saving for Claude Code could not be turned off yet\. Your choice is\s+saved\./mu);
+  assert.deepEqual(phases(), ['active', 'disabled']);
+  ok(f, off);
+  assert.deepEqual(phases(), ['disabled', 'disabled']);
+});
+
+test('a tool that waits for its own command does not stop the upgrade', slow, async t => {
+  const f = fixture(t, { claude: true });
+  assert.equal(run(f, [...setup, '--client', 'claude'], previousEngine).status, 0);
+  ok(f, ['config', '--local-capture', 'off', '--client', 'claude']);
+  startServer(f, 'first', '0.162.0');
+  // Saving was turned off before, so the new tool waits until the user turns it on.
+  const added = run(f, [...setup, '--client', 'codex'], previousEngine), turnOn = ['config', '--local-capture', 'on', '--client', 'codex'];
+  assert.equal(added.status, 0, added.output);
+  assert.ok(added.output.includes('npx @cairn-ink/memory ' + turnOn.join(' ')), added.output);
+  const { clients: { codex } } = readJSON(join(f.root, 'capture-settings.json'));
+  assert.deepEqual([codex.enabled, codex.retry], [true, true]);
+  assert.match(ok(f, setup), /Local cutover verified/u);
+  const confirmed = ok(f, confirm);
+  assert.match(confirmed, /Local cutover active/u);
+  assert.doesNotMatch(confirmed, /Codex local capture: on/u);
 });
 
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {

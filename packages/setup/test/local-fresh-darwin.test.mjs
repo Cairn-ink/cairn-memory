@@ -62,12 +62,16 @@ async function firstInstall(t) {
       const result = launch(f, '-c', [command], { node: '/bin/sh', input });
       assert.equal(result.status, 0, result.stderr);
     }
+    function say(text) {
+      writeFileSync(transcript, JSON.stringify({ type: 'user', uuid: randomUUID(), promptSource: 'typed',
+        timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n',
+      { mode: 0o600, flag: 'a' });
+      hook('Stop');
+    }
     // A new transcript appears only after SessionStart, even for a fork.
     hook('SessionStart');
-    writeFileSync(transcript, JSON.stringify({ type: 'user', uuid: randomUUID(), promptSource: 'typed',
-      timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text }] } }) + '\n',
-    { mode: 0o600 });
-    hook('Stop');
+    say(text);
+    return say;
   }
 
   const forgotten = 'Synthetic violet skyway ' + randomUUID();
@@ -129,11 +133,15 @@ async function firstInstall(t) {
   try {
     assert.notEqual(database, original);
     checkStore(database, []);
-    conversation('fork', forgotten);
+    // A fork starts with copied history, which is not saved again. What is said next in it is saved.
+    const say = conversation('fork', forgotten);
     checkStore(database, []);
+    const next = 'Synthetic copper meadow ' + randomUUID();
+    say(next);
+    checkStore(database, [next]);
     const fresh = 'Synthetic amber lighthouse ' + randomUUID();
     conversation('startup', fresh);
-    checkStore(database, [fresh]);
+    checkStore(database, [next, fresh]);
   } finally { stop(); }
 }
 
