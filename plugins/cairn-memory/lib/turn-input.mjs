@@ -36,10 +36,11 @@ export function interjection(record) {
 export function noteQuestions(record, questions) {
   if (record?.type !== "assistant" || record.isSidechain === true || !isText(record.uuid) ||
       !Array.isArray(record.message?.content)) return;
-  for (const block of record.message.content) {
-    if (block?.type === "tool_use" && [MENU, PLAN].includes(block.name) && isText(block.id))
-      questions.set(block.id, { name: block.name, record });
-  }
+  const calls = record.message.content.filter((block) =>
+    block?.type === "tool_use" && [MENU, PLAN].includes(block.name) && isText(block.id));
+  // Should one record hold two of them, their questions still need ids of their own.
+  for (const [index, { id, name, input }] of calls.entries())
+    questions.set(id, { name, input, record, prefix: index === 0 ? "" : `${index + 1}.` });
 }
 
 // One pair for each question that has an answer. The descriptions, the previews
@@ -89,15 +90,16 @@ export function answeredQuestions(record, questions) {
   if (record?.type !== "user" || record.isSidechain === true || !Array.isArray(record.message?.content)) return [];
   const results = record.message.content.filter((block) => block?.type === "tool_result");
   const asked = results.length === 1 ? questions.get(results[0].tool_use_id) : undefined;
-  if (!asked || !isText(record.uuid)) return [];
+  // The answer names the record that asked. It comes once.
+  if (!asked || !isText(record.uuid) || record.isMeta === true || record.sourceToolAssistantUUID !== asked.record.uuid) return [];
+  questions.delete(results[0].tool_use_id);
   const refused = results[0].is_error === true;
   if (!(refused ? decided(record, "reject", "user_reject") : decided(record, "accept", "user_temporary"))) return [];
   const beside = record.message.content.filter((block) => block?.type === "text").map((block) => block.text);
-  const { input } = asked.record.message.content.find((block) => block?.id === results[0].tool_use_id);
   const pairs = asked.name === MENU ? (refused ? [] : menuPairs(record)) :
-    refused ? planSentBack(record, input) : approvedPlan(record, beside);
+    refused ? planSentBack(record, asked.input) : approvedPlan(record, beside);
   return pairs.map(({ part, question, answer }) => [
-    { id: `${asked.record.uuid}:${part}`, role: "assistant", texts: [question], at: asked.record.timestamp },
+    { id: `${asked.record.uuid}:${asked.prefix}${part}`, role: "assistant", texts: [question], at: asked.record.timestamp },
     { id: `${record.uuid}:${part}`, role: "user", texts: answer, at: record.timestamp,
       during_turn: asked.name === MENU ? "choice" : "plan" },
   ]);

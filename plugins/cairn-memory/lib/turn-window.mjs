@@ -22,23 +22,52 @@ const opensTurn = (record) => record.type === "user" && record.isSidechain !== t
   !["tool-result", "compact-summary"].includes(machineUserRecord({ ...record, isMeta: false })) &&
   (record.promptSource !== undefined || record.origin !== undefined || machineUserRecord(record) === null);
 
-/** Where the next turn or a compaction begins in these bytes of a transcript, or undefined. */
-export function nextTurn(bytes) {
+/**
+ * Where the next turn or a compaction begins in these bytes of a transcript, or
+ * undefined. `prompt` names the turn that is ending, whose own first line may
+ * be among them.
+ */
+export function nextTurn(bytes, prompt) {
   for (let at = 0; at < bytes.length;) {
     const newline = bytes.indexOf(0x0a, at);
     const end = newline < 0 ? bytes.length : newline;
     try {
       const record = JSON.parse(bytes.subarray(at, end).toString("utf8"));
-      if (record && (opensTurn(record) || (record.type === "system" && record.subtype === "compact_boundary"))) return at;
+      if (record && ((opensTurn(record) && (prompt === undefined || record.promptId !== prompt)) ||
+          (record.type === "system" && record.subtype === "compact_boundary"))) return at;
     } catch { /* Not a whole record. */ }
     at = end + 1;
   }
+}
+
+/** Recognises an answer without keeping it. */
+export const answerHash = (text) => typeof text === "string" && text.trim() !== ""
+  ? createHash("sha256").update(text.trim()).digest("hex") : undefined;
+
+/** Whether the last thing said in these bytes of a transcript is the answer with this hash. */
+export function endsWithAnswer(bytes, hash) {
+  const parts = [];
+  let message;
+  for (const line of bytes.toString("utf8").split("\n").reverse()) {
+    let record;
+    try { record = JSON.parse(line); } catch { continue; } // Not a whole record.
+    if (!["user", "assistant"].includes(record?.type) || record.isSidechain === true) continue;
+    // One answer can take several records; all of them name the same message.
+    if (record.type === "user" || (parts.length > 0 && record.message?.id !== message)) return false;
+    message = record.message?.id;
+    const { content } = record.message ?? {};
+    parts.unshift(...(typeof content === "string" ? [content] :
+      (Array.isArray(content) ? content : []).filter((block) => block?.type === "text").map(({ text }) => text)));
+    if (answerHash(parts.join("\n")) === hash) return true;
+  }
+  return false;
 }
 
 /**
  * Like `transcriptWindow` with `includeOffsets`, and:
  * - what the person says during a turn, marked `during_turn`;
  * - records from a run that a program started are withheld;
+ * - what a subagent wrote is left out, also when it is in the same file;
  * - `turnState.finished` tells whether the assistant ended the last turn.
  */
 export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}) {
@@ -48,8 +77,10 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
   // it is withheld like the rest, for example the words given to a forget.
   const readDuring = ({ id, role, texts, at, during_turn }) => {
     const own = turnState.ownSkillTurn === true;
-    // Every part is masked, and once more when they are together.
-    const content = redactSecrets(texts.filter((text) => typeof text === "string").map(redactSecrets).join("\n"));
+    // Text that a hook put beside the words of the person is not theirs. Every
+    // part is masked, and once more when they are together.
+    const content = redactSecrets(texts.filter((text) => typeof text === "string").filter((text, index) =>
+      index === 0 || machineUserRecord({ message: { content: text } }) === null).map(redactSecrets).join("\n"));
     const message = read(JSON.stringify({ type: role, uuid: id, timestamp: at, message: { content } }));
     turnState.ownSkillTurn ||= own;
     return message && { ...message, ...(during_turn ? { during_turn } : {}), withheld: message.withheld || own };
@@ -60,7 +91,7 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     nextOffset += Buffer.byteLength(line) + 1;
     let record;
     try { record = JSON.parse(line); } catch { continue; }
-    if (!record || typeof record !== "object") continue;
+    if (!record || typeof record !== "object" || record.isSidechain === true) continue;
     const add = (...found) => messages.push(...found.map((message) => ({ ...message, recordOffset,
       withheld: message.withheld || writtenForProgram(record) || sent.has(message.id) })));
 
@@ -77,7 +108,7 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
       // The question or the answer alone would say something else.
       if (both.every((message) => message && !message.withheld)) add(...both);
     }
-    noteQuestions(record, questions);
+    if (!writtenForProgram(record)) noteQuestions(record, questions);
 
     const message = ["user", "assistant"].includes(record.type) ? read(line) : undefined;
     if (message) {
@@ -87,7 +118,7 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
       if (message.role === "user") sent.add(message.id);
     }
     if (opensTurn(record)) turnState.finished = false;
-    else if (record.type === "assistant" && record.isSidechain !== true)
+    else if (record.type === "assistant")
       turnState.finished = ![undefined, null, "tool_use", "pause_turn"].includes(record.message?.stop_reason);
   }
   return messages;

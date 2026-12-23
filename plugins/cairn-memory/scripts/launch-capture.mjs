@@ -10,6 +10,7 @@ import { resolveClient, parsePairingRecord } from "../lib/pairing.mjs";
 import { readControlState } from "../lib/control-state.mjs";
 import { automaticMemoryEnabled, startedByProgram } from "../lib/automatic-memory.mjs";
 import { dueAuthority, markDue, noteMissed, transcriptSize } from "../lib/capture-due.mjs";
+import { answerHash } from "../lib/turn-window.mjs";
 
 let dataDir;
 let endpoint;
@@ -53,11 +54,13 @@ if (!input) {
   if (!process.stdin.readableEnded) await noteMissed(recordDir).catch(() => {});
   process.exit(0);
 }
-let event, hookName;
+let event, turn;
 try {
   const value = JSON.parse(input);
   event = captureEvent(value);
-  hookName = value.hook_event_name;
+  // Claude Code calls this hook before it has written the answer. A hash of the
+  // answer lets the worker recognise it in the transcript; the text stays there.
+  turn = { hook_event_name: value.hook_event_name, prompt_id: value.prompt_id, answer: answerHash(value.last_assistant_message) };
 } catch {
   process.exit(0);
 }
@@ -72,7 +75,7 @@ const payload = JSON.stringify({
   ...event,
   capture_generation: control.generation,
   turn_size: turnSize,
-  hook_event_name: hookName,
+  ...turn,
 });
 
 try {

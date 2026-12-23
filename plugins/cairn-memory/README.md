@@ -57,7 +57,8 @@ off.
 
 Signing out of Claude Code deletes the token, and signing in again does not bring it back. Claude
 Code then tells you, at most once a day, that conversations are not being saved. Run
-`npx @cairn-ink/memory setup` again and restart Claude Code to turn saving back on.
+`npx @cairn-ink/memory setup` again and restart Claude Code to turn saving back on. Claude Code on the
+web does not show this, because setup cannot run there.
 
 While it is on:
 
@@ -79,7 +80,8 @@ default) over HTTPS. Use `/cairn-memory:pause` and `/cairn-memory:resume` to sto
 and `/cairn-memory:status` to see whether it is on. To skip capture for one session, start Claude
 Code with `CAIRN_MEMORY_CAPTURE=off`. Hooks never block Claude Code: if Cairn is slow or down, the
 turn goes on without memory. A turn that could not be saved is saved with the next turn, or when you
-start a new conversation in the same folder.
+start a new conversation in the same folder, unless you paused memory or changed the account in
+between.
 
 How capture, pause and multi-client pairing work in detail is in
 [Claude plugin details](https://github.com/Cairn-ink/cairn-memory/blob/main/docs/claude-plugin-details.md).

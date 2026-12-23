@@ -1,13 +1,14 @@
 // One save holds one turn: where it ends, what it says about itself, and that a
 // program's run is not saved.
 import assert from 'node:assert/strict';
-import { cp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { chmod, cp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
 import { setPaused } from '../lib/control-state.mjs';
 import { conforms } from '../lib/hosted-contract.mjs';
 import { captureEventId, legacyTranscriptMessages } from '../lib/transcript.mjs';
+import { answerHash } from '../lib/turn-window.mjs';
 import { assistant, bytes, computer, jsonl, now, plugin, recorded, user } from './turn-capture-harness.mjs';
 
 test('every batch is marked, and what the person said during the turn says how', { timeout: 60000 }, async t => {
@@ -208,4 +209,102 @@ test('a question asked before a pause and answered after it is not saved', { tim
   await f.save((await readFile(f.transcript)).length);
   assert.equal(f.bodies.length, 1);
   assert.equal(JSON.stringify(f.bodies).includes('shelf?'), false);
+});
+
+// Claude Code calls its hooks first and writes the last lines of the turn a
+// moment later: 0.1 to 0.2 seconds in 2.1.356.
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('a save waits for the answer that its turn ended with', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  await f.write([user('Synthetic question')]);
+  await f.launch('Stop', undefined, { last_assistant_message: 'Synthetic first half\nand the rest\n' });
+  await pause(700);
+  // One answer in two records, as with every block that Claude Code writes.
+  await f.write(['Synthetic first half', 'and the rest\n'].map(text => { const record = assistant(text); record.message.id = 'synthetic-answer'; return record; }));
+  await f.settled();
+  assert.deepEqual(f.texts(), [['Synthetic question', 'Synthetic first half', 'and the rest']]);
+  assert.equal(f.bodies[0].window.final, true);
+  // An answer that never comes only makes the save late.
+  await f.write([user('Another question')]);
+  await f.save((await readFile(f.transcript)).length, 'Stop', undefined, { answer: answerHash('Never written') });
+  assert.deepEqual(f.texts().at(-1), ['Another question']);
+  // The answer of the turn before does not count, and the next turn ends the wait.
+  const [asked, same] = [user('Same again?'), assistant('Another answer')];
+  await f.write([assistant('Another answer'), asked]);
+  const saving = f.save((await readFile(f.transcript)).length, 'Stop', undefined, { answer: answerHash('Another answer') });
+  await pause(700);
+  await f.write([same, user('The next question')]);
+  await saving;
+  assert.deepEqual(f.texts().at(-1), ['Another answer', 'Same again?', 'Another answer']);
+});
+
+test('a save before a compaction waits until the file is quiet', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  const records = now(recorded['menu-one']), before = records.slice(0, 3);
+  await f.write(before);
+  const saving = f.save(bytes(before), 'PreCompact');
+  // The worker is up: it has just written what it knows about the token.
+  for (let i = 0; i < 4000 && !(await readdir(f.dataDir)).some(name => name.startsWith('credential')); i++) await pause(5);
+  await f.write(records.slice(3, 4));
+  await saving;
+  assert.deepEqual(f.texts(), [['Synthetic words CASE one', 'Synthetic comment 8.', 'Synthetic question 1: which shelf?', 'Upper shelf']]);
+});
+
+test('the first line of the ending turn does not begin the next one', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start();
+  await f.write([user('Quick question', { promptId: 'synthetic-turn' }), assistant('Quick answer'), user('Next question', { promptId: 'synthetic-next' })]);
+  await f.save(0, 'Stop', undefined, { prompt_id: 'synthetic-turn' }); // Everything came after the launcher looked.
+  assert.deepEqual(f.texts(), [['Quick question', 'Quick answer']]);
+});
+
+test('a position that cannot be read just now is not a new conversation', { timeout: 60000, skip: process.getuid?.() === 0 || process.platform === 'win32' }, async t => {
+  const f = await computer(t), path = captureCursorPath(f.dataDir, f.session), length = async () => (await readFile(f.transcript)).length;
+  await f.start();
+  await f.write([user('First question'), assistant('First answer')]);
+  await f.save(await length());
+  const before = await readFile(path, 'utf8');
+  await f.write([user('Second question'), assistant('Second answer')]);
+  await chmod(path, 0);
+  await f.save(await length());
+  await chmod(path, 0o600);
+  assert.equal(await readFile(path, 'utf8'), before);
+  assert.equal(f.bodies.length, 1);
+  assert.equal((await readdir(join(f.dataDir, 'capture-due'))).length, 1, 'still owed');
+  await f.save(await length());
+  assert.deepEqual(f.texts(), [['First question', 'First answer'], ['Second question', 'Second answer']]);
+});
+
+test('a save goes on until its own turn is saved, also when another save fails in between', { timeout: 60000 }, async t => {
+  const f = await computer(t), length = async () => (await readFile(f.transcript)).length;
+  await f.start();
+  const ends = [];
+  for (const name of ['First', 'Second', 'Third']) { await f.write([user(`${name} question`), assistant(`${name} answer`)]); ends.push(await length()); }
+  f.up = false; await f.save(ends[0]); f.up = true; // Its window waits to be repeated.
+  f.bodies.length = 0;
+  // The save of the third turn repeats it. Before it can go on, the save of the
+  // second turn begins its own window, and fails.
+  const mine = new Set();
+  let other, waiting = true;
+  f.before = async (request, text) => {
+    const { remotePort } = request.socket;
+    if (!other) mine.add(remotePort);
+    if (request.url === '/api/memory/capture' && !other) {
+      const asked = new Promise(resolve => { f.asked = resolve; });
+      other = f.save(ends[1]);
+      await asked; // It waits for the conversation's lock now.
+    } else if (other && waiting) {
+      if (!mine.has(remotePort)) { f.asked(); if (request.url === '/api/memory/capture') f.up = false; }
+      else { await other; waiting = false; f.up = true; }
+    }
+  };
+  await f.save(ends[2]);
+  await other;
+  assert.equal(waiting, false, 'the other save came in between');
+  assert.deepEqual(f.texts(), [['First question', 'First answer'], ['Second question', 'Second answer'],
+    ['Second question', 'Second answer'], ['Third question', 'Third answer']]);
+  assert.deepEqual(await readdir(join(f.dataDir, 'capture-due')), []);
 });

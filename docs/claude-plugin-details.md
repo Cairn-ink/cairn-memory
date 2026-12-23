@@ -193,9 +193,11 @@ paired launcher handoffs validate it.
 
 ### What is saved
 
-A save takes one turn: from your message to the end of Claude's answer. It ends there even when you
-have already sent the next message. Before a compaction, Claude Code may ask for a save in the middle
-of a turn; the plugin says so, because the turn is not over.
+A save takes one turn: from your message to the end of Claude's answer. Claude Code asks for the save
+a moment before it writes the end of that answer, so the save waits for it, at most three seconds. It
+ends there even when you have already sent the next message. Before a compaction, Claude Code may ask
+for a save in the middle of a turn; the last request of that save says so, because the turn is not
+over.
 
 | In the conversation | What Cairn gets |
 | --- | --- |
@@ -203,8 +205,8 @@ of a turn; the plugin says so, because the turn is not over.
 | Claude's answer, and what it writes along the way | Claude's words |
 | Text you type while Claude is working | your words |
 | A menu that you answer | the question as Claude's words; the options you chose and what you typed as yours |
-| A plan that you approve | the plan as Claude's words; "Approved." and what you typed as yours |
-| A plan that you send back with a reason | the plan as Claude's words; "Not approved." and your reason as yours |
+| A plan that you approve | the plan as Claude's words; "Approved." (「核准。」 for a plan in Chinese) and what you typed as yours |
+| A plan that you send back with a reason | the plan as Claude's words; "Not approved." (「退回。」 for a plan in Chinese) and your reason as yours |
 
 Not saved: every other tool call and result, the options you did not choose, option descriptions and
 previews, thinking, what a subagent does, and turns that use one of Cairn's own commands. Also not
@@ -212,7 +214,9 @@ saved yet: what you type after another slash command, and the reason you type wh
 ordinary action. Menus and plans need a Claude Code version that records who answered them (seen from
 2.1.307).
 
-Each memory that Cairn adds to a prompt shows the day it was saved, by the calendar of your computer.
+Each memory that Cairn adds to a prompt shows a date: the day it was saved, by the calendar of your
+computer, or in the compact form the day of the conversation it comes from ("undated" when that is
+not known).
 
 ### Runs that a program starts
 
@@ -243,10 +247,12 @@ saves could not start in the last seven days.
 ### When the account changes
 
 What one account could not save is never sent to another one. Every saved position names its account
-by a hash of the endpoint and token (native Windows from 0.3.14, every system from 0.3.15). When you
-restart Claude Code under another account and resume a conversation, Cairn goes on from the end of
-its transcript, so your next turn is the first one that the new account gets. If the start hook could
-not record that, the first save does it, and that turn is skipped too.
+by a hash of the endpoint and token (native Windows from 0.3.14, every system from 0.3.15). A position
+from an earlier version belongs to the account that uses it first. When you restart Claude Code under
+another account and resume a conversation, Cairn goes on from the end of its transcript, so your next
+turn is the first one that the new account gets. If the start hook could not record that, for example
+on a very busy computer, your next message does. If that fails too, the save does it, and the turn
+that is just ending is skipped as well.
 
 Cairn sees only the token. A new token of the same account, for example after you signed out of
 Claude Code and ran setup again, counts as another account: turns that were not saved before stay

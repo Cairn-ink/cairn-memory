@@ -1905,8 +1905,13 @@ not reuse of these six.
   plans were checked with Claude Code 2.1.356 in the terminal, in the VS Code
   extension and in runs that a program starts. A menu or plan counts only when
   the record names the person as the one who decided. Versions up to 2.1.286 do
-  not write that; there these answers are not saved. If a later version changes
-  the format, they are left out without a message until the plugin is updated.
+  not write that; there these answers are not saved. If a later version writes
+  the answers in another way, they are left out without a message until the plugin
+  is updated.
+- **The end of the answer.** Claude Code asks for the save up to a quarter of a
+  second before it writes the last lines of the turn. The save waits for them, at
+  most three seconds. A version that does not name its last answer to hooks is not
+  waited for; there the answer can still come with the next turn.
 - **Not saved:** what you type after a slash command, and the reason you type
   when you refuse an ordinary action.
 - **A pause between a question and its answer** leaves out both.

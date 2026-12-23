@@ -36,6 +36,7 @@ export async function computer(t, { portable = false } = {}) {
     let text = '';
     for await (const chunk of request) text += chunk;
     f.requests += 1;
+    await f.before?.(request, text);
     if (f.offline) { response.destroy(); return; }
     response.setHeader('content-type', 'application/json');
     if (request.url === '/api/memory/pause-state') { response.end('{"paused":false,"generation":0,"enforced":true}'); return; }
@@ -64,10 +65,10 @@ export async function computer(t, { portable = false } = {}) {
     start: (source = 'startup', env) => run('hook.mjs', ['start-boundary'], { hook_event_name: 'SessionStart', source }, env),
     ask: (env, more) => run('hook.mjs', ['recall'], { hook_event_name: 'UserPromptSubmit', prompt: 'Synthetic prompt', ...more }, env),
     write: records => appendFile(transcript, jsonl(records)),
-    launch: (hook_event_name = 'Stop', env) => run('launch-capture.mjs', [], { hook_event_name }, env),
+    launch: (hook_event_name = 'Stop', env, more) => run('launch-capture.mjs', [], { hook_event_name, ...more }, env),
     // What the launcher hands to its worker, which can start much later.
-    save: async (turn_size, hook_event_name = 'Stop', env) => run('hook.mjs', ['capture-detached'],
-      { capture_generation: await f.generation(), turn_size, hook_event_name }, env),
+    save: async (turn_size, hook_event_name = 'Stop', env, more) => run('hook.mjs', ['capture-detached'],
+      { capture_generation: await f.generation(), turn_size, hook_event_name, ...more }, env),
     generation: () => readFile(join(dataDir, 'control.json'), 'utf8').then(text => JSON.parse(text).generation, () => 'initial'),
     state: async () => JSON.parse(await readFile(captureCursorPath(dataDir, f.session), 'utf8')),
     texts: () => f.bodies.map(body => body.messages.map(({ content }) => content)),

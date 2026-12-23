@@ -98,7 +98,7 @@ const {
   writeCaptureCursor,
 } = await import("../lib/capture-cursor.mjs");
 const { captureEventId, transcriptWindow } = await import("../lib/transcript.mjs");
-const { nextTurn, turnWindow } = await import("../lib/turn-window.mjs");
+const { endsWithAnswer, nextTurn, turnWindow } = await import("../lib/turn-window.mjs");
 const { dueAuthority, dueSaves, dueSession, markDue, missedSaves, settleDue } = await import("../lib/capture-due.mjs");
 const { installId } = await import("../lib/identity.mjs");
 const {
@@ -486,6 +486,17 @@ async function captureMarkers(path, { strict = false } = {}) {
   }
 }
 
+// Everything one conversation recorded. A file that cannot be read just now is an
+// error: it must never pass for a conversation without a record.
+async function sessionState(path) {
+  try {
+    const state = JSON.parse(await readFile(path, "utf8"));
+    return state && typeof state === "object" && !Array.isArray(state) ? state : {};
+  } catch (error) {
+    if (error.code !== undefined && error.code !== "ENOENT") throw error;
+    return {}; // Missing or damaged: nothing in it counts.
+  }
+}
 
 function markersFromState(state) {
   if (!state || typeof state !== "object" || Array.isArray(state)) return {};
@@ -596,20 +607,30 @@ async function startCapture(hookInput) {
   if (!event) return;
   const statePath = captureCursorPath(dataDir, event.session_id);
   const account = await positionAccount();
+  const existing = await captureMarkers(statePath, { strict: true });
   // Resume/compact need no write under the same account. In particular, never
   // queue behind a capture holding this lock across its network request.
-  const existing = await captureMarkers(statePath, { strict: true });
-  if (!underOtherAccount(existing, account) &&
-      (existing.startOffset !== undefined || existing.startPending || await readCaptureCursor(statePath))) return;
+  const same = account.hostedAccount === undefined || existing.hostedAccount === account.hostedAccount;
+  if (await readCaptureCursor(statePath) && same) return;
+  if (same && (existing.startOffset !== undefined || existing.startPending)) return;
   await withFileLock(`${statePath}.lock`, async () => {
     const cursor = await readCaptureCursor(statePath);
     let markers = await captureMarkers(statePath, { strict: true });
     // What another account could not save ends here: this one starts afresh.
     const moved = underOtherAccount(markers, account);
     if (moved) markers = {};
-    // An EOF observed after a prompt or capture is not a start boundary.
-    else if (cursor || markers.startOffset !== undefined || markers.firstPromptAt || markers.captureSeen ||
-        markers.startPending) return;
+    else {
+      // A record from before 0.3.15 names no account. From now on it is this one's,
+      // even if none of its saves gets through, so that a later change is noticed.
+      const state = await sessionState(statePath);
+      if (markers.hostedAccount !== account.hostedAccount && Object.keys(state).length > 0) {
+        await writeLocalActiveStartBoundary(statePath, () => ({ ...state, ...account }));
+        return;
+      }
+      // An EOF observed after a prompt or capture is not a start boundary.
+      if (cursor || markers.startOffset !== undefined || markers.firstPromptAt || markers.captureSeen) return;
+      if (markers.startPending) return;
+    }
     // A missing transcript can still establish when this session was born.
     // Keep it cursor-free so capture must exclude any later copied prefix.
     let size;
@@ -627,31 +648,53 @@ async function startCapture(hookInput) {
       return;
     }
     checkStartBoundary();
-    // Existing transcripts retain their local-only birth authority. Measure EOF
-    // under the control lock, after reading the generation: any later rotation
-    // needs this lock, so text appended before it is behind the cursor and text
-    // appended after it finds the cursor stale.
-    await writeLocalActiveStartBoundary(statePath, async ({ generation }) => {
-      const size = await stat(event.transcript_path).then(info => info.size, error => {
-        if (error.code === "ENOENT") return undefined;
-        throw error;
-      });
-      if (size === undefined) return;
-      const tail = size === 0 ? Buffer.alloc(0) : await readSlice(event.transcript_path, size - 1, size);
-      checkStartBoundary();
-      return {
-        offset: size, generation, discardUntilNewline: size > 0 && tail[0] !== 0x0a,
-        ...markers, startOffset: size, startedAt: observedAt, ...account,
-      };
-    });
+    await beginAtEnd(statePath, event.transcript_path, markers, account);
   }, { tryOnly: true });
+}
+
+// Existing transcripts retain their local-only birth authority. Measure EOF
+// under the control lock, after reading the generation: any later rotation
+// needs this lock, so text appended before it is behind the cursor and text
+// appended after it finds the cursor stale.
+const beginAtEnd = (statePath, transcriptPath, markers, account) =>
+  writeLocalActiveStartBoundary(statePath, async ({ generation }) => {
+    const size = await stat(transcriptPath).then(info => info.size, error => {
+      if (error.code === "ENOENT") return undefined;
+      throw error;
+    });
+    if (size === undefined) return;
+    const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
+    checkStartBoundary();
+    return {
+      offset: size, generation, discardUntilNewline: size > 0 && tail[0] !== 0x0a,
+      ...markers, startOffset: size, startedAt: observedAt, ...account,
+    };
+  });
+
+// A save that comes late finds its turn behind the position, which can belong to
+// another account by then. It has nothing to say about that position any more.
+const comesLate = ({ offset }, turnEnd, size) => turnEnd !== undefined && offset >= turnEnd && offset <= size;
+
+// A save notes a change of account before it asks the network for anything. If it
+// fails there, what was typed under this account is not left for the other one.
+async function leaveOtherAccount(statePath, transcriptPath, turnEnd) {
+  const account = await positionAccount();
+  const known = await sessionState(statePath).catch(() => undefined);
+  if (known && !underOtherAccount(known, account)) return;
+  const acquired = await withFileLock(`${statePath}.lock`, async () => {
+    const state = await sessionState(statePath);
+    if (!underOtherAccount(state, account) || comesLate(state, turnEnd, (await stat(transcriptPath)).size)) return;
+    if (!await beginAtEnd(statePath, transcriptPath, {}, account)) throw new Error("capture_busy");
+  });
+  if (!acquired) throw new Error("capture_busy");
 }
 
 async function recordFirstPrompt(hookInput) {
   const sessionId = optionalHostSessionId(hookInput?.session_id);
   if (!dataDir || sessionId === undefined) return;
   const path = captureCursorPath(dataDir, sessionId);
-  if ((await captureMarkers(path)).firstPromptAt !== undefined) return;
+  const known = await captureMarkers(path), account = await positionAccount();
+  if (known.firstPromptAt !== undefined && !underOtherAccount(known, account)) return;
   // One try-only acquisition serializes marker publication with all cursor
   // writers. A contended first capture retains initial:true; never wait for it.
   // All work follows the recall fetch/decision, so none adds prefetch I/O.
@@ -659,6 +702,13 @@ async function recordFirstPrompt(hookInput) {
     let current = {};
     try { current = JSON.parse(await readFile(path, "utf8")); }
     catch (error) { if (error.code !== "ENOENT") throw error; }
+    // The start of this session could not note that the account changed. This
+    // prompt is not in the transcript yet, so everything there is older.
+    if (underOtherAccount(current ?? {}, account)) {
+      await beginAtEnd(path, hookInput.transcript_path, {}, account);
+      current = await sessionState(path);
+      if (underOtherAccount(current, account)) return;
+    }
     if (!current || typeof current !== "object" || Array.isArray(current) || Object.hasOwn(current, "firstPromptAt")) return;
     // A later prompt cannot retroactively classify bytes from an earlier capture.
     if (current.captureSeen === true) return;
@@ -682,7 +732,7 @@ async function recordFirstPrompt(hookInput) {
       if (tagged) return;
       checkRecall();
     }
-    await writeCaptureCursor(path, { ...await positionAccount(), ...current, firstPromptAt: observedAt });
+    await writeCaptureCursor(path, { ...account, ...current, firstPromptAt: observedAt });
   }, { tryOnly: true });
 }
 
@@ -741,28 +791,49 @@ async function capture(hookInput, requestedGeneration) {
   if (!event) return;
   const compacting = hookInput.hook_event_name === "PreCompact";
   if (requestedGeneration === undefined) { await captureSession(event, undefined, { compacting }); return; }
-  const turnEnd = await endOfTurn(event.transcript_path, hookInput.turn_size).catch(() => undefined);
+  const turnEnd = await endOfTurn(event.transcript_path, hookInput).catch(() => undefined);
   const end = await markDue(credentialDir, event,
     dueAuthority(requestedGeneration, await accountFingerprint()), turnEnd).catch(() => undefined);
   await makeUp(event, requestedGeneration, { turnEnd, compacting });
   if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end);
 }
 
+// Claude Code calls its hooks first and writes the last lines of the turn up to a
+// quarter of a second later. A save waits for them, or the answer would be missing.
+const LAST_LINES_MS = 3_000, LAST_LINES_POLL_MS = 50, LAST_LINES_QUIET_MS = 300, ANSWER_BYTES = 1_048_576;
+
 // Where the turn ends that this save is for. The next one can begin while the
 // save is still starting, and its first lines belong to its own save. The
-// launcher may have measured the transcript before the last lines of this one.
-async function endOfTurn(path, measured) {
+// launcher measured the transcript before the last lines of this one.
+async function endOfTurn(path, { turn_size: measured, prompt_id: prompt, answer, hook_event_name: hook }) {
   if (!Number.isSafeInteger(measured) || measured < 0) return undefined;
-  const { size } = await stat(path);
-  if (size <= measured) return size;
-  return measured + (nextTurn(await readSlice(path, measured, size)) ?? size - measured);
+  const started = performance.now();
+  for (let size, grown;; await new Promise((resolve) => setTimeout(resolve, LAST_LINES_POLL_MS))) {
+    const { size: length } = await stat(path);
+    if (length !== size) {
+      size = length;
+      grown = performance.now();
+      const next = size > measured ? nextTurn(await readSlice(path, measured, size), prompt) : undefined;
+      if (next !== undefined) return measured + next;
+      if (answer && endsWithAnswer(await readSlice(path, Math.max(0, size - ANSWER_BYTES), size), answer)) return size;
+    }
+    // Before a compaction no answer is named: there the file has to be quiet. An
+    // older Claude Code names none at all, and its save starts at once as before.
+    const quiet = performance.now() - grown >= LAST_LINES_QUIET_MS;
+    if (hook === "PreCompact" ? quiet : !answer) return size;
+    if (performance.now() - started >= LAST_LINES_MS) return size;
+  }
 }
 
 // Returning means that everything asked for was saved, or refused for good. A
 // failure throws, and the due record stays for the next turn or session start.
+const MAKE_UP_WINDOWS = 8;
 async function makeUp(event, generation, range) {
   // A retry repeats exactly the window that failed; what came after it follows.
-  if (await captureSession(event, generation, range)) await captureSession(event, generation, range);
+  // Another save can freeze its own window in between, so this can take several.
+  for (let windows = 1; await captureSession(event, generation, range); windows += 1) {
+    if (windows === MAKE_UP_WINDOWS) throw new Error("capture_behind");
+  }
 }
 
 // How long a normal save may still be on its way before status calls it owed.
@@ -812,6 +883,8 @@ async function captureOwed(hookInput) {
 
 // Returns true when it finished an earlier window and the transcript has more.
 async function captureSession(event, requestedGeneration, range = {}) {
+  const statePath = captureCursorPath(dataDir, event.session_id);
+  if (range.dueEnd === undefined) await leaveOtherAccount(statePath, event.transcript_path, range.turnEnd);
   let hosted;
   if (hostedConfig) {
     // Initial observation and rotation share the existing observation duration.
@@ -831,7 +904,6 @@ async function captureSession(event, requestedGeneration, range = {}) {
     (requestedGeneration !== undefined && requestedGeneration !== control.generation)
   ) return;
 
-  const statePath = captureCursorPath(dataDir, event.session_id);
   let more;
   const acquired = await withFileLock(`${statePath}.lock`, async () => {
     more = await captureLocked(event, statePath, control.generation, hosted, range);
@@ -863,7 +935,11 @@ async function readSlice(path, offset, size) {
 
 async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd, turnEnd, compacting }) {
   const transcriptPath = hookInput.transcript_path;
+  // Read all Claude-only metadata together under the session capture lock.
+  const captureExtension = await sessionState(statePath);
   let cursor = await readCaptureCursor(statePath);
+  if (!cursor && Number.isSafeInteger(captureExtension.offset) && captureExtension.offset >= 0)
+    throw new Error("capture_state_unreadable");
   const portable = Boolean(hosted) && portableHosted();
   const account = hosted ? await positionAccount() : {};
   const writeCursor = (path, value) => {
@@ -873,20 +949,15 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       ...(portable ? { hostedGeneration: hosted.generation, hostedTarget: hostedTargetId(hostedConfig) } : {}),
       ...account });
   };
-  // Read all Claude-only metadata together under the session capture lock.
-  let captureExtension = {};
-  try {
-    const extension = JSON.parse(await readFile(statePath, "utf8"));
-    if (extension && typeof extension === "object" && !Array.isArray(extension)) captureExtension = extension;
-  } catch { /* Missing/corrupt extensions carry no verified authority. */ }
   const { ownSkillTurn, windowInitial, windowMarked, windowBoundary, hostedGeneration, hostedTarget,
     ...markers } = markersFromState(captureExtension);
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
   if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
-  // This pre-decision marker must preserve authority, never refresh it.
+  // This pre-decision marker must preserve authority, never refresh it. A record
+  // without an account is this one's from here on, whatever becomes of the save.
   if (!markers.captureSeen) {
     markers.captureSeen = true;
-    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...markers,
+    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...account, ...markers,
       ...(Object.hasOwn(captureExtension, 'hostedGeneration') ? { hostedGeneration: captureExtension.hostedGeneration } : {}),
       ...(Object.hasOwn(captureExtension, 'hostedTarget') ? { hostedTarget: captureExtension.hostedTarget } : {}),
       ...(ownSkillTurn === true ? { ownSkillTurn: true } : {}),
@@ -920,6 +991,7 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   ) {
     // Only the session's own save may move its position past unknown text.
     if (dueEnd !== undefined) return;
+    if (underOtherAccount(markers, account) && cursor && comesLate(cursor, turnEnd, size)) return;
     const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
     await writeCursor(statePath, {
       ...markers,

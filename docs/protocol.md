@@ -555,8 +555,9 @@ Capture clients may supply these optional time and window fields:
   question and the plan come just before the answer, as assistant messages without
   a mark.
 - `window.marked: true` says that the client sets those marks. It is on every
-  request of such a client, also when nothing in it is marked. In a window without
-  it, a user message can be either.
+  request of such a client, also when nothing in it is marked. The one exception is
+  a request that repeats a save which an earlier version of the client began. In a
+  window without it, a user message can be either.
 - `boundary: "PreCompact"` on a window's last request says that the save was made
   before a compaction, in the middle of a turn. `window.final: true` then ends the
   save and not the turn.
@@ -565,7 +566,7 @@ Claude sets `initial` when the range began without a cursor or a SessionStart
 byte boundary, including when only a first-prompt time was available. A synchronous
 local SessionStart handler records EOF under one nonblocking capture-lock attempt,
 with a two-second host timeout; telemetry remains asynchronous. An existing cursor
-or start boundary returns without acquiring the lock. An existing empty file
+or start boundary of the same account returns without acquiring the lock. An existing empty file
 starts at zero, while a missing transcript leaves the boundary unknown. A prompt
 marker or any earlier capture attempt prevents a late start from claiming EOF.
 Even an empty capture persists `captureSeen`, without creating a trusted byte

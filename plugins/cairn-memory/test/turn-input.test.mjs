@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { transcriptWindow } from '../lib/transcript.mjs';
-import { nextTurn, turnWindow } from '../lib/turn-window.mjs';
+import { answerHash, endsWithAnswer, nextTurn, turnWindow } from '../lib/turn-window.mjs';
 
 const read = name => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8');
 const recorded = {};
@@ -15,7 +15,7 @@ const copy = name => structuredClone(recorded[name]);
 const jsonl = records => records.map(record => JSON.stringify(record) + '\n').join('');
 const window = (records, options) => turnWindow(jsonl(records), 'synthetic-session', options);
 const sent = (records, options) => window(records, options).filter(message => !message.withheld);
-const said = records => sent(records).filter(message => message.during_turn || /:(?:\d+|plan)$/.test(message.id))
+const said = records => sent(records).filter(message => message.during_turn || /:(?:\d+\.)?(?:\d+|plan)$/.test(message.id))
   .map(({ role, content, during_turn }) => [role, during_turn, content]);
 const answerOf = records => records.find(record => record.toolUseResult?.answers);
 const user = (content, extra = {}) => ({ type: 'user', uuid: `synthetic-${Math.random()}`, promptSource: 'typed',
@@ -93,6 +93,53 @@ test('a menu that is written in another way is left out', () => {
   const other = copy('plan-yes');
   for (const { message } of other) for (const block of Array.isArray(message.content) ? message.content : []) if (block.name) block.name = 'Bash';
   assert.deepEqual(said(other), []);
+});
+
+test('question and answer must belong together', () => {
+  const answers = { 'menu-one': record => record.toolUseResult?.answers, 'plan-feedback': record => record.toolUseResult?.plan, 'plan-change': record => record.userFeedback };
+  for (const [name, is] of Object.entries(answers)) {
+    const altered = edit => { const records = copy(name); edit(records.find(is), records); return said(records); };
+    assert.equal(altered(() => {}).length, 2, `${name}: control`);
+    assert.deepEqual(altered(record => { record.sourceToolAssistantUUID = 'synthetic-other'; }), [], `${name}: another record asked`);
+    assert.deepEqual(altered(record => { delete record.sourceToolAssistantUUID; }), [], `${name}: nobody asked`);
+    assert.deepEqual(altered(record => { record.isMeta = true; }), [], `${name}: written by Claude Code itself`);
+    // A program asked, and the person took the conversation over.
+    assert.deepEqual(altered((record, records) => { records.find(({ uuid }) => uuid === record.sourceToolAssistantUUID).entrypoint = 'sdk-cli'; }), [], `${name}: a program asked`);
+    // The same answer twice is one answer.
+    const twice = copy(name), at = twice.findIndex(is);
+    twice.splice(at + 1, 0, { ...twice[at], uuid: 'synthetic-again' });
+    assert.deepEqual(said(twice), expected[name], `${name}: once`);
+  }
+});
+
+test('two menus in one record have ids of their own', () => {
+  const records = copy('menu-one'), answer = answerOf(records), asked = records.find(({ uuid }) => uuid === answer.sourceToolAssistantUUID);
+  const [call] = asked.message.content.filter(({ type }) => type === 'tool_use');
+  asked.message.content.push({ ...call, id: 'synthetic-second-call' });
+  const second = structuredClone(answer);
+  second.uuid = 'synthetic-second-answer';
+  second.message.content[0].tool_use_id = 'synthetic-second-call';
+  records.splice(records.indexOf(answer) + 1, 0, second);
+  assert.equal(said(records).length, 4);
+  assert.equal(new Set(sent(records).map(({ id }) => id)).size, sent(records).length);
+});
+
+test('what a hook puts beside the words of the person is not theirs', () => {
+  const plan = copy('plan-feedback');
+  plan.find(({ toolUseResult }) => toolUseResult?.plan).message.content.at(-1).text = '<user-prompt-submit-hook>synthetic context';
+  assert.deepEqual(said(plan)[1], ['user', 'plan', 'Approved.']);
+  const typed = copy('between');
+  typed.find(({ type }) => type === 'attachment').attachment.prompt = [{ type: 'text', text: 'my words' }, { type: 'text', text: '<system-reminder>synthetic</system-reminder>' }];
+  assert.deepEqual(said(typed), [['user', 'interjection', 'my words']]);
+});
+
+test('what a subagent wrote is left out and changes nothing', () => {
+  const records = copy('menu-one');
+  const inside = [user('Synthetic task', { isSidechain: true }), { type: 'assistant', uuid: 'synthetic-inside', isSidechain: true, message: { content: 'Synthetic side answer' } }];
+  assert.deepEqual(sent([...records, ...inside]), sent(records));
+  // It does not end one of our own skills either.
+  const skill = user('<command-name>/cairn-memory:forget</command-name>', { promptSource: undefined });
+  assert.deepEqual(sent([skill, ...inside, { type: 'assistant', uuid: 'synthetic-forgotten', message: { content: 'Forgotten.' } }]), []);
 });
 
 test('a question goes with its answer, or not at all', () => {
@@ -236,6 +283,30 @@ test('the next turn begins with a message or with what woke the assistant', () =
     user('<local-command-stdout>x</local-command-stdout>', { promptSource: undefined, origin: undefined }),
     recorded['menu-one'].find(({ toolUseResult }) => toolUseResult), { type: 'system', subtype: 'turn_duration' }, 'null', '7', '{"type":'])
     assert.equal(at(record), undefined, JSON.stringify(record));
+});
+
+test('the first line of the ending turn is told by its prompt', () => {
+  const at = (prompt, ...records) => nextTurn(Buffer.from(jsonl(records)), prompt);
+  const own = user('mine', { promptId: 'synthetic-mine' }), next = user('next', { promptId: 'synthetic-next' });
+  const length = Buffer.byteLength(jsonl([own]));
+  assert.deepEqual([at('synthetic-mine', own), at('synthetic-mine', own, next), at(undefined, own, next), at('synthetic-mine', user('older'))],
+    [undefined, length, 0, 0]);
+});
+
+test('the answer is recognised by its hash only when it is the last thing said', () => {
+  const said = (text, id = 'synthetic-answer', extra) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] }, ...extra });
+  const ends = (records, text = 'Synthetic answer') => endsWithAnswer(Buffer.from(jsonl(records)), answerHash(text));
+  assert.equal(answerHash('  '), undefined); assert.equal(answerHash(undefined), undefined); assert.equal(answerHash({}), undefined);
+  assert.equal(ends([user('q'), said(' Synthetic answer\n')]), true);
+  assert.equal(ends([user('q'), said('Synthetic answer'), { type: 'system', subtype: 'turn_duration' }, { type: 'attachment' }]), true);
+  assert.equal(ends([user('q'), said('one'), said('two')], 'one\ntwo'), true);
+  assert.equal(ends([user('q'), said('one', 'a'), said('two', 'b')], 'one\ntwo'), false);
+  assert.equal(ends([user('q'), said('Synthetic answer'), user('q2')]), false, 'the turn before');
+  assert.equal(ends([user('q'), said('Synthetic answer'), said('side', 's', { isSidechain: true })]), true);
+  assert.equal(ends([]), false);
+  const half = Buffer.from(jsonl([user('q'), said('Synthetic answer')]));
+  assert.equal(endsWithAnswer(half.subarray(0, -5), answerHash('Synthetic answer')), false, 'half a line');
+  assert.equal(endsWithAnswer(half.subarray(20), answerHash('Synthetic answer')), true, 'a cut-off beginning');
 });
 
 test('whether the assistant ended the turn', () => {
