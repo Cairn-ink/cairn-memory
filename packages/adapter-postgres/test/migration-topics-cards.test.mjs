@@ -189,13 +189,16 @@ test("Postgres topics and cards match the hosted schema and record migrations on
   const hostedCatalog = await readStoreCatalog(hosted.pool);
   const hostedIndex = await readOldestIndex(hosted.pool);
   assert.deepEqual([...new Set(hostedCatalog.map((entry) => entry.split("\t", 1)[0]))], tables);
+  // The migrations add the title and the body of a card as they were written.
+  const migratedCatalog = [...hostedCatalog,
+    "document_cards\tcolumn\twritten_body\ttext NULL", "document_cards\tcolumn\twritten_title\ttext NULL"].sort();
 
   await applyMigrations(hosted.source, hosted.migrations);
   assert.deepEqual(await readOldestIndex(hosted.pool), hostedIndex);
   assert.equal((await readOldestIndex(fresh.pool)).definition, hostedIndex.definition);
 
   for (const { pool, source, migrations } of [fresh, hosted]) {
-    assert.deepEqual(await readStoreCatalog(pool), hostedCatalog);
+    assert.deepEqual(await readStoreCatalog(pool), migratedCatalog);
     const { rows: applied } = await pool.query(readLedger);
     assert.deepEqual(applied.map(({ id }) => id), migrations.map(({ id }) => id));
     assert.ok(applied.every(({ applied_at }) => applied_at));
@@ -203,7 +206,7 @@ test("Postgres topics and cards match the hosted schema and record migrations on
     const index = await readOldestIndex(pool);
     await applyMigrations(source, migrations);
     assert.deepEqual((await pool.query(readLedger)).rows, applied);
-    assert.deepEqual(await readStoreCatalog(pool), hostedCatalog);
+    assert.deepEqual(await readStoreCatalog(pool), migratedCatalog);
     assert.deepEqual(await readOldestIndex(pool), index);
   }
 });
