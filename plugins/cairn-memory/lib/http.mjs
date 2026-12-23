@@ -4,7 +4,7 @@ import { lstat, mkdir, realpath, open, rename, unlink } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { normalizeEndpoint } from "./config.mjs";
-import { notifyWrite } from "./private-state.mjs";
+import { notifyWrite, sameFile } from "./private-state.mjs";
 import { withFileLock } from "./file-lock.mjs";
 import { conforms, utcInstant, classifyHostedReply, parseSessionStartRequest, optionalHostSessionId }
   from "./hosted-contract.mjs";
@@ -72,7 +72,7 @@ async function gateRead(path) {
     catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
     try {
       const after = await file.stat();
-      if (after.ino !== before.ino || after.dev !== before.dev) continue;
+      if (!sameFile(before, after)) continue;
       if (after.size > 64 * 1024) throw new Error("quota_state_invalid");
       return await file.readFile("utf8");
     } finally { await file.close(); }
