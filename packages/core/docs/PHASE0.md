@@ -2096,8 +2096,10 @@ whole date that directly follows an opening bracket, with its time. The end of
 a range is left out too if no other digits follow it: in
 `(2026-12-24 - 23 456 789)`, 23 is the start of a phone and not a day. Of the
 digits next to such a date, seven or more in a row stay masked and fewer are
-kept. Everything else is as in version 1. A memory that was stored with
-`[REDACTED]` is not changed.
+kept. Eight digits without separators, as in `(20261224)`, and a date before an
+extension are masked as in version 1, because a phone can look the same.
+Everything else is as in version 1. A memory that was stored with `[REDACTED]`
+is not changed.
 
 **Forgetting.** A memory from before this change is known by its version 1
 spelling only, so:

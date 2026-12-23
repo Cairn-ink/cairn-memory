@@ -177,13 +177,13 @@ const COUNTING_GROUPS = /^[0-9０-９]{1,2}(?: +[0-9０-９]{1,2}){3,}$/u;
 const WHOLE_LITERAL = new RegExp(LITERAL_TOKEN, "iyu");
 const AFTER_PHONE = new RegExp(`${CLOSE}?(?:${EXTENSION})`, "iyu");
 // Version 1 takes the opening bracket before a whole date for the start of a phone, or for a part of one.
+// Eight digits without separators are no date here, because a phone can look the same.
 // Only the first date and its time may stand before a phone. In every longer form the last digits could be the first ones of
 // the phone, as in "2026-12-24 - 23 456 789", so no other digits may follow.
 const LAST_DIGITS = `(?!(?:\\s|${TIGHT}|[~～〜至到+＋]|to)*${OPEN}?${DIGIT})`;
-const DATE_END = `${CALENDAR_END}(?!${EXTENSION})`;
+const DATE_END = `${CALENDAR_END}(?!${CLOSE}?${EXTENSION})`;
 const WHOLE_DATE = `(?:${DATE_SEPARATORS.map(separator => `(?:[1１][7-9７-９]|[2２][01０１])${DIGIT}{2}${separator}${MONTH}${separator}${DAY}|` +
-  `(?:${MONTH}${separator}${DAY}|${DAY}${separator}${MONTH})${separator}${YEAR}`).join("|")}|[1１]${DIGIT}{2}${SLASH}${MONTH_DAY}|` +
-  `${YEAR}(?:[0０][1-9１-９]|[1１][0-2０-２])(?:[0０][1-9１-９]|[12１２][0-9０-９]|[3３][01０１]))`;
+  `(?:${MONTH}${separator}${DAY}|${DAY}${separator}${MONTH})${separator}${YEAR}`).join("|")}|[1１]${DIGIT}{2}${SLASH}${MONTH_DAY})`;
 const WHOLE_CLOCK = `${DIGIT}{1,2}${COLON}${DIGIT}{2}(?:${COLON}${DIGIT}{2})?`;
 const CLOCK_AFTER_DATE = `(?:(?:T|${SPACE})${WHOLE_CLOCK})?`;
 const CLOCKS_AFTER_DATE = `(?:(?:T|${SPACE})${WHOLE_CLOCK}(?:${RANGE}${WHOLE_CLOCK}|Z|${SIGN}${DIGIT}{2}${COLON}?${DIGIT}{2})?)?`;
@@ -196,7 +196,8 @@ const DATE_IN_BRACKETS = `${OPEN}(?:(?:${[
   `${MONTH_YEAR}${RANGE}${MONTH_YEAR}`,
 ].join("|")})${CLOCKS_AFTER_DATE}${LAST_DIGITS}${DATE_END}|(?:${WHOLE_DATE}${CLOCK_AFTER_DATE}|${MONTH_DAY_BEFORE_DATE_OR_PHONE})${DATE_END})`;
 const DATES_IN_BRACKETS = new RegExp(DATE_IN_BRACKETS, "giu");
-const HAS_DATE_IN_BRACKETS = new RegExp(DATE_IN_BRACKETS, "iu");
+// Every date in brackets starts like this. What follows it does not count here: an e-mail address after it is masked first.
+const HAS_DATE_IN_BRACKETS = new RegExp(`${OPEN}(?:${WHOLE_DATE}|${FULL_DATE}|${MONTH_DAY}|${YEAR_MONTH}|${MONTH_YEAR})`, "iu");
 const WHITESPACE = /\s+/gu;
 const MIN_PHONE_DIGITS = 7;
 const PHONE_DIGITS = new RegExp(`${DIGIT}{${MIN_PHONE_DIGITS}}`, "u");

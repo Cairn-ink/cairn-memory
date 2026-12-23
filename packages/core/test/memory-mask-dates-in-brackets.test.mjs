@@ -7,10 +7,10 @@ const collapse = text => text.replace(/\s+/gu, " ").trim();
 const plain = text => collapse(text.normalize("NFKC"));
 const storedV1 = text => maskV1(collapse(maskV1(text.normalize("NFKC"))));
 
-const dates = ["2026-12-24", "2026/12/24", "2026.12.24", "2026-1-5", "12/24/2026", "24.12.2026", "115/12/24", "115/1/5", "20261224",
+const dates = ["2026-12-24", "2026/12/24", "2026.12.24", "2026-1-5", "12/24/2026", "24.12.2026", "115/12/24", "115/1/5",
   "2026-12-24 15:00", "2026-12-24~2026-12-26", "2026-12-24 ~ 12-26", "2026/12/7-12/9", "2026-12-24 to 2026-12-26",
   "2026-12-24至2026-12-26", "2025/10-2026/3", "2026-12-24 更新", "2026-12-24, second draft", "2026-12-24 ~ 26", "1899-12-24",
-  "2026-12-24 15:00-16:30", "2026-12-24 15:00+08:00", "2026-12-24 09:00–2026-12-25 17:00", "20261224–20261226", "2026-12-24/2026-12-26"];
+  "2026-12-24 15:00-16:30", "2026-12-24 15:00+08:00", "2026-12-24 09:00–2026-12-25 17:00", "2026/12/24–2026/12/26", "2026-12-24/2026-12-26"];
 const brackets = [["(", ")"], ["（", "）"]];
 const phones = ["0912-345-678", "0912345678", "0912-345 678", "０９１２－３４５ ６７８", "(02) 2345-6789", "(02)2345 6789", "02-23456789",
   "(0912) 345 678", "+886 (2) 2345-6789", "+886 912 345 678", "886 912 345 678", "202-555-0143", "415555-0143", "(202) 555-0143",
@@ -28,7 +28,7 @@ test("a date in brackets is stored as written", () => {
       }
     }
   }
-  for (const text of ["下週三（2026-12-24）下午三點看牙醫", "See the dentist (2026-12-24).", "(20261224) 2026-12-25", "((2026-12-24))"]) {
+  for (const text of ["下週三（2026-12-24）下午三點看牙醫", "See the dentist (2026-12-24).", "(2026/12/24) 2026-12-25", "((2026-12-24))"]) {
     assert.match(storedV1(text), /\[REDACTED\]/u, text);
     assert.equal(prepareMemoryText(text), plain(text));
   }
@@ -106,6 +106,22 @@ test("digits in brackets that are no date are masked as before", () => {
   }
 });
 
+test("eight digits without separators and a date before an extension are masked as before", () => {
+  for (const text of [
+    "Call (20250231) ext. 42.", "Call (20261224)", "電話（20261224）", "電話是（20261224 15:00 前）", "電話（20261224）分機 12",
+    "台北辦公室電話（20261224 / 20261225）", "台北辦公室（20261224 / 20261225）分機 42", "Office +886 2 (20261224)", "Office (02) (20261224)",
+    "Taipei +886.2 (20261224)", "Taipei office 011 886 2 (20261224)", "Support hotline (20261224 09:00-17:00)",
+    "Call our customer service team (20261224 / 20261225)", "季報（20261224）.pdf", "SOP v2 (20261224–20261226)", "（２０２６１２２４）",
+    "The desk (2026-12-24) ext. 12", "公司（2026-12-24）分機 12",
+  ]) {
+    assert.match(storedV1(text), /\[REDACTED\]/u, text);
+    assert.equal(prepareMemoryText(text), storedV1(text), text);
+  }
+  // Next to a date with separators they stay masked, too.
+  assert.equal(prepareMemoryText("電話（2026-12-24 / 20261225）"), "電話(2026-12-24 / [REDACTED])");
+  assert.equal(prepareMemoryText("Call me on Thursday (2026-12-24)."), "Call me on Thursday (2026-12-24).");
+});
+
 test("what is stored is not changed by a second pass", () => {
   for (const date of dates) for (const phone of phones) for (const text of [`(${date}) ${phone}`, `${phone}(${date})`, `(${date} ${phone})`]) {
     const stored = prepareMemoryText(text);
@@ -123,6 +139,16 @@ test("a message is compared with what each version stored for it", () => {
     const inside = maskedComparisonTexts(`Good morning! ${text}Thank you.`).map(plain);
     assert.ok(inside.includes(storedV1(text)) && inside.includes(prepareMemoryText(text)), text);
     assert.deepEqual([prepareMemoryText(text), ...earlierMemoryTexts(text, prepareMemoryText(text))], [...new Set([prepareMemoryText(text), storedV1(text)])]);
+  }
+});
+
+test("a message is compared with each version when something else directly follows the date", () => {
+  for (const text of ["(02) 2345-6789 ~ (2026-12-24) x021@example.com", "02-2345-6789 (2026-12-24) x021@example.com", "02-2345-6789 (2026-12-24 x021@example.com)"]) {
+    const stored = prepareMemoryText(text);
+    assert.notEqual(stored, storedV1(text));
+    assert.deepEqual(earlierMemoryTexts(text, stored), [storedV1(text)]);
+    const spellings = maskedComparisonTexts(text).map(plain);
+    assert.ok(spellings.includes(stored) && spellings.includes(storedV1(text)), text);
   }
 });
 
