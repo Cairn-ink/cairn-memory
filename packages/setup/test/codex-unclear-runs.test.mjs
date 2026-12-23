@@ -1,0 +1,78 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { recordUnclearRun } from '../../../integrations/codex/unclear-runs.mjs';
+import { SERDE_MARKERS } from '../../../integrations/codex/schema-evidence.mjs';
+import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
+import { hookCommand, installedStatus } from '../lib/codex-runtime.mjs';
+import { messages, translator } from '../lib/messages.mjs';
+import { policyPath } from '../runtime/integrations/client/automatic-policy.mjs';
+import { privateWrite } from '../runtime/integrations/client/private-state.mjs';
+import { writeCredential } from '../runtime/integrations/codex/installed-state.mjs';
+import { engineCacheComplete, skipMissingEngineCache } from './engine-cache.mjs';
+import { assertFixtureClients, fixtureBinaryGuard } from './fixture-clients.mjs';
+import { installer, linux, operator, readJSON, setup } from './local-cutover-fix-support.mjs';
+
+test('cloud status says how many Codex conversations stayed unsaved because nobody could tell who started Codex', async t => {
+  t.mock.method(globalThis, 'fetch', () => assert.fail('status must remain local'));
+  const { path } = createTestWorkspace(t, { prefix: 'codex-unclear-status-' });
+  const home = join(path, 'home'), directory = join(home, 'cairn'), root = join(path, 'root');
+  await mkdir(directory, { recursive: true, mode: 0o700 });
+  await mkdir(root, { mode: 0o700 });
+  const installation = join(directory, 'installation.json');
+  const config = { version: 1, enabled: true, hostVersion: '0.166.0', codex: join(path, 'codex'), node: process.execPath,
+    home, root, pairingRecord: null, usesClaude: false, endpoint: 'https://example.invalid', runtime: path, dailyCap: 200, captureExec: false };
+  await privateWrite(installation, JSON.stringify(config));
+  await writeCredential(installation, config.endpoint, 'synthetic');
+  await privateWrite(policyPath(root, config.endpoint), JSON.stringify({ version: 1, dailyCap: 200, concurrency: 2 }));
+  const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact'].map(event =>
+    [event, [{ hooks: [{ command: hookCommand(config, installation, event) }] }]]));
+  const status = async language => {
+    const lines = [];
+    await installedStatus({ home, hostVersion: '0.166.0', hostVerdict: { status: 'qualified' }, cliHost: { identity: 'a'.repeat(64), kind: 'cli' },
+      write: line => lines.push(line), t: translator(language), snapshot: async () => ({ text: JSON.stringify({ hooks }) }) });
+    return lines;
+  };
+  const line = (language, count) => '  ' + translator(language)('codex_unclear_runs', { count });
+  for (const language of ['en', 'zh']) assert.ok(!(await status(language)).some(text => text === line(language, 0)));
+  for (const session of ['one', 'two', 'one']) await recordUnclearRun(directory, session);
+  for (const language of ['en', 'zh']) {
+    assert.equal(typeof messages.codex_unclear_runs[language], 'string');
+    assert.ok((await status(language)).includes(line(language, 2)));
+  }
+});
+
+test('local status says so too, for the engine in use', { ...linux, timeout: 300000 }, async t => {
+  const cache = process.env.CAIRN_SETUP_NPM_CACHE;
+  if (!engineCacheComplete(cache)) return skipMissingEngineCache(t, 'A local install requires the offline engine cache.');
+  const { path: parent } = createTestWorkspace(t, { prefix: 'codex-unclear-local-' });
+  const home = join(parent, 'home'), bin = join(parent, 'bin'), state = join(parent, 'codex.json');
+  for (const path of [home, bin]) mkdirSync(path, { mode: 0o700 });
+  const env = { HOME: home, CODEX_HOME: join(home, '.codex'), TMPDIR: parent, PATH: bin, LANG: 'C.UTF-8',
+    CAIRN_SETUP_NPM_CACHE: cache, CAIRN_SETUP_NPM_OFFLINE: '1' };
+  const formats = fileURLToPath(new URL('../../../integrations/codex/test/fixtures/', import.meta.url));
+  writeFileSync(state, JSON.stringify({ version: '0.167.2', formatEvidence: formats }));
+  writeFileSync(join(bin, 'codex'), '#!' + process.execPath + '\n' + fixtureBinaryGuard(parent) +
+    'process.env.FAKE_STATE=' + JSON.stringify(state) + ';process.env.FAKE_CALLS=' + JSON.stringify(state + 'l') + ';\n' +
+    readFileSync(new URL('./fake-codex.mjs', import.meta.url), 'utf8') + '\n/*\n' +
+    Object.values(readJSON(join(formats, 'binary-0.167.2/format.json')).hooks).map(value => JSON.stringify(value, null, 2)).join('\n') +
+    '\n' + SERDE_MARKERS.join('\n') + '\n*/\n', { mode: 0o700 });
+  assertFixtureClients(env, parent);
+  const f = { home, parent, env, inspection: { fallbackParent: parent, managedPaths: [] } };
+  const installed = spawnSync(process.execPath, [installer, ...setup, '--lang', 'en'],
+    { env, cwd: parent, encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL' });
+  assert.ifError(installed.error);
+  assert.equal(installed.status, 0, installed.stdout + installed.stderr);
+  const status = () => operator(f, ['status']).replace(/\s+/gu, ' ');
+  const before = status();
+  assert.ok(before.includes('Local cutover active.'), before);
+  assert.doesNotMatch(before, /Codex conversations not saved/u);
+  const capture = join(home, '.cairn-memory/capture/codex');
+  await recordUnclearRun(join(capture, readdirSync(capture).find(name => name.startsWith('core-'))), 'synthetic-session');
+  const after = status();
+  assert.ok(after.includes(translator('en')('codex_unclear_runs', { count: 1 })), after);
+});

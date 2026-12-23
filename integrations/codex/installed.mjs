@@ -147,8 +147,9 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // interactive thread.
     if (!session || (!checking && (!session.interactive || host.execSession === true) &&
         config.captureExec !== true) || signal.aborted) {
-      if (event === 'Stop' && session?.interactive && host.unclear === true && config.captureExec !== true)
-        await recordUnclearRun(dirname(configPath), input.session_id);
+      // A paused conversation is not missing because of its host.
+      if (event === 'Stop' && session?.interactive && host.unclear === true && config.captureExec !== true &&
+          !(await readControlState(config.root)).paused) await recordUnclearRun(dirname(configPath), input.session_id);
       return '';
     }
     const options = clientOptions(config);

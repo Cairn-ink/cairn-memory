@@ -27,7 +27,9 @@ const finish = output => {
   if (!output) process.exit(0);
   flushOutput(output).then(() => process.exit(0));
 };
-const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : capture ? 750 : event === 'UserPromptSubmit' ? 3000 : 2000;
+// macOS has no /proc: finding Codex there runs ps and lsof, which a busy computer slows down.
+const captureBudget = process.platform === 'darwin' ? 2500 : 750;
+const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : capture ? captureBudget : event === 'UserPromptSubmit' ? 3000 : 2000;
 const timer = setTimeout(() => { controller.abort(); finish(capture ? '{}' : ''); },
   Math.max(1,budget - process.uptime()*1000 - 50));
 process.on('uncaughtException', () => finish(capture ? '{}' : ''));

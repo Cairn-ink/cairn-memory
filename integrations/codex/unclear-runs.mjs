@@ -10,7 +10,8 @@ const file = directory => join(directory,'unclear-runs.json');
 async function recent(directory,now) {
   const value=JSON.parse(await privateRead(file(directory),{missing:true}) ?? '{"version":1,"runs":[]}');
   if(value?.version!==1 || !Array.isArray(value.runs))return [];
-  return value.runs.filter(run=>/^[a-f0-9]{64}$/u.test(run?.id) && Number.isSafeInteger(run.at) && run.at<=now && now-run.at<KEEP_MS);
+  // The clock can be set back, so a time that lies ahead counts too.
+  return value.runs.filter(run=>/^[a-f0-9]{64}$/u.test(run?.id) && Number.isSafeInteger(run.at) && now-run.at<KEEP_MS && run.at-now<KEEP_MS);
 }
 export async function recordUnclearRun(directory,sessionId,{now=Date.now}={}) {
   try {

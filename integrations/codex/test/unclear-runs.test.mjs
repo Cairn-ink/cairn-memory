@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { policyPath } from '../../client/automatic-policy.mjs';
+import { setPaused } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
 import { privateDirectory, privateWrite } from '../../client/private-state.mjs';
 import { withLockClock } from '../../client/testing/lock-contention.mjs';
@@ -31,6 +32,10 @@ test('a conversation counts once, for 30 days, and its file holds only a hash an
   assert.equal(await countUnclearRuns(directory,at(120)),2);
   assert.equal(await countUnclearRuns(directory,at(145)),1);
   assert.equal(await countUnclearRuns(directory,at(150)),0);
+  // The computer's clock was set back, by a little and by a lot.
+  assert.equal(await countUnclearRuns(directory,at(100)),2);
+  assert.equal(await countUnclearRuns(directory,at(85)),1);
+  assert.equal(await countUnclearRuns(directory,at(70)),0);
   const text=await readFile(file,'utf8'),value=JSON.parse(text);
   assert.deepEqual(Object.keys(value),['version','runs']);
   for(const run of value.runs){assert.deepEqual(Object.keys(run),['id','at']);assert.match(run.id,/^[a-f0-9]{64}$/u);}
@@ -85,6 +90,11 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   await second('Stop',unclear);
   assert.equal(await count(),2);
   assert.deepEqual(launched,[]);
+  // During a pause nothing is saved, so nothing is missing because of the host.
+  await setPaused(root,true);
+  await (await conversation('eeeeeeee','cli'))('Stop',unclear);
+  assert.equal(await count(),2);
+  await setPaused(root,false);
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
   await (await conversation('dddddddd','cli'))('Stop',unclear);
