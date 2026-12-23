@@ -23,14 +23,12 @@ export function rawMessageStorable({ id, content }) {
  * @param {RawOptions["hashSessionKey"]} hashSessionKey @param {boolean} [requireOutbox] */
 export async function archiveCandidates(query, capture, batch, signer, hashSessionKey, requireOutbox = false) {
   const { scope, client, sessionId, eventId } = capture;
-  const proofs = await signer(capture, batch);
-  // Without proofs the filter below lets nothing through.
-  const { forgotten } = await forgottenMessages(query, capture, batch, proofs ?? []);
+  const forgotten = await forgottenMessages(query, capture, batch, signer);
   const times = batch.map(({ occurredAtMs }) => occurredAtMs);
   // An unrepresentable time cannot be archived as an unknown time.
   const hostedTimes = times.map(time => time === null ? null : hostedTime(time) ?? undefined);
   const withheld = batch.filter(({ id }, index) => forgotten.has(id) || hostedTimes[index] === undefined).length;
-  const positions = await filterSources(query, capture, times, proofs,
+  const positions = await filterSources(query, capture, times, await signer(capture, batch),
     "raw", signer, hashSessionKey, false, batch);
   if (!positions.length) return { candidates: [], withheld, facts: [] };
 

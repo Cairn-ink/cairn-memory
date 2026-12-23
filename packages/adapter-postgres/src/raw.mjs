@@ -14,7 +14,7 @@ import { buildFactStorage } from "./facts.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-import { forgottenMessages, markCopies } from "./message-copies.mjs";
+import { markForgottenMessages } from "./message-copies.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
@@ -406,12 +406,9 @@ export function createPostgresRawPorts(options) {
           const positions = new Set(proofs === null ? [] :
             await filterSources(query, source, times, proofs, "import", captureProofs, hashSessionKey, false, batch));
 
-          const { forgotten: tombstoned, unmarked } = proofs && positions.size ?
-            await forgottenMessages(query, source, batch, proofs) : { forgotten: new Set(), unmarked: [] };
-          if (unmarked.length) {
-            await markCopies(query, source.scope.owner, unmarked);
-            await advanceIndex(query, source.scope.owner, run);
-          }
+          const { forgotten: tombstoned, copies } = await markForgottenMessages(query, source,
+            batch.filter((_, position) => positions.has(position)), captureProofs);
+          if (copies.size) await advanceIndex(query, source.scope.owner, run);
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
           const denies = forgottenSourceFilter(source.scope, facts, denialKeys);

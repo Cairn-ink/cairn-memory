@@ -193,7 +193,7 @@ export const FORGOTTEN_MESSAGE_IDS = selectForgottenReceipts("DISTINCT message_i
   "forgotten.user_id = $1 AND forgotten.session_id = $3 AND forgotten.message_id = ANY($4::text[])",
   sourceAddressClientPredicates("forgotten.client", "$2", "$3"));
 
-/** The messages with these IDs that were forgotten in the other conversations of the client. */
+/** The marks of messages with these IDs in the other conversations of the client. */
 export const FORGOTTEN_ELSEWHERE = selectForgottenReceipts("forgotten.session_id, forgotten.message_id, forgotten.memory_id",
   "forgotten.user_id = $1 AND forgotten.session_id <> $3 AND forgotten.message_id = ANY($4::text[])",
   sourceAddressClientPredicates("forgotten.client", "$2", "$3"));
