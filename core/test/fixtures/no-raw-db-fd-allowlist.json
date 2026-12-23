@@ -1101,7 +1101,7 @@
   },
   {
     "path": "plugins/cairn-memory/scripts/hook.mjs",
-    "source": "import { open, readFile, stat, mkdir, rename, unlink, writeFile } from \"node:fs/promises\"",
+    "source": "import { open, readdir, readFile, stat, mkdir, rename, unlink, writeFile } from \"node:fs/promises\"",
     "reason": "Hook transcript reads and private session JSON boundaries; the PID/UUID temporary JSON is under the session state directory, never a database file."
   },
   {
@@ -2246,7 +2246,17 @@
   },
   {
     "path": "plugins/cairn-memory/lib/automatic-memory.mjs",
-    "source": "import { existsSync, mkdirSync, realpathSync, rmSync } from \"node:fs\"",
-    "reason": "Creates, checks and removes the empty automatic-memory migration record directories under the plugin data directory, and resolves the plugin root to match it against the installed plugins; no call opens a file, returns a file descriptor or takes a database path."
+    "source": "import { existsSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync } from \"node:fs\"",
+    "reason": "Creates, checks, dates and removes the empty automatic-memory record directories under the plugin data directory, resolves the plugin root to match it against the installed plugins, and finds the program of the running client; no call opens a file, returns a file descriptor or takes a database path."
+  },
+  {
+    "path": "plugins/cairn-memory/scripts/hook.mjs",
+    "source": "const seen = JSON.parse(await readFile(seenPausePath(), \"utf8\"));",
+    "reason": "Reads the last seen website pause number of this account from one private JSON file under the plugin data directory; never a database file."
+  },
+  {
+    "path": "plugins/cairn-memory/lib/capture-due.mjs",
+    "source": "import { mkdir, readdir, rmdir, stat } from \"node:fs/promises\"",
+    "reason": "Creates, lists, dates and removes the empty record directories of due turns under the plugin data directory, and reads the size of the conversation file; no call opens a file, returns a file descriptor or takes a database path."
   }
 ]
