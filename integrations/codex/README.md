@@ -222,7 +222,7 @@ the first prompt, without modifying runtime qualification gates.
 ## Native format evidence
 
 The five-marker profile and thirteen distinct fingerprints cover native
-0.160.1–0.179.0 snapshots, the test build 0.180.0-alpha.28, and nine test builds
+0.160.1–0.180.0 snapshots, the test build 0.180.0-alpha.28, and nine test builds
 from 0.171.0-alpha.13 to 0.180.0-alpha.5 that the VS Code extension carried.
 Frozen historical fixtures are unchanged. Test
 loaders replace only their marker arrays. The registry change invalidates
