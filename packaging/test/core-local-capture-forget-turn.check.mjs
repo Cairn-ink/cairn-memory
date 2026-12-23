@@ -311,10 +311,14 @@ test('codex: where a turn begins', supported, async () => {
     ['the call is only in the item', s.ask('a', 'Ask a') + s.call('a', 'forget_memory').split('\n')[2] + '\n' + s.say('a', 'Answer a'), [['out', ...both('a')]]],
     ['an item of an earlier turn comes in the middle', plain(s, 'a') + s.ask('b', 'Ask b') + item('a', { type: 'CommandExecution' }) + s.call('b', 'forget_memory') + s.say('b', 'Answer b'),
       [['saved', ...both('a')], ['out', ...both('b')]]],
+    ['the same turn is started twice', s.ask('a', 'Ask a') + event('task_started', 'a') + s.call('a', 'forget_memory') + s.say('a', 'Answer a'), [['out', ...both('a')]]],
     ['the last turn was stopped', s.ask('a', 'Ask a') + event('turn_aborted', 'a'), [['saved', 'Ask a']]],
     ['the client was closed in the middle of a turn, and then a program corrects', s.ask('a', 'Ask a') + program(s.ask('m', 'Ask m') + s.call('m', 'correct_memory') +
       s.say('m', 'Answer m') + s.end('m')) + plain(s, 'b'), [['saved', 'Ask a'], ['out', ...both('m')], ['saved', ...both('b')]]],
   ]) assert.deepEqual(await turns('codex', records), expected, name);
+  // The event names the turn that has ended, and the last record belongs to an earlier one.
+  const late = plain(s, 'a') + s.ask('b', 'Ask b') + s.say('b', 'Answer b') + item('a', { type: 'CommandExecution' });
+  assert.deepEqual(await turns('codex', late, { endedTurn: 'b' }), [['saved', ...both('a')], ['saved', ...both('b')]]);
 });
 
 test('claude-code: a program that writes into a turn changes nothing in it', supported, async t => {

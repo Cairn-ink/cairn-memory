@@ -75,7 +75,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
     let { selection, suppressReplies } = cursor;
     for (const range of marks) {
       const binding = producerInput(options, identity, context, opened.source, range, cursor.issuedOrdinal + 1, selection);
-      const selected = await prepareCaptureRecord(binding, producerOptions(identity, operation), { read: false });
+      const selected = await prepareCaptureRecord(binding, producerOptions(identity, operation), false, undefined, { read: false });
       suppressReplies = after(selected, { suppressReplies });
       selection = selectionAfter(client, { selection }, selected);
     }
@@ -166,7 +166,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
         fault('source_changed');
       } : undefined;
       selected = passed ? { disposition: 'excluded', sourceIdentity: await rawRecordSourceIdentity(binding, producerOptions(identity, operation)) }
-        : await prepareCaptureRecord(binding, producerOptions(identity, operation), { suppressReplies: position().suppressReplies, restore });
+        : await prepareCaptureRecord(binding, producerOptions(identity, operation), position().suppressReplies, restore);
       if (selected.disposition === 'excluded' && !pending) {
         skipped.push({ binding, unread: selected.unread, sourceIdentity: selected.sourceIdentity, offset: range.end,
           suppressReplies: after(selected), selection: passed ? position().selection : selectionAfter(client, position(), selected) });

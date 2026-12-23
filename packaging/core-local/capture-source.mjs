@@ -108,7 +108,7 @@ function memoryScratch(state) {
 }
 
 // With `read: false`, the message is not opened: its text would go through a file in the temporary folder.
-export async function prepareCaptureRecord(input, options, { read: opens = true, suppressReplies = false, restore } = {}) {
+export async function prepareCaptureRecord(input, options, suppressReplies = false, restore, { read: opens = true } = {}) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
@@ -122,13 +122,15 @@ export async function prepareCaptureRecord(input, options, { read: opens = true,
   const state = { ...budget(settings(options.limits), options.signal), metadata(bytes) { metadata += bytes; } };
   const read = sourceReader(source, state), raw = Buffer.alloc(length), owner = memoryScratch(state);
   try {
-    state.metadata(Buffer.byteLength(JSON.stringify(binding)));
     if (!claude) await checkCodexHeader(read, binding, state);
     for (let at = 0; at < length;) {
       const bytes = await read(range.start + at, Math.min(state.limits.bufferBytes, length - at));
       at += bytes.copy(raw, at);
     }
     if (raw.indexOf(10) !== length - 1) fault('source_changed');
+    // This can change the binding, which counts, too.
+    if (restore) await restore(binding, raw);
+    state.metadata(Buffer.byteLength(JSON.stringify(binding)));
 
     // The full range remains committed below. The parser only needs the JSON
     // body and its newline, which can be separated by megabytes of whitespace.
@@ -174,7 +176,6 @@ export async function prepareCaptureRecord(input, options, { read: opens = true,
         nextSelectionState: result.nextSelectionState, ...transition };
     }
 
-    if (restore) await restore(binding, raw);
     // Feed the checked bytes to the normal producer so a transcript rewrite
     // between the two passes cannot spill an oversized message to disk.
     await owner.close();

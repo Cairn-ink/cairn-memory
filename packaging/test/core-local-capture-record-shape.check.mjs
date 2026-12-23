@@ -133,6 +133,25 @@ for (const client of Object.keys(say)) {
     }
   });
 }
+test('codex: a message that an earlier version began to send is measured as that version did', supported, async t => {
+  const s = await session(t, 'codex'), padded = length => s.only(say.codex('user', 'Message', { id: 'x'.repeat(length) }));
+  // The version of Codex that the engine names in the source of a message can be longer today.
+  const read = restored => s.read((input, options) => {
+    input.formatAuthority = { ...input.formatAuthority, qualifiedCreatorVersion: '0.157.1' };
+    return prepareCaptureRecord(input, options, false, restored && (async snapshot => {
+      snapshot.formatAuthority.qualifiedCreatorVersion = null;
+      input.formatAuthority = snapshot.formatAuthority;
+    }));
+  });
+  let fits = 1, over = 65_536;
+  while (over - fits > 1) {
+    const middle = Math.floor((fits + over) / 2);
+    await padded(middle);
+    if (await s.read(prepareCaptureRecord) === 'selected') fits = middle; else over = middle;
+  }
+  await padded(fits);
+  assert.deepEqual([await read(false), await read(true)], ['over_limit', 'selected']);
+});
 test('claude-code: a message with 6,000 more parts in its record is passed over and counted', supported, async t => {
   const s = await session(t, 'claude-code');
   await s.write(say['claude-code']('user', 'Before'), say['claude-code']('user', 'Too much', { extra: shapes['a tally of 6,000 tool calls'] }),
