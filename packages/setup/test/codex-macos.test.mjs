@@ -41,8 +41,13 @@ for (const lang of ['en', 'zh']) {
   test(`on macOS, cloud setup and status do not say that Codex memory is on (${lang})`, async c => {
     const f = await fixture(c), run = await onMacOS(f);
     const setup = ['setup', '--lang', lang], codex = ['--client', 'codex', '--lang', lang];
-    for (const screen of [await run(setup), await run(setup), await run(['setup', '--verbose', ...codex]),
-      await run(['status', '--lang', lang]), await run(['status', '--verbose', ...codex])]) {
+    const setups = [await run(setup), await run(setup), await run(['setup', '--verbose', ...codex])];
+    for (const screen of setups) {
+      // The memory tools need their own sign-in, and there is nothing to allow in /hooks.
+      says(screen, 'codex_macos_next');
+      never(screen, 'next_both', 'next_codex', 'optional_mcp');
+    }
+    for (const screen of [...setups, await run(['status', '--lang', lang]), await run(['status', '--verbose', ...codex])]) {
       says(screen, 'codex_macos');
       never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'codex_exec_skipped', 'codex_exec_enabled', 'registered',
         'codex_prompt_recall_status', 'codex_last_capture_none', 'codex_automatic', 'codex_startup_gate');

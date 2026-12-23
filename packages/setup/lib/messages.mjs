@@ -698,6 +698,14 @@ export const messages = {
       "  This run does not change Codex. To add the tools to it:\n" +
       "npx @cairn-ink/memory setup --client codex"
   },
+  "codex_macos_next": {
+    "zh": "Codex 接下來：登入後才能用記憶工具，然後重新開啟 Codex，輸入 /mcp 確認 cairn。\n" +
+      "  登入（只要一次）：\n" +
+      "codex mcp login cairn",
+    "en": "Next for Codex: the memory tools need a sign-in. Then reopen Codex and check\n" +
+      "  cairn in /mcp. Sign in once:\n" +
+      "codex mcp login cairn"
+  },
   "codex_tmpdir": {
     "zh": "暫存目錄位於 Codex 專案設定下，請改用中立目錄。",
     "en": "TMPDIR has ancestor project settings. Choose a neutral temporary directory."

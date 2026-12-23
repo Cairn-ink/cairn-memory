@@ -202,9 +202,14 @@ export async function setupDetected(argv, context) {
     if (shared) write(t('done_shared'));
     const next = shared ? (claudeReady && codexVerdict?.installed?.enabled ? 'next_reopen' : 'next_both') :
       agreed.includes('claude') ? 'claude_restart' : 'next_codex';
-    // Without hooks there is nothing to allow in /hooks.
-    if (!(macos && fallback && next === 'next_codex')) write(t(next));
-    if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
+    if (macos && agreed.includes('codex')) {
+      // Codex has only the memory tools here: nothing to allow in /hooks, and the tools need their own sign-in.
+      if (agreed.includes('claude')) write(t('claude_restart'));
+      if (!fallback) write(t('codex_macos_next'));
+    } else {
+      write(t(next));
+      if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
+    }
   }
   return code;
 }

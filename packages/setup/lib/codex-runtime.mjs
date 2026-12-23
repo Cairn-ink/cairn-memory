@@ -661,7 +661,7 @@ export async function setupInstalledCodex(context) {
       write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));
     }
     reportBackups(identityPlan,write,t);
-    if(!context.coordinated){write(t('next_codex'));write(t('optional_mcp'));}
+    if(!context.coordinated){if(macos)write(t('codex_macos_next'));else {write(t('next_codex'));write(t('optional_mcp'));}}
     if(context.verbose && !macos)write(t('codex_startup_gate'));return 0;
   } catch(error) {
     if(identityPlan?.backups.length){
