@@ -499,10 +499,10 @@ async function captureMarkers(path, { strict = false } = {}) {
 
 // Everything one conversation recorded. A file that cannot be read just now is an
 // error: it must never pass for a conversation without a record.
-async function sessionState(path) {
+async function sessionState(statePath) {
   try {
-    const state = JSON.parse(await readFile(path, "utf8"));
-    return state && typeof state === "object" && !Array.isArray(state) ? state : {};
+    const extension = JSON.parse(await readFile(statePath, "utf8"));
+    return extension && typeof extension === "object" && !Array.isArray(extension) ? extension : {};
   } catch (error) {
     if (error.code !== undefined && error.code !== "ENOENT") throw error;
     return {}; // Missing or damaged: nothing in it counts.
@@ -981,10 +981,11 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
   if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
   await stat(transcriptPath); // Without a transcript nothing was looked at.
-  // This pre-decision marker must preserve authority, never refresh it.
+  // This pre-decision marker must preserve authority, never refresh it. It says whose save
+  // this is, in case the save gets no further: on Windows nothing else has done so yet.
   if (!markers.captureSeen) {
     markers.captureSeen = true;
-    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...markers,
+    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...account, ...markers,
       ...(Object.hasOwn(captureExtension, 'hostedGeneration') ? { hostedGeneration: captureExtension.hostedGeneration } : {}),
       ...(Object.hasOwn(captureExtension, 'hostedTarget') ? { hostedTarget: captureExtension.hostedTarget } : {}),
       ...(ownSkillTurn === true ? { ownSkillTurn: true } : {}),

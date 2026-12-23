@@ -190,6 +190,9 @@ test('text typed in between is sent once, also when it is written again as a mes
   const again = user(typed.attachment.prompt, { uuid: typed.attachment.source_uuid });
   for (const list of [[...records, again], [again, ...records]])
     assert.equal(sent(list).filter(({ content }) => content === typed.attachment.prompt).length, 1);
+  // Left out with a program's turn, the words still count when they open one of the person's own.
+  const program = records.map(record => ({ ...record, entrypoint: 'sdk-cli' }));
+  assert.deepEqual(sent([...program, again]).map(({ content }) => content), [typed.attachment.prompt]);
 });
 
 test('secrets are masked in every part, and once more in the whole', () => {
@@ -245,6 +248,9 @@ test('nothing said during one of our own skills is sent', () => {
   records.find(({ type }) => type === 'attachment').attachment.prompt = skill.message.content;
   assert.deepEqual(sent([...records, user('Synthetic next message')]).map(({ content }) => content),
     ['Synthetic words CASE slow', 'Synthetic comment 9.', 'Synthetic next message']);
+  // What was typed in between then stays out, also when it is written again as a message.
+  const during = copy('between').slice(1), { prompt, source_uuid: uuid } = during.find(({ type }) => type === 'attachment').attachment;
+  assert.deepEqual(sent([skill, ...during, user(prompt, { uuid })]), []);
 });
 
 test('what a program asks for is withheld; what a person types in an editor is not', () => {

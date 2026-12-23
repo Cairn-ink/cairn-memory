@@ -1,7 +1,7 @@
 // What one account could not save is never sent to another one. The position of
 // every conversation names its account by a hash.
 import assert from 'node:assert/strict';
-import { access, cp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, cp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -12,9 +12,18 @@ import { assistant, bytes, computer, plugin, user } from './turn-capture-harness
 const [first, second, third] = ['first', 'second', 'third'].map(name => ({ CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-' + name }));
 const turn = name => [user(`${name} question`), assistant(`${name} answer`)];
 
+const there = file => access(file).then(() => true, () => false);
+// A hook that ran out of time leaves its locks behind, and a start never waits for one.
+async function clearLocks(f) {
+  for (const path of [captureCursorPath(f.dataDir, f.session), join(f.dataDir, 'control')]) {
+    const owner = await readFile(`${path}.lock`, 'utf8').then(text => JSON.parse(text)).catch(() => undefined);
+    try { if (owner) process.kill(owner.pid, 0); } catch { await rm(`${path}.lock`, { force: true }); }
+  }
+}
 // On a busy computer a hook can run out of time before it has written its record.
 async function until(f, hook, done) {
   for (let tries = 0; tries < 30; tries++) {
+    await clearLocks(f);
     await hook();
     if (done(await f.state().catch(() => ({})))) return;
   }
@@ -23,6 +32,7 @@ async function until(f, hook, done) {
 async function untilFrom(f, hook, done) {
   const path = captureCursorPath(f.dataDir, f.session), before = await readFile(path);
   for (let tries = 0; tries < 30; tries++) {
+    await clearLocks(f);
     await hook();
     if (done(await f.state())) return;
     await writeFile(path, before);
@@ -135,6 +145,26 @@ test('a save that stops half-way has already said whose the conversation is', { 
   assert.deepEqual(wordsOf(f), next);
 });
 
+// Ends a hook as soon as it has written its record.
+const cutOff = `--import=data:text/javascript,${encodeURIComponent(`
+  import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
+  const { rename } = fs;
+  fs.rename = async (from, to) => { await rename(from, to); if (to === process.env.CUT_OFF) process.exit(0); };
+  syncBuiltinESMExports();`)}`;
+for (const noticed of ['start', 'prompt']) test(`a first save that stops half-way on Windows costs the next account nothing, noticed by the ${noticed}`, { timeout: 60000 }, async t => {
+  const f = await computer(t, { portable: true });
+  await f.write(turn('Private')); // Neither the start nor the prompt left a record.
+  await f.save(await f.size(), 'Stop', { ...first, NODE_OPTIONS: cutOff, CUT_OFF: captureCursorPath(f.dataDir, f.session) });
+  const { hostedAccount, ...rest } = await f.state();
+  assert.deepEqual(rest, { captureSeen: true });
+  const changed = state => state.hostedAccount !== hostedAccount;
+  if (noticed === 'start') await until(f, () => f.start('resume', second), changed);
+  else await untilFrom(f, () => f.ask(second), state => changed(state) && has('firstPromptAt')(state) && has('hostedTarget')(state));
+  await say(f, 'Next', second, { prompt: noticed === 'start' });
+  await say(f, 'Later', second);
+  assert.deepEqual(wordsOf(f), [...next, ...later]);
+});
+
 // The second account comes while a hook of the first one waits for the website.
 for (const portable of [false, true]) for (const hook of ['prompt', 'save']) test(`a ${hook} that began before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 90000 }, async t => {
   const f = await computer(t, { portable });
@@ -160,25 +190,25 @@ for (const portable of [false, true]) for (const hook of ['prompt', 'save']) tes
 
 // Starts a hook that leaves this file on its way. A busy computer can end the hook before that.
 async function reached(file, hook) {
-  for (let tries = 0; tries < 30; tries++) {
-    let ended = false;
-    const running = hook().finally(() => { ended = true; });
-    while (!ended) {
-      if (await access(file).then(() => true, () => false)) return { running };
-      await pause(5);
-    }
+  let ended = false;
+  const running = hook().finally(() => { ended = true; });
+  while (!await there(file)) {
+    if (ended) return;
+    await pause(5);
   }
-  assert.fail('the hook never got that far');
+  return { running };
 }
 // The second account comes right after a hook of the first one has looked whose position it is.
+// `.done` says that the hook then had its own turn at the position, from beginning to end.
 const stall = `--import=data:text/javascript,${encodeURIComponent(`
   import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
-  const { access, readFile, writeFile } = fs; let looked = false;
+  const { access, readFile, unlink, writeFile } = fs, { STALL: position, MARK: mark } = process.env; let looked = false;
   fs.readFile = async (path, ...rest) => { const found = await readFile(path, ...rest);
-    if (path !== process.env.STALL || looked) return found;
-    looked = true; await writeFile(path + '.seen', '');
-    while (!await access(path + '.go').then(() => true, () => false)) await new Promise(done => setTimeout(done, 5));
+    if (path !== position || looked) return found;
+    looked = true; await writeFile(mark + '.seen', '');
+    while (!await access(mark + '.go').then(() => true, () => false)) await new Promise(done => setTimeout(done, 5));
     return found; };
+  fs.unlink = async path => { await unlink(path); if (path === position + '.lock') await writeFile(mark + '.done', ''); };
   syncBuiltinESMExports();`)}`;
 for (const portable of [false, true]) for (const hook of ['start', 'prompt', 'save', 'save without a size']) test(`a ${hook} that looked just before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 60000 }, async t => {
   const f = await computer(t, { portable }), path = captureCursorPath(f.dataDir, f.session);
@@ -188,15 +218,22 @@ for (const portable of [false, true]) for (const hook of ['start', 'prompt', 'sa
   const before = await readFile(path), { hostedAccount } = JSON.parse(before);
   await f.write(turn('Private'));
   await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
-  const after = await readFile(path), rest = { type: 'system', subtype: 'turn_duration' };
-  const env = { ...first, NODE_OPTIONS: stall, STALL: path }, end = await f.size() + bytes([rest]);
-  const late = { start: () => f.start('resume', env), prompt: () => f.ask(env), save: () => f.save(end, 'Stop', env),
-    'save without a size': () => f.save(undefined, 'Stop', env) }[hook];
-  const { running } = await reached(`${path}.seen`, async () => { await writeFile(path, before); await late(); });
-  await writeFile(path, after);
-  await f.write([rest]);
-  await writeFile(`${path}.go`, '');
-  await running;
+  const after = await readFile(path);
+  await f.write([{ type: 'system', subtype: 'turn_duration' }]);
+  const end = await f.size();
+  // The hook has to get through, so a try that ran out of time does not count.
+  for (let tries = 0, done = false; !done; tries++) {
+    assert.ok(tries < 30, 'the hook never got that far');
+    const mark = join(f.workspace.path, `try-${tries}`), env = { ...first, NODE_OPTIONS: stall, STALL: path, MARK: mark };
+    await clearLocks(f);
+    await writeFile(path, before);
+    const late = await reached(`${mark}.seen`, { start: () => f.start('resume', env), prompt: () => f.ask(env),
+      save: () => f.save(end, 'Stop', env), 'save without a size': () => f.save(undefined, 'Stop', env) }[hook]);
+    await writeFile(path, after);
+    await writeFile(`${mark}.go`, '');
+    await late?.running;
+    done = await there(`${mark}.done`);
+  }
   assert.deepEqual(await f.state(), JSON.parse(after));
   for (const words of ['Next', 'Later']) await say(f, words, second);
   assert.deepEqual(wordsOf(f), [...next, ...later]);
@@ -217,7 +254,8 @@ test('a save that waited for its answer while the second account came changes no
     await f.write([user('Private question')]);
     const { hostedAccount } = await f.state().catch(() => ({}));
     const size = await f.size(), { running: saving } = await reached(`${f.transcript}.seen`, () => f.save(size, 'Stop',
-      { ...first, NODE_OPTIONS: lookout, LOOKOUT: f.transcript }, { answer: answerHash('Private answer') }));
+      { ...first, NODE_OPTIONS: lookout, LOOKOUT: f.transcript }, { answer: answerHash('Private answer') })) ?? {};
+    assert.ok(saving, 'a save has no time limit');
     const up = performance.now();
     await until(f, () => f.start('resume', second), state => state.hostedAccount !== undefined && state.hostedAccount !== hostedAccount);
     const state = await f.state();
@@ -266,7 +304,11 @@ test('making up for the first account leaves the position of the second one', { 
   await say(f, 'Next', second, { prompt: false }); f.offline = false;
   const state = await f.state(), owed = async () => (await readdir(join(f.dataDir, 'capture-due'))).length;
   assert.equal(await owed(), 2);
-  await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, first);
+  const mark = join(f.workspace.path, 'made-up');
+  await writeFile(`${mark}.go`, '');
+  await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' },
+    { ...first, NODE_OPTIONS: stall, STALL: captureCursorPath(f.dataDir, f.session), MARK: mark });
+  assert.ok(await there(`${mark}.done`), 'the turn was not settled without a look at the position');
   // Nothing is owed any more: the first account's turn was looked at, and a start drops what others owe.
   assert.deepEqual([await f.state(), await owed()], [state, 0]);
   await say(f, 'Later', second, { prompt: false });

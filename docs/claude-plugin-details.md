@@ -203,11 +203,11 @@ A save normally takes one turn: from your message to the end of Claude's answer.
 be saved before go with it. Claude Code asks for the save a moment before it writes the end of that
 answer. When it names that answer, the save waits for it, for about three seconds at most; an answer
 that comes even later normally goes with the next save. The next message, if it is there already,
-belongs to the next save too, as far as Claude Code names the turn of a line (seen from 2.1.319) and
-the length of the transcript could be read when the turn ended. Before a compaction, Claude
-Code may ask for a save in the middle of a turn; the last request of that save says so, because the
-turn is not over. A save like that which failed before it had settled what to send no longer says so
-when it is made up.
+belongs to the next save too, as far as Claude Code names the turn of a line (seen from 2.1.319).
+Both need the length of the transcript at the end of the turn. In the rare case that it could not be
+read, the save takes what is there. Before a compaction, Claude Code may ask for a save in the middle
+of a turn; the last request of that save says so, because the turn is not over. A save like that which
+failed before it had settled what to send no longer says so when it is made up.
 
 | In the conversation | What Cairn gets |
 | --- | --- |
@@ -261,12 +261,13 @@ by a hash of the endpoint and token (native Windows from 0.3.14, every system fr
 restart Claude Code under another account and resume a conversation, Cairn goes on from the end of its
 transcript, so your next turn is the first one that the new account gets. If the start hook could not
 record that, for example on a very busy computer, your next message does. If that fails too, the save
-does it, and the turn that is just ending is skipped as well. A hook or save that the first account had
-already begun by then changes nothing any more.
+does it, and the turn that is just ending is skipped as well, as far as it is in the transcript by
+then. A hook or save that the first account had already begun by then changes nothing any more.
 
-On Linux and macOS, two kinds of text can name no account, and the first account that uses the
-conversation gets them: turns that a version before 0.3.15 could not save, and what you typed in a
-conversation that has only been used without a Cairn token so far.
+On Linux and macOS, two kinds of text can name no account, and they belong to the first account that
+uses the conversation: turns that a version before 0.3.15 could not save, and what you typed in a
+conversation that has only been used without a Cairn token so far. Whose they are changes nothing about
+a pause: what was still waiting when you paused memory is not sent afterwards.
 
 One case is not covered: the same conversation open in two windows under two accounts at the same
 time. See [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).

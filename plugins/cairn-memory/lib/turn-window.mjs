@@ -141,8 +141,13 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     // the program's turn with records of its own, which no longer name the program.
     const program = writtenForProgram(record) || (byProgram.has(record.parentUuid) && !opensTurn(record));
     if (program && record.uuid) byProgram.add(record.uuid);
-    const add = (...found) => messages.push(...found.map((message) => ({ ...message, recordOffset,
-      withheld: message.withheld || program || sent.has(message.id) })));
+    const add = (...found) => {
+      for (const message of found) {
+        messages.push({ ...message, recordOffset, withheld: message.withheld || program || sent.has(message.id) });
+        // Left out with a program's turn, the same words can still open one of the person's own.
+        if (message.role === "user" && !program) sent.add(message.id);
+      }
+    };
 
     const typed = interjection(record);
     if (typed) {
@@ -150,7 +155,7 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
       const message = readDuring({ id, role: "user", at: record.timestamp, during_turn: "interjection",
         texts: typeof content === "string" ? [content] :
           (Array.isArray(content) ? content : []).filter((block) => block?.type === "text").map(({ text }) => text) });
-      if (message) { add(message); sent.add(message.id); }
+      if (message) add(message);
     }
     for (const pair of answeredQuestions(record, questions)) {
       const both = pair.map(readDuring);
@@ -164,7 +169,6 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
       if (typeof record.uuid !== "string" || !record.uuid) message.id = createHash("sha256")
         .update(`${sessionId}\0${lineIndex}\0${message.role}\0${message.content}`).digest("hex");
       add(message);
-      if (message.role === "user") sent.add(message.id);
     }
     if (opensTurn(record)) turnState.finished = false;
     else if (record.type === "assistant")
