@@ -287,7 +287,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       return await setupInstalledCodex({action,flags,home,hostVersion,write,prompt,interactive,browse,
         SetupError,t,endpointOverride,authOptions,signal,before,configPath,existing,usable,
         neutral,get,snapshot,unchanged,cliHost,hostVerdict,pairingConsent,claudeDeclined,dailyCap,captureExec,verbose,identityPlan,
-        endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform});
+        endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform,credential});
     }
     // Changed or unavailable format evidence keeps automatic paths closed.
     // Status reports the actual observed app-server separately from this CLI.

@@ -1,7 +1,7 @@
 // The Codex hooks find the running Codex through /proc, so on macOS they save
 // and recall nothing. Cloud setup and status must say so.
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -92,6 +92,13 @@ for (const lang of ['en', 'zh']) {
       says(screen, 'codex_restart');
       never(screen, 'codex_macos_next');
     }
+  });
+
+  test(`on macOS, a header that is no key is not taken for a sign-in (${lang})`, async c => {
+    const f = await fixture(c), run = await onMacOS(f), setup = ['setup', '--client', 'codex', '--lang', lang];
+    await run(setup);
+    await appendFile(join(f.codexHome, 'config.toml'), '\n[mcp_servers.cairn.http_headers]\nAccept = "application/json"\n');
+    says(await run(setup), 'codex_macos_next');
   });
 
   test(`on macOS, a Codex that cannot be verified is not blamed on its version (${lang})`, async c => {
