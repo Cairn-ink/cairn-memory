@@ -89,7 +89,7 @@ for (const existing of [false, true]) {
     t.diagnostic(JSON.stringify({ existing, delayMs: 320, wallMs }));
   });
 
-  test(`1200 ms startup leaves no boundary authority; existing transcript=${existing}`, { timeout: 15000 }, async t => {
+  test(`1200 ms startup leaves no boundary authority; existing transcript=${existing}; the first prompt records the beginning instead`, { timeout: 15000 }, async t => {
     const f = await fixture(t);
     await f.run('recall', { session: 'synthetic-observer' });
     await setPaused(f.dataDir, true); await setPaused(f.dataDir, false);
@@ -102,7 +102,7 @@ for (const existing of [false, true]) {
     await f.run('recall');
     await appendFile(f.transcript, row('unbounded-turn'));
     await f.run('capture');
-    assert.deepEqual(f.captures, [], message);
+    assert.deepEqual(f.captures.flatMap(body => body.messages.map(m => m.id)), ['unbounded-turn'], message);
     t.diagnostic(JSON.stringify({ existing, delayMs: 1200, wallMs }));
   });
 }
