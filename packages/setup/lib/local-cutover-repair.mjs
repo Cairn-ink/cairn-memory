@@ -24,7 +24,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
   const selected = await activeSetupClients(options, selection, detection, context);
   if (!selected.length) return 2;
   progress.localOperation = true;
-  progress.localAction = 'setup';
+  progress.localAction = 'repair';
   let repair = await readLocalRepair(root, descriptor);
   async function withCurrent(expected, work) {
     return withLocalLock(root, async onChild => {

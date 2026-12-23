@@ -88,7 +88,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   const consent = intent || pendingUpgrade ? 0 : await chooseProviderConsent(root, descriptor, context, requestModel);
   if (!consent && !intent) showProviderDisclosure(context, false);
   progress.localOperation = true;
-  progress.localAction = 'setup';
+  progress.localAction = 'repair';
   const result = await withLocalLock(root, async onChild => {
     const current = await readCurrent();
     const { migration, database } = current;

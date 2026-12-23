@@ -1873,6 +1873,7 @@ Object.assign(messages, {
   "progress_local_engine": {"zh": "本機引擎已安裝", "en": "local engine installed"},
   "progress_local_claude": {"zh": "Claude Code 已連接本機記憶", "en": "Claude Code connected to local memory"},
   "progress_local_codex": {"zh": "Codex 已連接本機記憶", "en": "Codex connected to local memory"},
+  "local_setup_repeat": {"zh": "設定尚未完成。請把同樣的指令再執行一次。", "en": "Setup is incomplete. Run the same command again to continue."},
   "recovery_local_setup": {"zh": "設定尚未完成，重新執行可從中斷處繼續：", "en": "Setup is incomplete. Rerun to continue:"},
 });
 export function detectLanguage(env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale) {

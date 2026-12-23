@@ -313,7 +313,8 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     assert.ok(seconds < 20, `setup went on for ${seconds} seconds`);
     assert.match(output, /^Cancelled\.$/mu);
     assert.match(output, unsaved('Claude Code and Codex'));
-    assert.ok(output.includes(`\nnpx @cairn-ink/memory ${args.join(' ')}\n`), output);
+    assert.match(output, /^Setup is incomplete\. Run the same command again to continue\.$/mu);
+    assert.doesNotMatch(output, /^npx @cairn-ink\/memory setup/mu);
     assert.equal(existsSync(join(f.root, '.setup.lock')), false);
   }
   // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
