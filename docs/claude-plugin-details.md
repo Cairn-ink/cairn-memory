@@ -210,10 +210,12 @@ saves could not start in the last seven days.
 
 Signing out of Claude Code deletes every plugin's saved secrets, including Cairn's token, and signing
 in again does not bring them back. From 0.3.14 a conversation that starts without a token says so in
-one line, in English or Chinese, with what to do. It says it at most once in 24 hours (the empty
-directory `automatic-memory-reminder` keeps the time). It says nothing with
-`CAIRN_MEMORY_CAPTURE=off`, in runs that a program starts (`claude -p` or the Agent SDK), or after
-you turned automatic memory off yourself.
+one line, in English or Chinese, with what to do. In the editor's panel the line comes with your
+first message, because the panel does not show what a hook says at the start. It appears at most
+once in 24 hours, or only once if automatic memory was never set up (the empty directory
+`automatic-memory-reminder` keeps the time). Nothing is said with `CAIRN_MEMORY_CAPTURE=off`, in
+runs that a program starts (`claude -p` or the Agent SDK), or after you turned automatic memory off
+yourself.
 
 If automatic memory was in use before 0.3.13, the update to 0.3.13 or later saves the
 **Automatic memory** option as on, once. From 0.3.14 this also works when the token was missing at

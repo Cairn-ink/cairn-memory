@@ -56,8 +56,25 @@ test('a token that comes back ends the notices, and the next loss is told at onc
 test('a run that a program started says nothing and leaves the day\'s notice to the person', async t => {
   const f = await computer(t);
   for (const entry of ['sdk-cli', 'sdk-ts', 'sdk-py']) assert.equal(await f.start({ ...on, CLAUDE_CODE_ENTRYPOINT: entry }), '');
-  assert.match((await f.start({ ...on, CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' })).systemMessage, gone);
-  assert.equal(await f.start({ ...on, CLAUDE_CODE_ENTRYPOINT: 'cli' }), '');
+  for (const entry of ['sdk-cli', 'sdk-ts', 'sdk-py']) assert.equal(await f.run('hook.mjs', ['recall'], { ...on, CLAUDE_CODE_ENTRYPOINT: entry }), '');
+  assert.match((await f.start({ ...on, CLAUDE_CODE_ENTRYPOINT: 'cli' })).systemMessage, gone);
+});
+
+test('in the editor the first prompt says it, because the panel shows nothing that a start says', async t => {
+  const f = await computer(t), editor = { ...on, CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' };
+  const prompt = env => f.run('hook.mjs', ['recall'], env);
+  assert.equal(await f.start(editor), '');
+  const said = JSON.parse(await prompt(editor));
+  assert.deepEqual(Object.keys(said), ['systemMessage'], 'for the person, not for the model');
+  assert.match(said.systemMessage, gone);
+  assert.equal(await prompt(editor), '', 'not with every prompt');
+  assert.equal(await f.start({ ...on, CLAUDE_CODE_ENTRYPOINT: 'cli' }), '', 'once a day, wherever it was said');
+  await f.age(25 * HOUR);
+  assert.equal(await prompt({ ...editor, CAIRN_MEMORY_CAPTURE: 'off' }), '');
+  assert.match(JSON.parse(await prompt(editor)).systemMessage, gone);
+  // Someone new, and someone whose option is not on but who used it with a token.
+  assert.match(JSON.parse(await (await computer(t)).run('hook.mjs', ['recall'], { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' })).systemMessage, never);
+  assert.match(JSON.parse(await (await computer(t, { used: true })).run('hook.mjs', ['recall'], { CLAUDE_CODE_ENTRYPOINT: 'claude-vscode' })).systemMessage, gone);
 });
 
 test('there is no notice with a token, with saving off, or from any other hook', async t => {

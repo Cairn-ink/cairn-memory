@@ -176,6 +176,10 @@ const language = (env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG 
 // claude -p and the Agent SDK: a run that a program started, not a person.
 export const startedByProgram = (env) => /^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT ?? "");
 
+// The hook that says the line below. The terminal shows what a session start
+// says. The editor's panel does not, but it shows what a prompt's hook says.
+export const noticeAction = (env) => ["", "cli"].includes(env.CLAUDE_CODE_ENTRYPOINT ?? "") ? "start-boundary" : "recall";
+
 // The line for a session start that has no token, so that automatic memory
 // never stops without a word: at the first such start, then at most once a day.
 // Whoever never set it up may want it that way, and is told only once.
