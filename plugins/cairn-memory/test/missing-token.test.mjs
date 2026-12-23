@@ -54,7 +54,7 @@ test('there is no notice with a token, with saving off, or from any other hook',
   const f = await computer(t);
   assert.equal(await f.start({ ...on, ...token }), '');
   assert.equal(await f.start(token), '');
-  assert.equal(await f.start({ CAIRN_MEMORY_CAPTURE: 'off' }), '');
+  assert.equal(await f.start({ ...on, CAIRN_MEMORY_CAPTURE: 'off' }), '');
   for (const [name, args] of [['hook.mjs', ['recall']], ['hook.mjs', ['capture-detached']], ['launch-capture.mjs', []]])
     assert.equal(await f.run(name, args, on), '');
   assert.equal((await readdir(f.data)).includes('automatic-memory-reminder'), false);
