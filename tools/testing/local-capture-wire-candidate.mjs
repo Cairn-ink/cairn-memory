@@ -63,6 +63,11 @@ async function upgradeClient(fixture, binary, { baseline, candidate, testClients
   assert.equal(JSON.parse(ok(child(node, [...flags, cli, 'init', '--database', databasePath], undefined, root, env))).status, 'initialized');
   const namespace = { ownerId: descriptor.ownerId, scope: 'project', projectId: descriptor.projectId };
   const { clients, forkPath } = await prepareBaseline(installed, binary, databasePath, { captureRoot: f.root, namespace, captureClient });
+  // The hooks above come from the engine's own command, after setup without saving.
+  // An upgrade keeps a recorded "off", so the record has to say what was turned on.
+  const choices = join(f.root, 'capture-settings.json'), settings = read(choices);
+  writeFileSync(choices, JSON.stringify({ ...settings, clients: { ...settings.clients,
+    [captureClient]: { ...settings.clients[captureClient], enabled: true } } }), { mode: 0o600 });
 
   // Keep a synthetic, empty-of-transcript source for the existing isolated
   // scoped-disable probe. The exercised installation retires its source.
