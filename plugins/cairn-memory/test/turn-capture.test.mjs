@@ -183,6 +183,23 @@ test('in a conversation that both used, only the turns of the person are saved',
   assert.deepEqual(g.texts(), [['Last question', 'Last answer']]);
 });
 
+for (const frozen of [true, false]) test(`a program that was cut off sends nothing and costs nothing, when the save before it failed ${
+  frozen ? 'on the way' : 'before it began'}`, { timeout: 60000 }, async t => {
+  const f = await computer(t), program = { CLAUDE_CODE_ENTRYPOINT: 'sdk-cli' };
+  await f.start(); await f.ask();
+  await f.write([user('First question'), assistant('First answer')]);
+  if (frozen) f.up = false; else f.offline = true;
+  await f.save(await f.size());
+  assert.equal(typeof (await f.state()).pendingEnd, frozen ? 'number' : 'undefined');
+  f.up = true; f.offline = false; f.bodies.length = 0;
+  await f.start('resume', program); await f.ask(program);
+  await f.write([user('Program question', { entrypoint: 'sdk-cli' }), assistant('Program part', null, { entrypoint: 'sdk-cli' })]);
+  await f.start('resume'); await f.ask();
+  await f.write([user('Last question'), assistant('Last answer')]);
+  await f.save(await f.size());
+  assert.deepEqual(f.texts().flat(), ['First question', 'First answer', 'Last question', 'Last answer']);
+});
+
 test('a fork sends nothing of what was said in the turns it copied', { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.start('fork'); await f.ask();

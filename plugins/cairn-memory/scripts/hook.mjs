@@ -687,28 +687,29 @@ const beginAtEnd = (statePath, transcriptPath, markers, account) =>
 
 // A save notes whose conversation this is before it asks the network for anything. If it
 // fails there, what was typed under this account is not left for another one. False means
-// that the conversation has already gone on under another account. Making up what an
-// earlier conversation owes never takes it back, and leaves nothing where nothing was.
-// Neither does Windows, where text without a recorded beginning is never sent.
-async function noteAccount(statePath, transcriptPath, { seen, turnEnd, dueEnd }) {
+// that the conversation has already gone on under another account. A late save never takes
+// it back: one that makes up what an earlier conversation owes, or whose launcher could
+// not tell where its turn ended. On Windows text without a recorded beginning is never
+// sent, so nothing is noted where nothing was.
+async function noteAccount(statePath, transcriptPath, { seen, turnEnd, late = false }) {
   const account = await positionAccount();
   const known = await sessionState(statePath).catch(() => undefined);
   if (known && underThisAccount(known, account)) return true;
-  let late = false, noted = true;
+  let goesOn = true, noted = true;
   const acquired = await withFileLock(`${statePath}.lock`, async () => {
     const state = await sessionState(statePath);
     if (underThisAccount(state, account)) return;
     if (underNoAccount(state, account)) {
-      if (Object.keys(state).length === 0 && (dueEnd !== undefined || portableHosted())) return;
+      if (Object.keys(state).length === 0 && portableHosted()) return;
       noted = await writeLocalActiveStartBoundary(statePath, () => ({ ...state, ...account }));
       return;
     }
-    late = dueEnd !== undefined || takenOver(state, seen) ||
-      (state.offset >= turnEnd && state.offset <= (await stat(transcriptPath)).size);
-    if (!late) noted = await beginAtEnd(statePath, transcriptPath, {}, account);
+    goesOn = !late && !takenOver(state, seen) &&
+      !(state.offset >= turnEnd && state.offset <= (await stat(transcriptPath)).size);
+    if (goesOn) noted = await beginAtEnd(statePath, transcriptPath, {}, account);
   });
   if (!acquired || !noted) throw new Error("capture_busy");
-  return !late;
+  return goesOn;
 }
 
 // The start has one second, and a busy computer can use that up. After a pause, the first
@@ -716,12 +717,12 @@ async function noteAccount(statePath, transcriptPath, { seen, turnEnd, dueEnd })
 // transcript yet while its hook runs, so the conversation can still begin here.
 async function beginAtPrompt(statePath, transcriptPath, account) {
   if ((await readControlState(dataDir)).generation === "initial") return;
-  const size = await stat(transcriptPath).then((info) => info.size, (error) => {
-    if (error.code === "ENOENT") return 0;
+  const exists = await stat(transcriptPath).then(() => true, (error) => {
+    if (error.code === "ENOENT") return false;
     throw error;
   });
   // A fork can still copy old text into an empty file. The time of the start tells it apart.
-  if (size > 0) await beginAtEnd(statePath, transcriptPath, {}, account);
+  if (exists) await beginAtEnd(statePath, transcriptPath, { prefixCutoff: copiedCutoff(undefined, observedAt) }, account);
   else await writeActiveStartBoundary(statePath, ({ generation }) => ({
     startPending: true, startGeneration: generation, startedAt: observedAt, ...account }), recallEnd);
 }
@@ -842,7 +843,7 @@ async function capture(hookInput, requestedGeneration) {
     read: (from, to) => readSlice(event.transcript_path, from, to) }, hookInput);
   const authority = dueAuthority(requestedGeneration, await accountFingerprint());
   const end = await markDue(credentialDir, event, authority, turnEnd).catch(() => undefined);
-  await makeUp(event, requestedGeneration, { seen, turnEnd, compacting });
+  await makeUp(event, requestedGeneration, { seen, turnEnd, compacting, late: turnEnd === undefined });
   if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end, authority);
 }
 
@@ -895,7 +896,7 @@ async function captureOwed(hookInput) {
       if (++tried > MAKE_UP_CONVERSATIONS) return;
       try {
         const cwd = await folderAt(event.transcript_path, owed.end) ?? event.cwd;
-        await makeUp({ ...event, cwd }, generation, { dueEnd: owed.end });
+        await makeUp({ ...event, cwd }, generation, { dueEnd: owed.end, late: true });
       } catch { continue; } // Still owed.
     } // Otherwise it was typed before a pause or under another account.
     await settleDue(credentialDir, owed.session, owed.end, owed.authority);
@@ -979,6 +980,7 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
     ...markers } = markersFromState(captureExtension);
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
   if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
+  const size = (await stat(transcriptPath)).size; // Without a transcript nothing was looked at.
   // This pre-decision marker must preserve authority, never refresh it. A record
   // without an account is this one's from here on, whatever becomes of the save.
   if (!markers.captureSeen) {
@@ -992,10 +994,10 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
     });
   }
   // A save ends where its turn ended, or where its frozen window did.
-  const size = (await stat(transcriptPath)).size;
   const end = Math.min(size, Math.max(dueEnd ?? turnEnd ?? size, cursor?.pendingEnd ?? 0));
   const fallback = (!cursor && markers.startOffset === undefined) || markers.prefixCutoff !== undefined;
-  const initial = cursor?.pendingEnd !== undefined ? windowInitial === true : fallback;
+  const initial = cursor?.pendingEnd !== undefined ? windowInitial === true :
+    fallback && markers.startOffset === undefined;
 
   // Only portable hosted cursors carry remote authority. Missing/invalid tags
   // cannot establish that an old range belongs to this active target, even at

@@ -1911,8 +1911,17 @@ not reuse of these six.
 - **The end of the answer.** Claude Code asks for the save about a quarter of a
   second before it writes the last lines of the turn. The save waits for them, for
   about three seconds at most. It does not wait when Claude Code does not name its
-  last answer to hooks (older versions), and it stops waiting when the file cannot
-  be read at that moment. The answer then comes with the next turn.
+  last answer to hooks (older versions), or when the length of the file could not be
+  read at that moment. Lines that the save did not see come with the next turn.
+- **Where the next turn begins.** Versions of Claude Code before 2.1.319 do not say
+  which turn a line belongs to. There, a next message that is written while the save
+  still waits can go with this save, or can end it before the answer is there.
+- **Two accounts at the same moment.** The plugin tells accounts apart by where the
+  transcript ended when the second one took over. When the same conversation is open in
+  two windows under two accounts, and the second one takes over while Claude still
+  writes an answer in the first, the rest of that answer goes to the second account
+  with its next turn. A save of the first account that only begins after that saves
+  nothing.
 - **Not saved:** what you type after a slash command, and the reason you type
   when you refuse an ordinary action.
 - **A pause between a question and its answer** leaves out both.

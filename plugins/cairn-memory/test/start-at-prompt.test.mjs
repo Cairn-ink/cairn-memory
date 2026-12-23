@@ -77,14 +77,28 @@ test('a save that only noted the account costs no turn', { timeout: 60000 }, asy
   assert.deepEqual(words(f), said('First'));
 });
 
-for (const empty of [false, true]) test(`a copy of an older conversation keeps its first turn, and nothing that was copied${
-  empty ? ' into an empty file' : ''}`, { timeout: 60000 }, async t => {
+test('a copy of an older conversation keeps its first turn, and nothing that was copied', { timeout: 60000 }, async t => {
   const f = await computerAfterPause(t);
-  if (empty) await f.write([]);
   assert.equal((await ask(f, began)).startPending, true);
   await f.write([...old(turn('Copied')), ...turn('First')]);
   await f.save();
   assert.deepEqual(words(f), said('First'));
+});
+
+// This needs no answer of the website about a pause, now or before.
+test('nothing that is copied into an empty file is sent', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await pause(f);
+  await f.write([]);
+  f.offline = true;
+  assert.equal((await ask(f, began)).startOffset, 0);
+  f.offline = false;
+  await f.write([...old(turn('Copied')), ...turn('First')]);
+  await f.save();
+  assert.deepEqual(words(f), said('First'));
+  assert.equal(f.bodies[0].window.initial, false);
+  await say(f, 'Second');
+  assert.deepEqual(words(f), said('First', 'Second'));
 });
 
 test('an older conversation that was never saved goes on from this prompt', { timeout: 60000 }, async t => {

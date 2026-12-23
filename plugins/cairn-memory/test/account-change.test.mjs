@@ -1,13 +1,13 @@
 // What one account could not save is never sent to another one. The position of
 // every conversation names its account by a hash.
 import assert from 'node:assert/strict';
-import { access, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, cp, readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
 import { answerHash } from '../lib/turn-window.mjs';
-import { assistant, computer, user } from './turn-capture-harness.mjs';
+import { assistant, computer, plugin, user } from './turn-capture-harness.mjs';
 
 const first = { CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-first' }, second = { CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-second' };
 const turn = name => [user(`${name} question`), assistant(`${name} answer`)];
@@ -126,7 +126,7 @@ for (const noted of ['start', 'prompt', 'save']) test(`a position from before th
 test('a save that stops half-way has already said whose the conversation is', { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.save(10, 'Stop', first); // There is no transcript yet.
-  assert.deepEqual(Object.keys(await f.state()).sort(), ['captureSeen', 'hostedAccount']);
+  assert.deepEqual(Object.keys(await f.state()), ['hostedAccount']);
   await f.write(turn('Private'));
   const { hostedAccount } = await f.state();
   await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
@@ -155,6 +155,37 @@ for (const portable of [false, true]) for (const hook of ['prompt', 'save']) tes
   await until(f, () => f.start('resume', first), state => state.hostedAccount === hostedAccount);
   await say(f, 'Back', first);
   assert.deepEqual(wordsOf(f).slice(-2), [['synthetic-first', 'Back question'], ['synthetic-first', 'Back answer']]);
+});
+
+// The second account comes right after a hook of the first one has looked whose position it is.
+const stall = `--import=data:text/javascript,${encodeURIComponent(`
+  import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
+  const { access, readFile, writeFile } = fs; let looked = false;
+  fs.readFile = async (path, ...rest) => { const found = await readFile(path, ...rest);
+    if (path !== process.env.STALL || looked) return found;
+    looked = true; await writeFile(path + '.seen', '');
+    while (!await access(path + '.go').then(() => true, () => false)) await new Promise(done => setTimeout(done, 5));
+    return found; };
+  syncBuiltinESMExports();`)}`;
+for (const portable of [false, true]) for (const hook of ['start', 'prompt', 'save', 'save without a size']) test(`a ${hook} that looked just before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 60000 }, async t => {
+  const f = await computer(t, { portable }), path = captureCursorPath(f.dataDir, f.session);
+  await f.write(turn('Old'));
+  await until(f, () => f.start('startup', first), has('hostedAccount'));
+  const before = await readFile(path), { hostedAccount } = JSON.parse(before);
+  await f.write(turn('Private'));
+  await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
+  const after = await readFile(path);
+  await writeFile(path, before);
+  const env = { ...first, NODE_OPTIONS: stall, STALL: path };
+  const late = { start: () => f.start('resume', env), prompt: () => f.ask(env), save: async () => f.save(await f.size(), 'Stop', env),
+    'save without a size': () => f.save(undefined, 'Stop', env) }[hook]();
+  while (!(await access(`${path}.seen`).then(() => true, () => false))) await pause(5);
+  await writeFile(path, after);
+  await writeFile(`${path}.go`, '');
+  await late;
+  assert.deepEqual(await f.state(), JSON.parse(after));
+  for (const words of ['Next', 'Later']) await say(f, words, second);
+  assert.deepEqual(wordsOf(f), [...next, ...later]);
 });
 
 // Leaves a file once this save looks at the transcript, which is where it begins to wait.
@@ -212,7 +243,40 @@ test('what an earlier conversation owes belongs to its account from the first tr
   assert.deepEqual(wordsOf(f).filter(([token]) => token === 'synthetic-second'), later);
 });
 
-test('a late save of the first account leaves what the second one still owes', { timeout: 90000 }, async t => {
+test('making up for the first account leaves the position of the second one', { timeout: 90000 }, async t => {
+  const f = await computer(t); f.session = 'transcript';
+  await f.start('startup', first); await say(f, 'Saved', first);
+  const { hostedAccount } = await f.state();
+  f.offline = true; await say(f, 'Private', first);
+  // The second account goes on in the same window, so no start drops what the first one owes.
+  await until(f, () => f.ask(second), state => state.hostedAccount !== hostedAccount);
+  await say(f, 'Next', second, { prompt: false }); f.offline = false;
+  const state = await f.state();
+  await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, first);
+  assert.deepEqual(await f.state(), state);
+  await say(f, 'Later', second, { prompt: false });
+  assert.deepEqual(wordsOf(f).slice(2), [...next, ...later]);
+});
+
+test('making up a turn that no save ever looked at says whose it is', { timeout: 90000 }, async t => {
+  const f = await computer(t); f.session = 'transcript';
+  await f.write(turn('Private'));
+  // The worker of the save ends at once, and the next conversation cannot reach the server.
+  f.plugin = join(f.workspace.path, 'plugin');
+  for (const directory of ['lib', 'scripts']) await cp(join(plugin, directory), join(f.plugin, directory), { recursive: true });
+  await writeFile(join(f.plugin, 'scripts/hook.mjs'), 'process.exit(0);\n');
+  await f.launch('Stop', first);
+  f.plugin = plugin;
+  assert.equal((await readdir(join(f.dataDir, 'capture-due'))).length, 1);
+  await assert.rejects(f.state(), { code: 'ENOENT' });
+  f.offline = true;
+  await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, first);
+  f.offline = false;
+  for (const words of ['Next', 'Later']) await say(f, words, second, { prompt: false });
+  assert.deepEqual(wordsOf(f), later);
+});
+
+for (const measured of [true, false]) test(`a late save of the first account leaves what the second one still owes${measured ? '' : ', also when it names no size'}`, { timeout: 90000 }, async t => {
   const f = await computer(t), owed = async () => (await readdir(join(f.dataDir, 'capture-due'))).length;
   f.session = 'transcript';
   await f.start('startup', first); await say(f, 'Saved', first);
@@ -220,7 +284,7 @@ test('a late save of the first account leaves what the second one still owes', {
   await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
   f.offline = true; await say(f, 'Next', second, { prompt: false }); f.offline = false;
   const state = await f.state();
-  await f.save(late, 'Stop', first);
+  await f.save(measured ? late : undefined, 'Stop', first);
   assert.deepEqual([await f.state(), await owed()], [state, 1]);
   await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, second);
   assert.deepEqual(wordsOf(f).slice(2), next);
