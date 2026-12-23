@@ -304,15 +304,18 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     assert.match(output, /^Waited 45 seconds, but Codex was still busy, so its saving setting was not\s+changed\. Run the same command again in a moment\.$/mu);
     // Neither a wrong state nor a command without the user's options may be given.
     assert.doesNotMatch(output, /local capture: |OFF|configuration_conflict|^npx @cairn-ink\/memory setup --local$/mu);
-    assert.match(output, unsaved(args === setup ? 'Claude Code and Codex' : 'Claude Code'));
+    assert.match(output, unsaved('Claude Code and Codex'));
   }
-  // Ctrl-C ends the wait at once, and setup can run again.
-  const cancelled = await whileSaving(undefined, () => interrupted(f, setup));
-  assert.equal(cancelled.status, 130, cancelled.output);
-  assert.ok(cancelled.seconds < 20, `setup went on for ${cancelled.seconds} seconds`);
-  assert.match(cancelled.output, /^Cancelled\.$/mu);
-  assert.match(cancelled.output, unsaved('Claude Code and Codex'));
-  assert.equal(existsSync(join(f.root, '.setup.lock')), false);
+  // Ctrl-C ends the wait at once, and the same command can run again.
+  for (const args of [setup, off]) {
+    const { status, output, seconds } = await whileSaving(undefined, () => interrupted(f, args));
+    assert.equal(status, 130, output);
+    assert.ok(seconds < 20, `setup went on for ${seconds} seconds`);
+    assert.match(output, /^Cancelled\.$/mu);
+    assert.match(output, unsaved('Claude Code and Codex'));
+    assert.ok(output.includes(`\nnpx @cairn-ink/memory ${args.join(' ')} --lang en\n`), output);
+    assert.equal(existsSync(join(f.root, '.setup.lock')), false);
+  }
   // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
   // Claude Code has its hooks here, but no record of the choice.
   const hooks = join(f.env.CODEX_HOME, 'hooks.json'), { hooks: { Stop, ...events }, ...rest } = readJSON(hooks);

@@ -8,13 +8,11 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
   { noCapture, reattach = false, pending = false }, context, previousCapture = {}) {
   const settings = await captureSettings(root);
   const executable = join(dirname(executableFor(root, engineId)), 'capture-cli.mjs');
-  const repaired = [], outcomes = [], active = new Set();
-  const stopped = () => repairing.filter(client => pending && !(noCapture && selected.includes(client)) &&
-    (settings.clients[client]?.enabled || active.has(client)) &&
-    (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
+  const repaired = [], outcomes = [], saving = new Set(repairing.filter(client => settings.clients[client]?.enabled));
   // A tool that waits for the rest of the setup is not said to be on.
   const say = async complete => {
-    const waiting = complete ? [] : stopped();
+    const waiting = repairing.filter(client => pending && !complete && saving.has(client) &&
+      (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
     for (const { client, receipt, outcome } of repaired) {
       if (outcome.status === 'active' && waiting.includes(client)) continue;
       if (outcome.status === 'active' && client === 'codex') {
@@ -40,8 +38,11 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
         enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
-      if (outcome.status === 'active') active.add(client);
-      if (disabled) await disableCapturePreference(root, descriptor, client);
+      if (outcome.status === 'active') saving.add(client);
+      if (disabled) {
+        await disableCapturePreference(root, descriptor, client);
+        saving.delete(client);
+      }
     } catch (error) {
       if (!report || disabled || ['local_saving_busy', 'codex_lock', 'auth_interrupted'].includes(error.key)) {
         await say(false).catch(() => {});

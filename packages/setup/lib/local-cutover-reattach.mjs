@@ -1,4 +1,4 @@
-import { SetupError } from './errors.mjs';
+import { AuthError, SetupError } from './errors.mjs';
 import { observedVector, registerClaude } from './local-claude.mjs';
 import { checkCodexLock, registerCodex } from './local-codex.mjs';
 import { dirname, join } from 'node:path';
@@ -148,6 +148,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     }
     const maintenance = maintenanceFor(root, migration.cutover.id);
     const intentPath = join(maintenance, 'repair.json');
+    if (context.signal?.aborted) throw new AuthError('interrupted');
     if (!current.operation || restart) {
       if (restart || (intent && next !== intent.to)) {
         const { privateWrite } = await cutoverImport('state');
