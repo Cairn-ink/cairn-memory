@@ -1,9 +1,9 @@
 name: mac codex end to end
-# Three branches, so that the few macOS machines are only asked for when the rest is right.
+# Three branches, so that the few macOS machines are only asked for when the rest is right. The fourth, cut, is one case alone.
 # The build refuses a temporary folder behind a link, which is what macOS has: it gets another one.
 on:
   push:
-    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple]
+    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple, ci/mac-codex-cut]
 permissions:
   contents: read
 concurrency:
@@ -132,9 +132,11 @@ jobs:
       fail-fast: false
       max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 1 }}
       matrix:
-        os: ${{ fromJSON(github.ref_name == 'ci/mac-codex-linux' && '["ubuntu-latest"]' || github.ref_name == 'ci/mac-codex-mac' && '["macos-15-intel"]' || '["macos-latest"]') }}
-        mode: [local, upgrade, cloud]
+        os: ${{ fromJSON((github.ref_name == 'ci/mac-codex-linux' || github.ref_name == 'ci/mac-codex-cut') && '["ubuntu-latest"]' || github.ref_name == 'ci/mac-codex-mac' && '["macos-15-intel"]' || '["macos-latest"]') }}
+        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-cut' && '["local"]' || '["local", "upgrade", "cloud"]') }}
     env:
+      # A terminal that is closed so many seconds after the answer, while the reply is being saved.
+      PROBE_CUT: ${{ github.ref_name == 'ci/mac-codex-cut' && '0.4,0.8,1.2,1.6,2,2.5,3' || '' }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       HOMEBREW_NO_ANALYTICS: '1'

@@ -91,6 +91,19 @@ async function check(label, expected, action) {
   await wait((row.words ?? []).filter((_, i) => measured || expected[i]), 25); await sleep(1500);
   row.actual = (row.words ?? []).map(saved); row.hosts = seen(); row.ok = !row.error && (measured || JSON.stringify(row.actual) === JSON.stringify(expected));
   console.log(`CASE ${row.ok ? measured ? 'note' : 'ok  ' : 'DIFF'} ${mode} ${label} | wanted ${measured ? '-' : expected.map(Number).join('')} | saved ${row.actual.map(Number).join('')} ${row.note ?? ''}${row.error ? ' | ' + row.error.split('\n')[0] : ''}`);
+  if (!row.ok) try { console.log('POSITION ' + JSON.stringify(position()).slice(0, 6000)); } catch (error) { console.log('POSITION ' + clean(error.message)); }
+}
+// After a wrong case: where saving stands in the conversation that was written last, and what kinds of records follow. No text of it.
+const under = (folder, match, found = []) => { for (const entry of existsSync(folder) ? readdirSync(folder, { withFileTypes: true }) : []) { const path = join(folder, entry.name); if (entry.isDirectory()) under(path, match, found); else if (match.test(entry.name)) found.push(path); } return found.sort((x, y) => statSync(y).mtimeMs - statSync(x).mtimeMs); };
+function position() {
+  const [conversation] = under(join(codexHome, 'sessions'), /^rollout-.*\.jsonl$/u); if (!conversation) return 'no conversation';
+  const cursors = under(home, /\.json$/u).flatMap(path => { try { const row = JSON.parse(readFileSync(path, 'utf8')); return /cursor/u.test(row.version) ? [row] : []; } catch { return []; } });
+  const text = readFileSync(conversation), kinds = []; let at = 0;
+  for (const line of text.toString('latin1').split('\n')) { const start = at; at += line.length + 1; if (!line) continue;
+    let row = {}; try { row = JSON.parse(Buffer.from(line, 'latin1').toString()); } catch { row = { type: 'NOT JSON' }; }
+    const { type, payload = {} } = row; kinds.push([start, [type, payload.type, payload.role, payload.item?.type, payload.turn_attribution?.turn_trigger, payload.turn_id?.slice(-4)].filter(Boolean).join('.'), /lantern[a-zx]*word\d{3}/u.exec(line)?.[0]].filter(value => value !== undefined)); }
+  const [cursor] = cursors, from = cursor ? cursor.offset : 0;
+  return { size: text.length, cursors: cursors.slice(0, 3).map(({ offset, issuedOrdinal, pending, blockedReason, suppressReplies }) => ({ offset, issuedOrdinal, blockedReason, suppressReplies, pending: pending && { state: pending.state, attempts: pending.attempts, waits: Math.round((pending.nextEligibleAt - Date.now()) / 1000), range: pending.projection?.range } })), records: kinds.filter(([start]) => start >= from - 3000).slice(0, 60) };
 }
 const python = process.env.PROBE_PYTHON ?? 'python3';
 async function talk(count, options = [], { typed = false, between, program = join(bin, 'codex'), begin = 'The synthetic lantern is', ending = 'please exec nothing', byScript = false } = {}) {
@@ -171,6 +184,30 @@ async function counted(action) {
   if (after !== before + Number(mac)) throw new Error(`status counted ${before}, then ${after}`);
   return { ...row, note: `(counted ${before}, then ${after})` };
 }
+if (process.env.PROBE_CUT) {
+  // A terminal that is closed while the last reply is still being saved, after so many seconds. Then the person goes on in the editor.
+  await check('the first conversation', null, () => talk(1, ['--no-daemon']));
+  for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+  for (const pause of process.env.PROBE_CUT.split(',')) {
+    process.env.TALK_PAUSE = env.TALK_PAUSE = pause;
+    await check(`closed after ${pause} s`, null, () => talk(1, ['--no-daemon']));
+    const cut = position(); console.log(`CUT ${pause} ` + JSON.stringify(cut.cursors?.[0]));
+    if (!cut.cursors?.[0]?.pending) continue;
+    delete env.TALK_PAUSE; const now = () => { const id = under(join(codexHome, 'sessions'), /^rollout-.*\.jsonl$/u)[0]; return JSON.parse(readFileSync(id, 'utf8').split('\n', 1)[0]).payload.id; };
+    const next = () => server(join(bin, 'codex'), async api => {
+      const threadId = now(), value = word(); await api.call('thread/resume', { threadId, cwd: work, approvalPolicy: 'never', sandbox: 'read-only' });
+      const { turn } = await api.call('turn/start', { threadId, input: [{ type: 'text', text: `The synthetic lantern is ${value}.`, text_elements: [] }] });
+      await api.wait('turn/completed', note => note.turn.id === turn.id); await sleep(4000); return { words: [value] };
+    });
+    let first; await check('the next turn, at once', null, async () => first = await next());
+    console.log('THEN ' + JSON.stringify(position().cursors?.[0]));
+    await sleep(285000);
+    await check('the next turn, five minutes later', [true], next);
+    console.log(`LATER ${asked} the turn that waited is ${saved(first.words[0]) ? 'saved now' : 'not saved'}`);
+    break;
+  }
+  process.exit(0);
+}
 // The first conversation starts Codex's background server, whose program has to pass its check first.
 await check('the very first conversation', null, () => talk(2));
 for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
@@ -227,8 +264,10 @@ const goesOn = options => server(join(bin, 'codex'), async api => {
   return { words: [value] };
 }, options);
 await mine('for the server');
-await check('a server that a program started', [false], () => counted(() => goesOn({ byScript: true })));
+let other;
+await check('a server that a program started', [false], () => counted(async () => { const row = await goesOn({ byScript: true }); [other] = row.words; return row; }));
 await check('the same server without that program', [true], () => goesOn());
+console.log('LATER what that program had asked: saved ' + Number(Boolean(other) && saved(other)));
 for (const [label, program] of others.map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) {
   if (!existsSync(program)) { console.log('SKIP', label); continue; }
   await check(label + ' like the editor, two turns', [true, true], () => editor(program, 2));
