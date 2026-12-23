@@ -69,11 +69,12 @@ async function open(t, vectorCount) {
     embedder: { model: "fixture", dimensions: 1536, embed: async texts => texts.map(vectorOf) },
     embedQuery: { embedQuery: async (_, text) => ({ model: "fixture", vector: vectorOf(text) }) },
   });
-  // One memory with two source messages. Only its text can show that the second repeats a forgotten sentence.
+  // One memory with two source messages. The second has a forgotten sentence inside a longer one, so no digest can
+  // tell, only shingles.
   const event = { client: "capture", sessionId: "tea", eventId: "tea" };
   await service.enqueueCapture(scope, { ...event, messages: [
     { id: "plain", role: "user", content: "Tea is served at four.", occurredAtMs: 1000 },
-    { id: "quoting", role: "user", content: `Tea is served at four. ${quoted}`, occurredAtMs: 2000 },
+    { id: "quoting", role: "user", content: `Tea is served at four, and ${quoted.slice(0, -1)} of the shed.`, occurredAtMs: 2000 },
   ] });
   assert.equal((await service.runCapture(scope, event)).status, "done");
   await pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind, created_at)
@@ -179,9 +180,8 @@ test("a memory near more facts than one batch is compared with all of them", dbT
     SELECT id, $1, id, encode(sha256(id::bytea), 'hex'), 'fact', embedding::vector, 'fixture', 'web', now()
     FROM unnest(ARRAY['saved-0', 'saved-1'], $2::text[]) AS x(id, embedding)`, [f.owner, near.map(vector => JSON.stringify(vector))]);
   const verdicts = await f.whole();
-  assert.deepEqual(["saved-0", "saved-1"].map(id => verdicts.get(id)), [true, false]);
-  const { items } = await f.service.recent(f.scope, { cursor: null, limit: 50 });
-  assert.deepEqual(items.map(({ id }) => id).filter(id => id.startsWith("saved-")), ["saved-1"]);
+  const shown = new Set((await f.service.recent(f.scope, { cursor: null, limit: 50 })).items.map(({ id }) => id));
+  assert.deepEqual(["saved-0", "saved-1"].map(id => [verdicts.get(id), shown.has(id)]), [[true, false], [false, true]]);
 });
 
 test("source messages are still compared with every forgotten sentence", dbTest, async t => {
