@@ -291,8 +291,18 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     assert.doesNotMatch(output, /local capture: |OFF|configuration_conflict|^npx @cairn-ink\/memory setup --local$/mu);
     assert.match(output, unsaved(args === setup ? 'Claude Code and Codex' : 'Claude Code'));
   }
+  // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
+  const hooks = join(f.env.CODEX_HOME, 'hooks.json'), { hooks: { Stop, ...events }, ...rest } = readJSON(hooks);
+  writeFileSync(hooks, JSON.stringify({ ...rest, hooks: events }));
+  const conflict = run(f, setup);
+  assert.equal(conflict.status, 2, conflict.output);
+  assert.match(conflict.output, /Codex local capture: blocked \(configuration_changed\)/u);
+  assert.match(conflict.output, unsaved('Claude Code and Codex'));
+  assert.doesNotMatch(conflict.output, /local capture: on/u);
+  writeFileSync(hooks, JSON.stringify({ ...rest, hooks: { ...events, Stop } }));
   assert.match(ok(f, setup), /Claude Code local capture: on[^]*Codex local capture: on/u);
   assert.equal(existsSync(change), false);
+  ok(f, ['uninstall', '--local', '--client', 'claude', '--yes']);
   writeFileSync(settingsLock, '', { mode: 0o600 });
   const locked = run(f, setup);
   unlinkSync(settingsLock);
@@ -300,6 +310,7 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   assert.match(locked.output, /^Another Cairn setup is running\.$/mu);
   assert.ok(locked.output.includes(settingsLock), locked.output);
   assert.doesNotMatch(locked.output, /local capture: |OFF|configuration_conflict/u);
+  assert.ok((await descriptor(f)).clients.claude);
   for (const args of [off, ['uninstall', '--local', '--yes']])
     assert.match(await whileSaving(25, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
 });

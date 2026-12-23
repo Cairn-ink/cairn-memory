@@ -28,16 +28,16 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
         enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
     } catch (error) {
-      const busy = ['local_saving_busy', 'codex_lock'].includes(error.key);
-      if (busy) unfinished();
-      if (!report || disabled || busy) throw error;
+      if (!report || disabled || ['local_saving_busy', 'codex_lock'].includes(error.key)) { unfinished(); throw error; }
       outcome = { status: 'blocked', reason: error.reason ?? 'configuration_conflict', failed: true };
     }
     if (disabled) await disableCapturePreference(root, descriptor, client);
     if (report) repaired.push({ client, receipt, outcome });
   }
   // Said last: a tool that is still busy stops the repair of the others too.
+  const failed = repaired.some(({ outcome }) => outcome.failed);
   for (const { client, receipt, outcome } of repaired) {
+    if (pending && failed && outcome.status === 'active') continue;
     if (outcome.status === 'active' && client === 'codex') {
       outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
         outcome.request.installation.qualificationConfigPath, context);
@@ -46,6 +46,6 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
     outcomes.push({ client, requested: outcome.status !== 'disabled', failed: outcome.failed,
       ...showCapture(client, outcome, context, skippedOverLimitRecords) });
   }
-  if (outcomes.some(outcome => outcome.failed)) unfinished();
+  if (failed) unfinished();
   return outcomes;
 }

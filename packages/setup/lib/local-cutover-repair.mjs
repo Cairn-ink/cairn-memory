@@ -107,7 +107,11 @@ export async function repairActiveLocal(options, selection, detection, context, 
     if (!registered.length || (switchGeneration && manual)) return 1;
     const repairCapture = (group, pending = false) => repairActiveCapture(root, maintenance, current, next, group, selected,
       { ...options, pending }, { ...context, onChild });
-    const capture = await repairCapture(registered, switchGeneration);
+    // A tool that is registered again is recorded, also when a later tool stops this setup.
+    const capture = await repairCapture(registered, switchGeneration).catch(async error => {
+      if (!switchGeneration) await writeDescriptor(root, current);
+      throw error;
+    });
     if ((switchGeneration || consent === 2) && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     if (switchGeneration) {
       const attached = current.engine?.id === old;
