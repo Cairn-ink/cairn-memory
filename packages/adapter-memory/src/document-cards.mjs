@@ -1,4 +1,4 @@
-import { allDigests, coreDigest, CoreError, compareUtf8 } from "@cairn-ink/core";
+import { allDigests, coreDigest, CoreError, compareUtf8, keptOriginal } from "@cairn-ink/core";
 import { collectCardEmbeddingBacklog, createTextWithholding, DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardEmbeddingPayload, documentCardVisible,
   usableCardEmbedding, validateCardEmbeddingTarget } from "@cairn-ink/core/routing";
 import { cardSourceDenied, sourceDenied } from "./receipt-read-safety.mjs";
@@ -24,6 +24,14 @@ import { copyScope, readEmbedding, snapshotArray, validateCardId, validateTime, 
 /** @param {unknown} value */
 function requireString(value) {
   if (typeof value !== "string" || !value) throw new CoreError("invalid_input");
+}
+
+/** The title and the body as they were written, while they still convert to the stored ones. @param {CardWrite} card */
+function cardOriginal({ title, body, original }) {
+  const writtenTitle = keptOriginal(title, original?.title);
+  const writtenBody = keptOriginal(body, original?.body);
+  if (writtenTitle === null && writtenBody === null) return undefined;
+  return { ...(writtenTitle !== null && { title: writtenTitle }), body: writtenBody ?? body };
 }
 
 /** @param {MemoryLinks} existing @param {MemoryLinks} links */
@@ -275,9 +283,10 @@ export function createForgottenReceiptCheck(matchFacts, ringKeys) {
  * @param {CardEmbeddingWithholding} readWithholding
  * @param {ReturnType<typeof createForgottenReceiptCheck>} forgottenReceiptCheck
  * @param {CardVisibilityInputs["amendmentMaskReader"]} [amendmentMaskReader]
+ * @param {boolean} [originalText]
  * @returns {DocumentCardStore<StoredDocumentCardRecord> & CardPlacementVisibility} */
 export function createDocumentCardStore(port, now, buildVisibilityInput, amendmentWithheld, searchEnabled, readWithholding,
-  forgottenReceiptCheck, amendmentMaskReader) {
+  forgottenReceiptCheck, amendmentMaskReader, originalText) {
   const cardVisible = createCardVisibility(buildVisibilityInput);
   /** @param {Tx} tx @param {State} state @param {Scope} scope @param {CardEntry | undefined} entry
    * @param {ReturnType<CardVisibilityInputs["amendmentMaskReader"]> | undefined} readAmendment
@@ -500,6 +509,9 @@ export function createDocumentCardStore(port, now, buildVisibilityInput, amendme
         if (copy.scope?.owner !== tx.owner || copy.scope.namespace !== namespace) throw new CoreError("invalid_input");
         if (!Array.isArray(copy.sourceMemories) || !Array.isArray(copy.stale)) throw new CoreError("invalid_input");
         Reflect.deleteProperty(copy, "amendments");
+        const original = originalText ? cardOriginal(copy) : undefined;
+        if (original) copy.original = original;
+        else delete copy.original;
         copy.stale = copy.stale.map(({ memoryId, replacementMemoryId }) => ({ memoryId, replacementMemoryId }));
         /** @type {CardEntry["embedding"]} */
         let indexedEmbedding;

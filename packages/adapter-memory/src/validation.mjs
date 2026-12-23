@@ -1,4 +1,4 @@
-import { CoreError, isErrorCode, placeholderReceipt, receiptExcerpt, validateSuppressionFact } from "@cairn-ink/core";
+import { CoreError, isErrorCode, keptOriginal, placeholderReceipt, receiptExcerpt, validateSuppressionFact } from "@cairn-ink/core";
 import { copyWindow } from "./retrieval-window.mjs";
 
 /** @typedef {import("@cairn-ink/core/ports").InsertRow} InsertRow */
@@ -146,14 +146,17 @@ function copyDigests(digests) {
   }
 }
 
-/** @param {readonly import("@cairn-ink/core/ports").CaptureMessage[]} messages */
-export function copyCaptureMessages(messages) {
+/** @param {readonly import("@cairn-ink/core/ports").CaptureMessage[]} messages
+ * @param {boolean} [originalText] Keep the texts as they were written.
+ * @returns {import("@cairn-ink/core/ports").CaptureMessage[]} */
+export function copyCaptureMessages(messages, originalText = false) {
   return snapshotArray(messages).map((message) => {
     if (!message) invalid();
     const { id, role, content, occurredAtMs } = message;
     if (typeof id !== "string" || id.length > 512 || !roles.includes(role) || typeof content !== "string") invalid();
     if (occurredAtMs !== null && !Number.isSafeInteger(occurredAtMs)) invalid();
-    return { id, role, content, occurredAtMs };
+    const original = originalText ? keptOriginal(content, message.original) : null;
+    return { id, role, content, occurredAtMs, ...(original !== null && { original }) };
   });
 }
 

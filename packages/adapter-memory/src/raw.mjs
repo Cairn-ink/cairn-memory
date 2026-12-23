@@ -25,7 +25,7 @@ import { admissionScope, copyCaptureMessages, copyReadScope, guardCaptureScope, 
 /** @import { CaptureKey, CaptureMessage, DocumentCardSourceMessage, FingerprintKeyProvider, ItemRef, Namespace, RawAppliedRef,
  * RawSegment, RawSourceTuple, RetrievalScope, Scope, StorageAdapter, Tx, VisibleRawCorrection } from "@cairn-ink/core/ports" */
 /** @import { IssuedRun, State } from "./unit-of-work.mjs" */
-/** @typedef {Omit<RawSegment, "score">} RawEntry */
+/** @typedef {Omit<RawSegment, "score"> & Pick<CaptureMessage, "original">} RawEntry */
 /** @typedef {Pick<RawEntry, "client" | "sessionId">} Session */
 /** @typedef {Pick<RawEntry, "client" | "sessionId" | "messageId" | "occurredAtMs" | "content">} RawEvidence */
 /** @typedef {import("../../core/src/privacy/withholds.mjs").MaskedReadOutcome} MaskedReadOutcome */
@@ -56,11 +56,11 @@ export function rawId({ owner, namespace }, { client, sessionId }, id) {
 }
 
 /** @param {Scope} scope @param {Session} session @param {CaptureMessage} message @returns {RawEntry} */
-function rawEntry(scope, session, { id, role, content, occurredAtMs }) {
+function rawEntry(scope, session, { id, role, content, occurredAtMs, original }) {
   const { client, sessionId } = session;
   return {
     ref: { type: "raw", namespace: scope.namespace, id: rawId(scope, session, id) },
-    client, sessionId, messageId: id, role, content, occurredAtMs,
+    client, sessionId, messageId: id, role, content, occurredAtMs, ...(original !== undefined && { original }),
   };
 }
 
@@ -76,6 +76,7 @@ async function blankCaptureMessages(state, namespace, matches, onBlank) {
       if (message.content !== "" && await matches(key, message)) {
         onBlank?.({ client: key.client, sessionId: key.sessionId, messageId: message.id }, message.content);
         message.content = "";
+        delete message.original;
         blanked++;
       }
     }
@@ -83,9 +84,9 @@ async function blankCaptureMessages(state, namespace, matches, onBlank) {
   return blanked;
 }
 
-/** @param {readonly CaptureMessage[]} messages */
-function copyRawMessages(messages) {
-  const copied = copyCaptureMessages(messages);
+/** @param {readonly CaptureMessage[]} messages @param {boolean} [originalText] */
+function copyRawMessages(messages, originalText) {
+  const copied = copyCaptureMessages(messages, originalText);
   if (copied.some(({ id }) => id.length === 0)) throw new CoreError("invalid_input");
   return copied;
 }
@@ -190,6 +191,13 @@ function publicSegment(segment) {
   return { ...segment, ref: { ...segment.ref } };
 }
 
+/** A row for the reads, which never return the text as it was written. @param {RawEntry} row @returns {RawEntry} */
+function readRow(row) {
+  if (row.original === undefined) return row;
+  const { original: _original, ...rest } = row;
+  return rest;
+}
+
 /**
  * @param {ReturnType<typeof import("./unit-of-work.mjs").createUnitOfWork>} work
  * @param {FingerprintKeyProvider} keys
@@ -200,9 +208,10 @@ function publicSegment(segment) {
  * @param {boolean} [documentCards]
  * @param {ReturnType<typeof import("./document-cards.mjs").createCardEmbeddingEraser>} [eraseDeniedVectors]
  * @param {boolean} [rawCorrections]
+ * @param {boolean} [originalText]
  */
 export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSessionKey,
-  rationaleEdges = false, documentCards = false, eraseDeniedVectors, rawCorrections = false) {
+  rationaleEdges = false, documentCards = false, eraseDeniedVectors, rawCorrections = false, originalText = false) {
   const cursorBinding = crypto.randomUUID();
   const policy = { hashSessionKey, rowShingles: false };
   let rawKeyConflict = 0;
@@ -688,7 +697,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
         const [history] = await readMemoryCorrectionHistory(state, scope, [row]);
         if (!await visibleRawCorrection(row, history, visible)) continue;
       }
-      rows.push(row);
+      rows.push(readRow(row));
       if (selection.page && rows.length > selection.page.limit) break;
     }
     return rows;
@@ -1034,7 +1043,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       return port.write(tx, guarded, "conditional", () => {
         const admission = guarded.copyKey();
         const { scope } = admission;
-        const batch = copyRawMessages(messages);
+        const batch = copyRawMessages(messages, originalText);
         const entries = batch.map((message) => rawEntry(scope, admission, message));
         return async (getState, markDirty, run) => {
           if (!entries.length) return { archived: 0 };
@@ -1088,7 +1097,7 @@ export function createRawPorts({ port, runSeed }, keys, ringKeys, labels, hashSe
       return port.write(tx, guarded, "conditional", () => {
         const selection = guarded.copyScope();
         const admission = copySession(session);
-        const copied = copyRawMessages(messages);
+        const copied = copyRawMessages(messages, originalText);
         const { withheld, forgotten } = copyImportPositions(options, copied.length);
         return async (getState, _markDirty, run) => {
           const counts = { archived: 0, existing: 0, withheld: 0 };

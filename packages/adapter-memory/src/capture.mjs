@@ -76,11 +76,11 @@ function copyResult(stored, pending) {
  * @param {ReturnType<typeof import("./fact-match.mjs").createFactMatcher>} matchFacts
  * @param {boolean} embeddingRequiredOnInsert
  * @param {RawLineage} privacy
- * @param {{rawArchive: boolean, contextRead: boolean, documentCards: boolean, inspect: boolean}} flags
+ * @param {{rawArchive: boolean, contextRead: boolean, documentCards: boolean, inspect: boolean, originalText?: boolean}} flags
  * @returns {import("./index.d.mts").MemoryAdapter["capture"] & import("../../core/src/ports/capture.d.ts").SourceFilter}
  */
 export function createCapturePorts(port, { memories, finishWrites, readWritePolicy }, now, matchFacts, embeddingRequiredOnInsert,
-  privacy, { rawArchive, contextRead: retainReceipts, documentCards, inspect }) {
+  privacy, { rawArchive, contextRead: retainReceipts, documentCards, inspect, originalText }) {
   const lineage = rawArchive ? privacy : undefined;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
@@ -262,6 +262,8 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
             suppressedCount: suppressedItems.length, ...(suppressedItems.length > 0 && { suppressedItems }),
             duplicateCount, counters: policy.counters };
           const result = copyResult(stored, true);
+          // The archive keeps the texts as they were written. A finished event does not need them any more.
+          for (const message of claim.messages ?? []) delete message.original;
           state.claims.set(identity, { key: claim.key, messages: claim.messages, messageIds: claim.messageIds,
             status: "finished", result: stored });
           state.activeTokens.delete(token);
@@ -379,7 +381,7 @@ export function createCapturePorts(port, { memories, finishWrites, readWritePoli
       const scope = admissionScope(tx, key);
       return port.capture(tx, scope, () => {
         const copy = scope.copyKey();
-        const batch = copyCaptureMessages(messages);
+        const batch = copyCaptureMessages(messages, originalText);
         return async (getState, run) => {
           const state = getState();
           const identity = captureIdentity(copy.client, copy.eventId);
