@@ -19,62 +19,66 @@ const run = (file,args) => new Promise((resolve,reject)=>{
 const START=String.raw`(\w{3} +\w{3} +\d+ +[\d:]{8} +\d{4})`;
 const rows = (output,pattern) => output.split('\n').map(line=>pattern.exec(line)).filter(Boolean);
 
-// ps joins the arguments with spaces, so a value with a space in it looks like
-// more words. Only a path or a setting can hold such a value, and of the
-// settings those with one word, a number or a switch cannot.
-const VALUES=new Set(['-c','--config','--enable','--disable','-m','--model','-p','--profile','-C','--cd','-i','--image',
-  '-a','--ask-for-approval','-s','--sandbox','--local-provider','--add-dir','--remote','--remote-auth-token-env','--env']);
-const LOOSE=/^(?:-[cCi]|--config|--cd|--add-dir|--image)(?:=|$)|^-[cCi]./u;
-const SETTING=/^(?:-c|--config)=?/u;
-const ONE_WORD=/^(?:(?:model|model_provider|model_reasoning_effort|model_reasoning_summary|model_verbosity|approval_policy|sandbox_mode|service_tier|web_search)=(?:"[^"]*"|'[^']*'|[^"'\s]+)|[\w.-]+=(?:true|false|\d+))$/u;
-const automation = word => word==='exec' || word==='e';
-/** The first word that is no option, and whether a run by a program can hide behind an unclear value. */
-export function joinedCommand(text) {
-  const words=text.split(' ').filter(Boolean);
-  let loose=false;
-  for(let index=0;index<words.length;index++) {
-    const word=words[index];
-    const unclear = () => loose && words.slice(index).some(automation);
-    if(word==='--')return {command:undefined,unclear:unclear()};
-    if(!word.startsWith('-'))return {command:word,unclear:!automation(word) && unclear()};
-    const setting=SETTING.exec(word);
-    loose ||= LOOSE.test(word) && !(setting && ONE_WORD.test(word.slice(setting[0].length) || (words[index+1] ?? '')));
-    if(VALUES.has(word))index++;
+// Options of codex and of codex exec whose value is the next word.
+const VALUES=new Set(['-c','--config','--enable','--disable','-m','--model','-p','--profile','-C','--cd','-i','--image','-a','--ask-for-approval',
+  '-s','--sandbox','--local-provider','--add-dir','--remote','--remote-auth-token-env','--env','--effort','--verbosity','--reasoning-summary',
+  '--service-tier','--web-search','--approvals-reviewer','--thread-source','--cyber-access-program','--output-schema','--color','-o','--output-last-message']);
+const isExec = word => word==='exec' || word==='e';
+// The position of the first word that is no option.
+const command = (words,from=0) => {
+  for(let index=from;index<words.length && words[index]!=='--';index++) {
+    if(!words[index].startsWith('-'))return index;
+    if(VALUES.has(words[index]))index++;
   }
-  return {command:undefined,unclear:false};
+  return words.length;
+};
+/**
+ * How this Codex was started: exec, app-server, other or unclear. Never a word of the text.
+ * A new codex exec run says so in the conversation itself. What only the arguments show is
+ * codex exec resume, which continues a person's conversation. ps joins the arguments with
+ * spaces, so a prompt can look like a command, and a folder with a space in its name looks
+ * like more words: behind an option, every later word can be the command.
+ */
+export function launchKind(text) {
+  const words=text.split(' ').filter(Boolean),at=command(words);
+  if(isExec(words[at]))return at===0 && words[command(words,1)]==='resume'?'exec':'unclear';
+  const hidden=words[0]?.startsWith('-') && words[0]!=='--'?words.findIndex(isExec):-1;
+  if(hidden!==-1 && words.includes('resume',hidden+1))return 'unclear';
+  return words[at]==='app-server'?'app-server':'other';
 }
 
 export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
   try {
-    const parents=new Map(rows(await list(PS,['-A','-o','pid=,ppid=']),/^\s*(\d+)\s+(\d+)\s*$/u).map(row=>[Number(row[1]),Number(row[2])]));
+    const parents=new Map(rows(await list(PS,['-A','-o','pid=,ppid=,lstart=']),new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+${START}\\s*$`,'u'))
+      .map(row=>[Number(row[1]),{parent:Number(row[2]),start:row[3]}]));
     const chain=[];
-    for(let next=pid;next>1 && chain.length<24 && !chain.includes(next);next=parents.get(next)??0)chain.push(next);
+    for(let next=pid;next>1 && chain.length<24 && !chain.includes(next);next=parents.get(next)?.parent??0)chain.push(next);
     if(!chain.length)return undefined;
-    const before=new Map(rows(await list(PS,['-ww','-o','pid=,lstart=,comm=','-p',chain.join(',')]),new RegExp(`^\\s*(\\d+)\\s+${START}\\s+(.+)$`,'u'))
+    const names=new Map(rows(await list(PS,['-ww','-o','pid=,lstart=,comm=','-p',chain.join(',')]),new RegExp(`^\\s*(\\d+)\\s+${START}\\s+(.+)$`,'u'))
       .map(row=>[Number(row[1]),{start:row[2],name:row[3]}]));
-    const candidates=chain.filter(id=>before.has(id) && program(before.get(id).name));
-    const [closest]=candidates;
-    if(closest===undefined)return undefined;
+    // Another program can get the number of one that ended. Every parent must still be the same one.
+    if(chain.some(id=>names.get(id)?.start!==parents.get(id)?.start))return undefined;
+    const candidates=chain.filter(id=>program(names.get(id).name));
+    [pid]=candidates;
+    if(pid===undefined)return undefined;
     // The name comes from whoever started the program. The file comes from the
     // system: the first text entry is the program itself, the others are libraries.
-    const entry=/^ftxt\n(?:[^n].*\n)*?D(0x[\da-f]+)\ni(\d+)\n(?:[^n].*\n)*?n(\/.+)$/mu
-      .exec(await list(LSOF,['-b','-w','-n','-P','-a','-p',String(closest),'-d','txt','-F','fDin']));
-    if(!entry || !program(entry[3]))return undefined;
-    const binaryPath=entry[3],key=await identity(binaryPath),info=await file(binaryPath,{bigint:true});
+    const lines=(await list(LSOF,['-b','-w','-n','-P','-a','-p',String(pid),'-d','txt','-F','fDin'])).split('\n');
+    const first=lines.indexOf('ftxt')+1,entry={};
+    for(const line of first?lines.slice(first):[]){if(line.startsWith('f'))break;entry[line[0]]??=line.slice(1);}
+    if(!entry.n?.startsWith('/') || !program(entry.n))return undefined;
+    const binaryPath=entry.n,key=await identity(binaryPath),info=await file(binaryPath,{bigint:true});
     // Codex was updated while it runs: the path holds another file now.
-    if(info.dev!==BigInt(entry[1]) || info.ino!==BigInt(entry[2]))return undefined;
+    if(info.dev!==BigInt(entry.D) || info.ino!==BigInt(entry.i))return undefined;
     const after=new Map(rows(await list(PS,['-ww','-o','pid=,lstart=,args=','-p',candidates.join(',')]),new RegExp(`^\\s*(\\d+)\\s+${START}\\s+(.+)$`,'u'))
       .map(row=>[Number(row[1]),{start:row[2],line:row[3]}]));
-    const invocations=candidates.map(id=>{
-      const {start,name}=before.get(id),now=after.get(id);
-      // Another program can get the number of one that ended.
-      if(now?.start!==start || !(now.line===name || now.line.startsWith(name+' ')))return undefined;
-      return joinedCommand(now.line.slice(name.length));
+    const kinds=candidates.map(id=>{
+      const {start,name}=names.get(id),now=after.get(id);
+      return now?.start===start && (now.line===name || now.line.startsWith(name+' ')) ? launchKind(now.line.slice(name.length)) : undefined;
     });
-    if(!invocations[0])return undefined;
-    const execSession=invocations.some(value=>!value || value.unclear || automation(value.command));
-    const unclear=execSession && !invocations.some(value=>value && automation(value.command));
-    return {identity:key,binaryPath,kind:invocations[0].command==='app-server'?'app-server':'cli',pid:closest,
-      ...(execSession?{execSession:true}:{}),...(unclear?{unclear:true}:{})};
+    if(!kinds[0])return undefined;
+    const execSession=kinds.some(kind=>!['app-server','other'].includes(kind));
+    return {identity:key,binaryPath,kind:kinds[0]==='app-server'?'app-server':'cli',pid,
+      ...(execSession?{execSession:true}:{}),...(execSession && !kinds.includes('exec')?{unclear:true}:{})};
   } catch {return undefined;}
 }

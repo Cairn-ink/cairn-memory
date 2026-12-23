@@ -87,7 +87,7 @@ node packages/setup/bin/memory.mjs setup --client codex --dry-run
 npx @cairn-ink/memory@latest setup --client codex
 ```
 
-需要 Node ≥22.16、Linux／WSL／macOS，以及已驗收的 Codex。安裝時只詢問尚未連接的工具，已連接的工具直接更新。預設連到 cairn.ink，登入時顯示，不詢問 endpoint 或每日上限。Codex 每日預設 200 次自動保存，已有設定會保留；可用 `setup --codex-daily-cap N` 或 `config --codex-daily-cap N` 修改。接著走與 Claude 相同的瀏覽器授權。Hooks 不接受 broad PAT fallback；授權 route 不支援時保留 disabled 狀態，明說原因。`--no-browser` 顯示代碼供手動開頁，`--reauthorize` 換發 hook credential；保存成功並讀回驗證後才 ACK。
+需要 Node ≥22.16、Linux／WSL／macOS，以及已驗收的 Codex。安裝時只詢問尚未連接的工具，已連接的工具直接更新；macOS 上，之前裝好、還沒有自動記憶的 Codex 會先問一次。預設連到 cairn.ink，登入時顯示，不詢問 endpoint 或每日上限。Codex 每日預設 200 次自動保存，已有設定會保留；可用 `setup --codex-daily-cap N` 或 `config --codex-daily-cap N` 修改。接著走與 Claude 相同的瀏覽器授權。Hooks 不接受 broad PAT fallback；授權 route 不支援時保留 disabled 狀態，明說原因。`--no-browser` 顯示代碼供手動開頁，`--reauthorize` 換發 hook credential；保存成功並讀回驗證後才 ACK。
 
 MCP 是獨立授權：預設保留或新增裸 HTTP entry，提供 `codex mcp login cairn`，由 Codex 保存 OAuth credential。請在中立目錄登入，避免專案設定覆寫。既有有效 PAT／env credential 路徑保留；明確選 `pat` 或 `--manual-token` 時才用隱藏 prompt 保存 MCP PAT。**MCP PAT 為 config.toml 裡的 0600 明文；它不會被拿來當 hook credential。**
 

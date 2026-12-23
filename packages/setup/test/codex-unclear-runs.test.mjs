@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -67,7 +67,7 @@ test('local status says so too, for the engine in use', { ...linux, timeout: 300
     { env, cwd: parent, encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL' });
   assert.ifError(installed.error);
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
-  const status = () => operator(f, ['status']).replace(/\s+/gu, ' ');
+  const status = options => operator(f, ['status'], options).replace(/\s+/gu, ' ');
   const before = status();
   assert.ok(before.includes('Local cutover active.'), before);
   assert.doesNotMatch(before, /Codex conversations not saved/u);
@@ -75,4 +75,19 @@ test('local status says so too, for the engine in use', { ...linux, timeout: 300
   await recordUnclearRun(join(capture, readdirSync(capture).find(name => name.startsWith('core-'))), 'synthetic-session');
   const after = status();
   assert.ok(after.includes(translator('en')('codex_unclear_runs', { count: 1 })), after);
+  // The same screens on a Mac: an engine from before macOS was supported saves nothing from Codex there.
+  const preload = join(parent, 'mac.mjs'), earlier = translator('en')('local_capture_codex_macos').replace(/\s+/gu, ' ');
+  writeFileSync(preload, `import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      const module = next(url, context), from = 'platform = process.platform';
+      if (!url.endsWith('/lib/setup.mjs')) return module;
+      if (!module.source.toString().includes(from)) throw new Error('setup no longer takes a platform');
+      return { ...module, source: module.source.toString().replace(from, "platform = 'darwin'") };
+    } });`);
+  const supported = status({ preload });
+  assert.ok(!supported.includes(earlier), supported);
+  const engines = join(home, '.cairn-memory/engine'), inside = 'app/node_modules/cairn-memory-core-local-candidate/integrations/codex/running-host-darwin.mjs';
+  for (const engine of readdirSync(engines)) rmSync(join(engines, engine, inside), { force: true });
+  assert.ok(status({ preload }).includes(earlier));
+  assert.ok(!status().includes(earlier));
 });

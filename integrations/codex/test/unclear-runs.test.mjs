@@ -7,6 +7,7 @@ import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { policyPath } from '../../client/automatic-policy.mjs';
 import { setPaused } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
+import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { privateDirectory, privateWrite } from '../../client/private-state.mjs';
 import { withLockClock } from '../../client/testing/lock-contention.mjs';
 import { clientOptions, writeCredential, writePromptRecall } from '../installed-state.mjs';
@@ -25,17 +26,17 @@ async function folder(t) {
 
 test('a conversation counts once, for 30 days, and its file holds only a hash and a time',async t=>{
   const {directory,file}=await folder(t),at=value=>({now:()=>value*DAY});
-  assert.equal(await countUnclearRuns(directory),0);
+  assert.equal(await countUnclearRuns(directory),undefined);
   await recordUnclearRun(directory,'first-session',at(100));
   await recordUnclearRun(directory,'second-session',at(110));
   await recordUnclearRun(directory,'first-session',at(120));
-  assert.equal(await countUnclearRuns(directory,at(120)),2);
-  assert.equal(await countUnclearRuns(directory,at(145)),1);
-  assert.equal(await countUnclearRuns(directory,at(150)),0);
+  assert.equal(await countUnclearRuns(directory,at(120)),'2');
+  assert.equal(await countUnclearRuns(directory,at(145)),'1');
+  assert.equal(await countUnclearRuns(directory,at(150)),undefined);
   // The computer's clock was set back, by a little and by a lot.
-  assert.equal(await countUnclearRuns(directory,at(100)),2);
-  assert.equal(await countUnclearRuns(directory,at(85)),1);
-  assert.equal(await countUnclearRuns(directory,at(70)),0);
+  assert.equal(await countUnclearRuns(directory,at(100)),'2');
+  assert.equal(await countUnclearRuns(directory,at(85)),'1');
+  assert.equal(await countUnclearRuns(directory,at(70)),undefined);
   const text=await readFile(file,'utf8'),value=JSON.parse(text);
   assert.deepEqual(Object.keys(value),['version','runs']);
   for(const run of value.runs){assert.deepEqual(Object.keys(run),['id','at']);assert.match(run.id,/^[a-f0-9]{64}$/u);}
@@ -45,15 +46,18 @@ test('a conversation counts once, for 30 days, and its file holds only a hash an
 test('the file stays small, and a damaged or unsafe one counts nothing and stops nothing',async t=>{
   const {directory,file}=await folder(t);
   for(let i=0;i<60;i++)await recordUnclearRun(directory,'session '+i,{now:()=>DAY+i});
-  assert.equal(await countUnclearRuns(directory,{now:()=>DAY+60}),50);
+  assert.equal(await countUnclearRuns(directory,{now:()=>DAY+60}),'50+');
   for(const damaged of ['','{','null','{"version":2,"runs":[]}','{"version":1,"runs":[{"id":"x","at":1},null]}']) {
     await writeFile(file,damaged);
-    assert.equal(await countUnclearRuns(directory),0,damaged);
+    assert.equal(await countUnclearRuns(directory),undefined,damaged);
     await recordUnclearRun(directory,'next');
-    assert.equal(await countUnclearRuns(directory),1,damaged);
+    assert.equal(await countUnclearRuns(directory),'1',damaged);
   }
+  const run={id:'a'.repeat(64),at:Date.now()};
+  await writeFile(file,JSON.stringify({version:1,runs:Array(3).fill(run)}));
+  assert.equal(await countUnclearRuns(directory),'1','the same conversation twice');
   await chmod(file,0o666);
-  assert.equal(await countUnclearRuns(directory),0);
+  assert.equal(await countUnclearRuns(directory),undefined);
   await recordUnclearRun(directory,'next');
 });
 
@@ -74,32 +78,39 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   const conversation=async(name,source)=>{
     const id=name+session.slice(name.length),transcript=join(path,name+'.jsonl');
     await writeFile(transcript,(header({source,cli_version:version})+item('Synthetic question')).replaceAll(session,id));
-    return (event,runs)=>withLockClock(t,()=>runInstalled(installation,event,
-      Readable.from([Buffer.from(JSON.stringify({hook_event_name:event,session_id:id,cwd:path,transcript_path:transcript,prompt:'Synthetic question'}))]),
+    return (event,runs,more={})=>withLockClock(t,()=>runInstalled(installation,event,
+      Readable.from([Buffer.from(JSON.stringify({hook_event_name:event,session_id:id,cwd:path,transcript_path:transcript,prompt:'Synthetic question',...more}))]),
       {signal:AbortSignal.timeout(10000),detectHost:async()=>({...host,...runs}),launch:async(_path,_config,content)=>{launched.push(JSON.parse(content));}}));
   };
   const unclear={execSession:true,unclear:true},count=()=>countUnclearRuns(join(home,'cairn'));
   const first=await conversation('aaaaaaaa','cli'),second=await conversation('bbbbbbbb','cli'),script=await conversation('cccccccc','exec');
   await first('UserPromptSubmit',unclear);
-  assert.equal(await count(),0,'only the end of a turn counts');
+  assert.equal(await count(),undefined,'only the end of a turn counts');
   await first('Stop',unclear);await first('Stop',unclear);
-  assert.equal(await count(),1);
+  assert.equal(await count(),'1');
   await second('Stop',{execSession:true});
   await script('Stop',unclear);
-  assert.equal(await count(),1,'a run that is known to be a program is no unclear one');
+  assert.equal(await count(),'1','a run that is known to be a program is no unclear one');
   await second('Stop',unclear);
-  assert.equal(await count(),2);
+  assert.equal(await count(),'2');
   assert.deepEqual(launched,[]);
   // During a pause nothing is saved, so nothing is missing because of the host.
   await setPaused(root,true);
   await (await conversation('eeeeeeee','cli'))('Stop',unclear);
-  assert.equal(await count(),2);
+  assert.equal(await count(),'2');
   await setPaused(root,false);
+  // The same for a pause that was set on the website, and for the turn of a helper that Codex started itself.
+  const website=join(root,'hosted-pause',hostedTargetId(config)+'.json'),another=await conversation('ffffffff','cli');
+  await privateWrite(website,JSON.stringify({paused:true,generation:1,enforced:true}));
+  await another('Stop',unclear);
+  await privateWrite(website,JSON.stringify({paused:false,generation:1,enforced:true}));
+  await another('Stop',unclear,{agent_id:'synthetic-helper'});
+  assert.equal(await count(),'2');
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
   const fourth=await conversation('dddddddd','cli');
   await fourth('UserPromptSubmit',unclear);
   await appendFile(join(path,'dddddddd.jsonl'),item('Another synthetic question').replaceAll(session,'dddddddd'+session.slice(8)));
   await fourth('Stop',unclear);
-  assert.equal(launched.length,1);assert.equal(await count(),2);
+  assert.equal(launched.length,1);assert.equal(await count(),'2');
 });

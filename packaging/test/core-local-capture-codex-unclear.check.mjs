@@ -103,16 +103,16 @@ test('a Codex that a person or a program could have started saves nothing, and i
     await known.hook('Stop', unclear);
     await known.hook('Stop', unclear);
     assert.deepEqual(f.saved(), []);
-    assert.equal(await count(), 1);
+    assert.equal(await count(), '1');
     // Neither a prompt, nor a program for certain, nor a conversation that is not saved anyway.
     await other.hook('UserPromptSubmit', unclear);
     await other.hook('Stop', { ...f.host, execSession: true });
     script.say('by a program');
     await script.hook('Stop', unclear);
-    assert.equal(await count(), 1);
+    assert.equal(await count(), '1');
     other.say('second');
     await other.hook('Stop', f.host);
     assert.deepEqual(f.saved(), ['second']);
-    assert.equal(await count(), 1);
+    assert.equal(await count(), '1');
     assert.doesNotMatch(readFileSync(join(f.directory, 'unclear-runs.json'), 'utf8'), /known|first/u);
   });

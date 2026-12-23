@@ -360,8 +360,8 @@ This is a developer preview. Know these limits before you rely on it:
 - **Platforms.** Automatic saving runs on Linux, WSL and macOS, for Claude Code
   and Codex. Codex inside the ChatGPT desktop app isn't supported yet. On macOS,
   a Codex conversation isn't saved while Cairn can't tell whether you or a
-  program started Codex; `status --local` says how many there were. On native
-  Windows `setup --local` refuses to run, so use WSL or the
+  program started Codex; `npx @cairn-ink/memory status` says how many there were.
+  On native Windows `setup --local` refuses to run, so use WSL or the
   [source-checkout guide for PowerShell](docs/windows-install.md).
 - **Homebrew Node on macOS.** Setup records Node's versioned path, so rerun
   setup after `brew upgrade` updates Node.

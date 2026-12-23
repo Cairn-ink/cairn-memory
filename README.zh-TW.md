@@ -292,8 +292,8 @@ Codex 的規則，以及外掛的隱私約定。
   agent 才去查。
 - **平台。** 自動保存在 Linux、WSL、macOS 上執行，Claude Code 和 Codex 都有。
   ChatGPT 桌面 App 裡的 Codex 還不支援。在 macOS 上，分不清楚 Codex 是你開的還是
-  程式自動開的，那段對話就不存；`status --local` 會說有幾段。Windows 原生環境下
-  `setup --local` 會拒絕執行，請用 WSL，或照
+  程式自動開的，那段對話就不存；`npx @cairn-ink/memory status` 會說有幾段。
+  Windows 原生環境下 `setup --local` 會拒絕執行，請用 WSL，或照
   [PowerShell 原始碼安裝指南（英文）](docs/windows-install.md)操作。
 - **macOS 上用 Homebrew 裝的 Node。** 安裝時會記下 Node 帶版本號的路徑，所以
   `brew upgrade` 更新 Node 之後請重新執行 setup。

@@ -27,10 +27,12 @@ async function onMacOS(f) {
   await writeFile(join(directory, 'setup.mjs'), `import { writeSync } from 'node:fs';
 import { messages } from ${load('messages.mjs')};
 import { main as setup } from ${load('setup.mjs')};
-export const main = (argv, options) => setup(argv, { ...options, platform: 'darwin', prompt: async (question, ...more) => {
+const choices = JSON.parse(process.env.TEST_CHOICES);
+export const main = (argv, options) => setup(argv, { ...options, platform: 'darwin',
+  ...(choices.unchecked ? { inspectCodex: async () => ({ qualified: false }) } : {}), prompt: async (question, ...more) => {
   if (!Object.values(messages.codex_macos_start).includes(question)) return options.prompt(question, ...more);
   writeSync(1, JSON.stringify({ prompt: question }) + '\\n');
-  return JSON.parse(process.env.TEST_CHOICES).start ?? '';
+  return choices.start ?? '';
 } });\n`);
   const module = pathToFileURL(join(directory, 'setup.mjs')).href;
   return async (args, choices) => {
@@ -125,6 +127,27 @@ for (const lang of ['en', 'zh']) {
     await mkdir(f.profileRoot, { recursive: true, mode: 0o700 });
     await opaqueProjectId(f.profileRoot, '/synthetic/project', { home: f.home });
     shows(await status(), 'codex_macos', 'pause_done', 'identity_reappeared');
+  });
+
+  // The check of Codex gives no answer when setup asks, and passes a moment later.
+  test(`agreeing to the memory tools alone never starts automatic memory (${lang})`, async c => {
+    const f = await fixture(c, { claude: false }), run = await onMacOS(f), setup = ['setup', '--lang', lang];
+    const toolsOnly = async () => {
+      const { screen, prompts } = await run(setup, { unchecked: true });
+      assert.ok(prompts.includes(t('connect_codex_mcp')));
+      assert.ok(!prompts.includes(start));
+      never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'next_codex');
+      return screen;
+    };
+    shows(await toolsOnly(), 'codex_restart');
+    await assert.rejects(stat(f.installation), { code: 'ENOENT' });
+    await rm(join(f.codexHome, 'config.toml'));
+    await run(setup);
+    await fromBefore(f);
+    const before = await files(f);
+    await toolsOnly();
+    assert.deepEqual(await files(f), before);
+    shows((await run(['status', '--lang', lang])).screen, 'codex_macos');
   });
 
   test(`on macOS, a Codex version that has not been verified is told so (${lang})`, async c => {

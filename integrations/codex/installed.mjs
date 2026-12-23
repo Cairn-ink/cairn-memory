@@ -13,6 +13,7 @@ import { detectRunningHost, cachedQualification, observeHost, qualifyBinary, val
   scheduleQualification, finishQualification, hasQualifiedCreator } from './qualification.mjs';
 import { readInstallation, readCredential, clientOptions, childEnvironment, promptRecallEnabled } from './installed-state.mjs';
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
+import { privateRead } from '../client/private-state.mjs';
 import { captureStopNotice, finishedQualification, markFailedCheck, noFailedCheck, pendingCaptureNotice,
   recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
@@ -145,13 +146,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // automation. Resume appends to the old rollout without replacing its source
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
-    if (!session || (!checking && (!session.interactive || host.execSession === true) &&
-        config.captureExec !== true) || signal.aborted) {
-      // A paused conversation is not missing because of its host.
-      if (event === 'Stop' && session?.interactive && host.unclear === true && config.captureExec !== true &&
-          !(await readControlState(config.root)).paused) await recordUnclearRun(dirname(configPath), input.session_id);
-      return '';
-    }
+    const automatic = !checking && (!session?.interactive || host.execSession === true) && config.captureExec !== true;
+    // Status says how many conversations were not saved because of an unclear host. Such a
+    // turn goes on to the checks below, which can have another reason not to save it.
+    const unclear = automatic && event === 'Stop' && session?.interactive && host.unclear === true;
+    if (!session || (automatic && !unclear) || signal.aborted) return '';
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
     if (!resolved.enabled || resolved.root !== config.root || signal.aborted) return '';
@@ -196,6 +195,12 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     }
     const control = await readControlState(config.root);
     if (control.paused || signal.aborted) return '';
+    if (unclear) {
+      // A pause that was set on the website has its own record here.
+      const remote = await privateRead(join(config.root, 'hosted-pause', targetId + '.json'), { missing: true });
+      if (JSON.parse(remote ?? '{}').paused !== true) await recordUnclearRun(dirname(configPath), hook.sessionId);
+      return '';
+    }
     let handed;
     const hand = handoff => handed ??= launch(configPath, config, JSON.stringify({ ...handoff, host }));
     // The hook writes how far its worker may read. It waits for the disk, and for a worker

@@ -1,4 +1,4 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { boundedJSON, localRoot, readDescriptor, withLocalLock } from './local-descriptor.mjs';
 import { installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { captureTargetFor } from './local-cutover-journal.mjs';
@@ -6,7 +6,7 @@ import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
-import { currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { codexUnsupported, currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -358,13 +358,16 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
     // An armed hook still refuses a Codex program that has not passed its check.
-    const check = client === 'codex' ? await currentCodexCheck(binding, descriptor.node, context) : undefined;
-    if (check && check.status !== 'qualified') {
+    const unsupported = await codexUnsupported(join(dirname(binding.executable), '../..'), client, context);
+    const check = client === 'codex' && !unsupported ? await currentCodexCheck(binding, descriptor.node, context) : undefined;
+    if (unsupported) {
+      showCapture(client, { status: 'active' }, { ...context, unsupported }, skippedOverLimitRecords);
+    } else if (check && check.status !== 'qualified') {
       showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
-    const unclear = client === 'codex' ? await countUnclearRuns(join(root, 'capture', client, 'core-' + journal.generation)) : 0;
+    const unclear = client === 'codex' && await countUnclearRuns(join(root, 'capture', client, 'core-' + journal.generation));
     if (unclear) write(context.t('codex_unclear_runs', { count: unclear }));
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {

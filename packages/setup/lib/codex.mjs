@@ -160,7 +160,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
   SetupError, validEndpoint, t, endpointOverride, authOptions, signal, inspectOnly = false, pairingConsent, claudeDeclined, dailyCap,
     captureExec, verbose, identityPlan, endpointChoice,
   expectedCodex, hostsStopped, coordinated, progress = {}, inspection = {}, clientEnvironment = process.env,
-  platform = process.platform }) {
+  platform = process.platform, toolsOnly = false }) {
   const fail = message => new SetupError(message);
   if (process.platform === 'win32') {
     if (inspectOnly) return { qualified: false, reason: 'codex_windows' };
@@ -283,7 +283,9 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};
     }
-    if (hostVerdict.status==='qualified' && hostVerdict.version===hostVersion) {
+    // The check can pass now although it did not when the question was asked: whoever agreed to
+    // the memory tools alone did not agree to automatic memory.
+    if (!toolsOnly && hostVerdict.status==='qualified' && hostVerdict.version===hostVersion) {
       return await setupInstalledCodex({action,flags,home,hostVersion,write,prompt,interactive,browse,
         SetupError,t,endpointOverride,authOptions,signal,before,configPath,existing,usable,
         neutral,get,snapshot,unchanged,cliHost,hostVerdict,pairingConsent,claudeDeclined,dailyCap,captureExec,verbose,identityPlan,

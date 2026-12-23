@@ -22,7 +22,8 @@ New saves are usually searchable
 within about 10 seconds, and Claude Code runs started by scripts or the Agent SDK
 are no longer saved. Automatic saving works on macOS for Claude Code and Codex,
 the Codex command-line tool from npm or Homebrew and the one inside the VS Code
-extension. The Codex inside the ChatGPT desktop app isn't supported yet. If you
+extension. Setup itself looks for the command-line tool, so the extension alone is
+not enough. The Codex inside the ChatGPT desktop app isn't supported yet. If you
 use Codex on a Mac, rerun setup once to turn its automatic saving on.
 macOS shows a program's arguments as one line of text. When Cairn can't tell
 from that line whether you or a program started Codex, it doesn't save the
@@ -157,8 +158,8 @@ stop them.
 
 本說明對應**安裝器 0.7.7**（2026-12-20），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
 Agent SDK 啟動的 Claude Code 執行也不再被保存。在 macOS 上，Claude Code 和 Codex 都能自動保存對話：
-npm 或 Homebrew 裝的 Codex 指令列工具，還有 VS Code 擴充功能裡的那一個都可以；
-ChatGPT 桌面 App 裡的 Codex 還不支援。在 Mac 上用 Codex 的人，請重新執行一次 setup，自動保存才會打開。
+npm 或 Homebrew 裝的 Codex 指令列工具，還有 VS Code 擴充功能裡的那一個都可以。
+安裝時要找得到指令列工具，只裝擴充功能還不夠。ChatGPT 桌面 App 裡的 Codex 還不支援。在 Mac 上用 Codex 的人，請重新執行一次 setup，自動保存才會打開。
 macOS 把程式的參數接成一行文字；從那一行分不清楚 Codex 是你開的還是程式自動開的，
 Cairn 就不存那段對話，`status` 會說最近 30 天有幾段。
 Codex CLI 0.167.0–0.180.0 已通過格式驗證，可以自動擷取；已經在 Cairn 使用

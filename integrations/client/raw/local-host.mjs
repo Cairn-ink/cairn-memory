@@ -7,7 +7,7 @@ import { performance } from 'node:perf_hooks';
 import { types } from 'node:util';
 import { lstat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { ownData } from '../../../core/local-authority-input.mjs';
 import { normalizedPath } from '../../../adapters/local/configuration.mjs';
 import { createLocalRawWorker, trackWorkerHostOperation } from './local-worker.mjs';
@@ -17,6 +17,7 @@ import { checkHostPermission } from './local-host-permission.mjs';
 import { inspectPreparation, prepareHost } from './local-host-preparation.mjs';
 import { boundBinary, cachedQualification, hasQualifiedCreator } from '../../codex/qualification.mjs';
 import { sessionSourceMetadata } from '../../codex/session-source.mjs';
+import { recordUnclearRun } from '../../codex/unclear-runs.mjs';
 import { executeRearm, checkHostRearm, lazyRearm } from './local-host-rearm.mjs';
 import { rearmResult } from './local-rearm-state.mjs';
 
@@ -123,7 +124,7 @@ export function createLocalRawHost(value) {
       if (profile.installation.client === 'codex') {
         const host = await detectLocalCodexHost(deps.detectHost); op.check();
         if (!host) fail('host_unavailable');
-        if (host.execSession === true) fail('host_unqualified');
+        if (host.execSession === true && host.unclear !== true) fail('host_unqualified');
         const qualification = await localCodexQualification(profile.installation.qualificationConfigPath,host,
           deps.launchQualification ? {launch:deps.launchQualification}:{}); op.check();
         if (qualification.status !== 'qualified') fail('host_unqualified');
@@ -137,6 +138,10 @@ export function createLocalRawHost(value) {
         if (!source?.interactive) fail('source_unqualified');
         formatAuthority = source.formatAuthority;
         if (!await boundBinary(host)) fail('host_unavailable');
+        if (host.unclear === true) {
+          if (action === 'run') await recordUnclearRun(dirname(profile.profilePath),selected.sessionId);
+          fail('host_unqualified');
+        }
       }
       await deps.checkpoint?.('before_dispatch'); op.check();
       // Re-read the exact profile and preparation binding, then take a fresh

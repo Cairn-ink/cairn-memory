@@ -194,7 +194,7 @@ export async function main(argv, {
   env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale,
   coordinated = false, pairingConsent, claudeDeclined, inspectCodex, identityPlan, endpointChoice,
   forceReauthorize = false, expectedCodex, hostsStopped, progress = {}, disableLocalMode = false, platform = process.platform,
-  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment,
+  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment, toolsOnly = false,
 } = {}) {
   const rawWrite = write;
   const rawPrompt = prompt;
@@ -339,7 +339,7 @@ export async function main(argv, {
     const dispatch = await dispatchClient(options.argv, { write, prompt, interactive, browse: launchBrowser,
       nodeVersion, supportedNode, SetupError, validEndpoint, t, endpointOverride, dailyCap:options.dailyCap,
       captureExec:options.captureExec, verbose, authOptions, signal, pairingConsent,
-      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform });
+      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform, toolsOnly });
     if (dispatch.handled) return await finishCloud(Math.max(localStatusCode, dispatch.code));
     argv = dispatch.argv;
     const [action, ...flags] = argv;
