@@ -113,7 +113,18 @@ jobs:
           node-version: ${{ matrix.node }}
       - run: npm ci --prefix adapters/mcp --ignore-scripts
       - run: npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev
-      - run: node --test packages/setup/test/local-cutover*.test.mjs
+      - run: npm ci --prefix adapters/openai --ignore-scripts
+      # The first installation needs the packages of the local engine.
+      - name: Prime installer engine dependency cache
+        env:
+          CAIRN_SETUP_TEST_NETWORK: '1'
+        run: node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/setup-engine-cache"
+      - name: Test local upgrades and the first installation on macOS
+        env:
+          CAIRN_SETUP_NPM_CACHE: ${{ runner.temp }}/setup-engine-cache
+          CAIRN_SETUP_NPM_OFFLINE: '1'
+          CAIRN_SETUP_REQUIRE_CACHE: '1'
+        run: node --test packages/setup/test/local-cutover*.test.mjs packages/setup/test/local-fresh-darwin.test.mjs
   linux-cutover:
     runs-on: ubuntu-latest
     # A test process that never exits would otherwise hold the job until the
