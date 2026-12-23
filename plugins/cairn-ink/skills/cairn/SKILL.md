@@ -9,7 +9,8 @@ Cairn keeps what the user chooses to save: short private memories about them, an
 cards (notes, plans, field notes) in their collections. Every Claude app connected to the same
 Cairn account sees the same saves. These tools come from the Cairn connector in this plugin.
 
-Use Cairn only when the user asks for it in this conversation. Don't save on your own initiative.
+Save and forget only when the user asks for it in this conversation. Don't save on your own
+initiative.
 
 ## Save
 

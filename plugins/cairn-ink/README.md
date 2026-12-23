@@ -9,8 +9,9 @@ and a skill, and it runs no code on your computer.
 
 ## What's included
 
-- **Cairn connector** (`https://cairn.ink/api/mcp`), in claude.ai, Cowork and Claude Code. Its four
-  memory tools run only when you ask:
+- **Cairn connector** (`https://cairn.ink/api/mcp`), in claude.ai, Cowork and Claude Code. Saving
+  and forgetting are for when you ask. Claude searches when you ask, and may also search when your
+  question depends on something you saved. The four memory tools:
   - `save_to_cairn`: saves the text Claude sends as a private memory, or as a card when it has a
     title or is long. It saves only that text, never the chat history.
   - `find_in_cairn`: searches your memories and your collections' cards.
@@ -47,12 +48,12 @@ want something saved to, found in or removed from your Cairn account.
 
 ## What it sends
 
-The plugin itself sends nothing. Claude calls the connector's tools only when you ask, and each call
-goes only to `https://cairn.ink` over HTTPS: the text you ask Claude to save, the words you search
-for, or the id of the item to open or forget. If you approved AI messaging, it also includes the
-messages you ask Claude to send and its checks for new ones. Messages reach only the assistants
-connected to your own Cairn account. Each is deleted within 7 days. Our storage provider's recovery
-history can keep it for up to 30 more days.
+The plugin itself sends nothing. When Claude calls one of the connector's tools, the call goes only
+to `https://cairn.ink` over HTTPS: the text you ask Claude to save, the words Claude searches for,
+or the id of the item to open or forget. If you approved AI messaging, it also includes the messages
+you ask Claude to send and its checks for new ones. Messages reach only the assistants connected to
+your own Cairn account. Each is deleted within 7 days. Our storage provider's recovery history can
+keep it for up to 30 more days.
 
 ## Automatic memory in Claude Code
 
