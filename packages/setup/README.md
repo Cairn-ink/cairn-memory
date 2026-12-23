@@ -60,10 +60,10 @@ If you first opted out and Codex is still awaiting verification when you opt in,
 setup prepares capture without publishing hooks. Run `setup --local` again
 and follow the upgrade instructions. Saving still requires a supported format.
 
-Forgetting or correcting a memory hides whole conversations with messages within
-30 minutes before or after its save time. This can include unrelated conversations
-and miss other conversations about the same subject. To remove a conversation,
-use the commands below. A fork or resume of a hidden conversation stays hidden.
+Forgetting or correcting a memory hides what was said within 30 minutes before or
+after its save time, and in some cases the whole conversation. This can include
+unrelated text and miss other conversations about the same subject. To remove a
+conversation, use the commands below. A fork or resume of a hidden conversation stays hidden.
 Codex forks aren't saved locally. New Claude Code sessions are captured from
 their first turn, including when the transcript appears after session start.
 Turning capture back on preserves those hiding fences.
@@ -182,8 +182,8 @@ Codex 請到 `/hooks` 核准新增的 hooks。裝好 hooks 後，擷取會等到
 安裝程式只會準備擷取，不會寫入 hooks。請重跑 `setup --local` 並依照提示升級。
 儲存對話仍需要支援的格式。
 
-忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的整段對話。
-這可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
+忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內說的話，有時會隱藏整段對話。
+這可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
 隱藏對話的分支或續接仍會保持隱藏。Codex 分支對話不會存進本機。
 Claude Code 新對話從第一輪開始保存，包含逐字稿在 session start 之後才建立的情況。
 重新開啟擷取會保留這些隱藏規則。Claude Code 中一直開著的對話，要重開才會
