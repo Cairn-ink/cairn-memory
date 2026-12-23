@@ -5,11 +5,13 @@ import {
 import { prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { forgetPassageMatcher } from "../../core/src/privacy/legacy-passages.mjs";
+import { standsWithout } from "../../core/src/privacy/shared-words.mjs";
 import { appliedTextAtVersion } from "../../core/src/raw-corrections/applied.mjs";
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { sourceAddressClientPredicates } from "./memory-rows.mjs";
+import { deniedReceiptAddress, forgottenReceiptAtAddress, readEntry, sourceAddressClientPredicates, visibilityColumns } from "./memory-rows.mjs";
+import { createRowFactCheck, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
@@ -40,6 +42,7 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
 /** @typedef {(source: MessageAddress & {content: string}) => boolean} SiblingSources */
 /** @typedef {{memoryId?: string, says: (text: string) => Promise<boolean>}} ForgottenText */
 /** @typedef {(sources: readonly MessageAddress[]) => Promise<number>} RecordDenials */
+/** @typedef {Map<string, Set<string>>} CapturedCopies The digests of what was captured at each of these addresses. */
 
 const HOSTED_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
 export const RAW_PURGE_PAGE = 2000;
@@ -50,6 +53,8 @@ const TEXT_MATCH_CACHE_ENTRIES = 4_096;
 const TEXT_MATCH_CACHE_UTF16 = 1_048_576;
 export const RAW_SOURCE_COLUMNS = `r.client, r.session_id AS "sessionId", r.message_id AS "messageId", r.role,
   (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs"`;
+const RAW_TEXTS = `SELECT r.user_id, r.id, r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+        WHERE r.user_id = $1 AND r.id = ANY($2::text[])`;
 
 /** @template {{payload_bytes: number}} T @param {T[]} rows @param {number} budget */
 export function* chunksByBytes(rows, budget) {
@@ -214,14 +219,17 @@ export async function dropSourceQuantities(query, scope, addresses) {
   return result.changed;
 }
 
-/** @param {Query} query @param {Scope} scope @param {readonly MessageAddress[]} sources */
-export async function denyForgottenSources(query, scope, sources) {
+/** @param {Query} query @param {Scope} scope @param {readonly MessageAddress[]} sources
+ * @param {MessageAddress[]} [fresh] Receives the ones that were not denied before. */
+export async function denyForgottenSources(query, scope, sources, fresh) {
   if (!sources.length) return 0;
   const { rows } = await query(`INSERT INTO public.core_forgotten_sources
       (user_id, core_namespace, client, session_id, message_id)
     SELECT $1, $3, p.client, p."sessionId", p."messageId"
     FROM jsonb_to_recordset($2::jsonb) AS p(client text, "sessionId" text, "messageId" text)
-    ON CONFLICT DO NOTHING RETURNING 1`, [scope.owner, JSON.stringify(sources), namespaceKey(scope.namespace, true)]);
+    ON CONFLICT DO NOTHING RETURNING client, session_id AS "sessionId", message_id AS "messageId"`,
+  [scope.owner, JSON.stringify(sources), namespaceKey(scope.namespace, true)]);
+  fresh?.push(.../** @type {MessageAddress[]} */ (rows));
   return rows.length;
 }
 
@@ -334,6 +342,100 @@ async function siblingSources(query, scope, facts) {
     countSentences(content) > forgotten;
 }
 
+// What the memories that cite a freshly denied message cite, except the forgotten memory itself. A message is usable
+// when its text is still there and nothing withholds a part of it.
+const CITED_SOURCES = `WITH fresh AS MATERIALIZED (
+    SELECT client, "sessionId" AS session_id, "messageId" AS message_id
+    FROM jsonb_to_recordset($2::jsonb) AS f(client text, "sessionId" text, "messageId" text)
+  ), citing AS MATERIALIZED (
+    SELECT DISTINCT r.memory_id FROM fresh f JOIN core_memory_receipts r
+      ON (r.client, r.session_id, r.message_id) = (f.client, f.session_id, f.message_id)
+    WHERE r.user_id = $1 AND r.forgotten_at IS NULL AND r.memory_id <> $3
+  )
+  SELECT m.id, receipt.client, receipt.session_id, receipt.message_id, r.id AS raw_id, r.role, octet_length(r.content) AS payload_bytes,
+    (receipt.client, receipt.session_id, receipt.message_id) IN (SELECT client, session_id, message_id FROM fresh) AS fresh,
+    EXISTS (${deniedReceiptAddress("m")}) AS denied,
+    r.id IS NOT NULL AND NOT EXISTS (${forgottenReceiptAtAddress("receipt")})
+      AND NOT EXISTS (SELECT 1 FROM capture_raw_fences f
+        WHERE (f.user_id, f.client, f.session_id) = (receipt.user_id, receipt.client, receipt.session_id))
+      AND NOT EXISTS (SELECT 1 FROM core_suppression_facts s
+        WHERE s.user_id = receipt.user_id AND s.kind = 'rawSpan' AND s.body ->> 'messageKey' = receipt.message_id) AS usable
+  FROM citing JOIN memories m ON m.user_id = $1 AND m.id = citing.memory_id AND m.core_namespace IS NULL
+  JOIN core_memory_receipts receipt ON receipt.user_id = m.user_id AND receipt.memory_id = m.id AND receipt.forgotten_at IS NULL
+  LEFT JOIN raw_messages r ON (r.user_id, r.client, r.session_id, r.message_id) =
+    (receipt.user_id, receipt.client, receipt.session_id, receipt.message_id)
+  ORDER BY m.id`;
+
+/** A freshly denied message hides every memory that cites it. Keep those that can do without it, by marking their receipt
+ * for that message as forgotten: it can never become their source again. This needs the texts, so it runs before a
+ * forget deletes them, and whatever cannot be compared stays hidden. A memory also stays hidden when the denied message
+ * is all it cites from that conversation, because withholding the whole conversation later would no longer reach it.
+ * @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {readonly MessageAddress[]} fresh
+ * @param {SourceMatch} denies @param {CapturedCopies} copies */
+async function keepUnrelatedMemories(query, scope, facts, fresh, denies, copies) {
+  const { owner } = scope;
+  const stored = facts.length === 1 ? facts[0] : undefined;
+  if (scope.namespace !== null || stored?.fact.kind !== "text" || !stored.fact.sourceMemory) return;
+  const forgottenId = stored.fact.sourceMemory.id;
+  const { rows } = await query(CITED_SOURCES, [owner, JSON.stringify(fresh), forgottenId]);
+  /** @type {Map<string, any[]>} */
+  const cited = new Map();
+  for (const row of rows) {
+    const sources = cited.get(row.id);
+    if (sources) sources.push(row);
+    else cited.set(row.id, [row]);
+  }
+  const wanted = new Set();
+  let budget = RAW_PURGE_PAGE_BYTES;
+  for (const [id, sources] of cited) {
+    const others = sources.filter(source => !source.fresh);
+    const reachable = sources.every(source => !source.fresh ||
+      others.some(other => other.client === source.client && other.session_id === source.session_id));
+    const bytes = sources.reduce((sum, { payload_bytes }) => sum + (payload_bytes ?? 0), 0);
+    if (reachable && !others.some(({ denied }) => denied) && bytes <= budget) {
+      budget -= bytes;
+      for (const { raw_id } of sources) if (raw_id !== null) wanted.add(raw_id);
+    } else {
+      cited.delete(id);
+    }
+  }
+  if (!cited.size) return;
+  const { rows: messages } = await query(selectPostgresCorrectionHistory(RAW_TEXTS), [owner, [...wanted]]);
+  /** @type {Map<string, string>} */
+  const texts = new Map();
+  for (const row of messages) {
+    // A memory can come from another text of its message: before a correction, or captured later with the same ID.
+    const captured = new Set(copies.get(addressKey(row))).add(await sha256Hex(row.content));
+    if (!row.steps.length && !row.applied && captured.size === 1) texts.set(row.id, row.content);
+  }
+  const { rows: memories } = await query(`SELECT ${visibilityColumns(false)} FROM memories
+    WHERE user_id = $1 AND id = ANY($2::text[])`, [owner, [forgottenId, ...cited.keys()]]);
+  const entries = new Map(memories.map(row => [row.id, readEntry(row, owner)]));
+  const forgotten = entries.get(forgottenId);
+  if (!forgotten) return;
+  const { says } = /** @type {ForgottenText} */ (forgottenText(facts, denies));
+  const prepared = prepareRowMatchFact(stored);
+  const kept = [];
+  for (const [id, sources] of cited) {
+    const entry = entries.get(id);
+    const denied = sources.filter(({ fresh }) => fresh);
+    const withheld = denied.flatMap(({ raw_id }) => texts.get(raw_id) ?? []);
+    const others = sources.flatMap(({ fresh, usable, role, raw_id }) => {
+      const content = !fresh && usable ? texts.get(raw_id) : undefined;
+      return content === undefined ? [] : [{ role, content }];
+    });
+    if (!entry || withheld.length < denied.length || !standsWithout(entry.memory.text, [...withheld, forgotten.memory.text], others)) continue;
+    const alike = createRowFactCheck(await rowFactCandidate(entry, [stored]), [], rowVisibilityPolicy(), entry.memory);
+    if (!alike(stored, prepared) && !await says(entry.memory.text)) kept.push(id);
+  }
+  if (kept.length) {
+    await query(`UPDATE core_memory_receipts r SET forgotten_at = now()
+      FROM jsonb_to_recordset($3::jsonb) AS f(client text, "sessionId" text, "messageId" text)
+      WHERE r.user_id = $1 AND r.memory_id = ANY($2::text[]) AND r.forgotten_at IS NULL
+        AND (r.client, r.session_id, r.message_id) = (f.client, f."sessionId", f."messageId")`, [owner, kept, JSON.stringify(fresh)]);
+  }
+}
+
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
  * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
 export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
@@ -342,8 +444,14 @@ export async function denyWithheldRawText(query, scope, facts, keys, record, for
   });
   if (!denies) return 0;
   const keeps = keys.keepSiblingMemories ? await siblingSources(query, scope, facts) : undefined;
-  const raw = await scanRawText(query, scope, { denies, keeps, record });
-  const ledger = await scrubLedger(query, scope, [], { denies, keeps, record });
+  /** @type {MessageAddress[]} */
+  const fresh = [];
+  const raw = await scanRawText(query, scope, { denies, keeps,
+    record: record ?? (sources => denyForgottenSources(query, scope, sources, fresh)) });
+  /** @type {CapturedCopies} */
+  const copies = new Map(fresh.map(address => [addressKey(address), new Set()]));
+  const ledger = await scrubLedger(query, scope, [], { denies, keeps, record, copies });
+  if (keys.keepSiblingMemories && fresh.length) await keepUnrelatedMemories(query, scope, facts, fresh, denies, copies);
   return raw.denied + ledger.denied;
 }
 
@@ -414,9 +522,7 @@ async function scanRawText(query, scope, {
     const corrected = new Map();
     const withheld = [];
     for (const chunk of chunksByBytes(rows, RAW_PURGE_PAGE_BYTES)) {
-      const payload = `SELECT r.user_id, r.id, r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
-        WHERE r.user_id = $1 AND r.id = ANY($2::text[])`;
-      const { rows: payloads } = await query(`${selectPostgresCorrectionHistory(payload)} ORDER BY r.id`,
+      const { rows: payloads } = await query(`${selectPostgresCorrectionHistory(RAW_TEXTS)} ORDER BY r.id`,
         [scope.owner, chunk.map(row => row.id)]);
       for (const row of payloads) {
         let purge = false;
@@ -522,10 +628,10 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
 /** @param {Query} query @param {Scope} scope @param {readonly Session[]} sessions
  * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, messageIds?: Map<string, Set<string>>,
  *   ledgerSources?: MessageAddress[], denies?: SourceMatch, keeps?: SiblingSources, record?: RecordDenials, visibleBeforePurge?: Set<string>,
- *   deletedOriginals?: Map<string, string>}} [options] */
+ *   deletedOriginals?: Map<string, string>, copies?: CapturedCopies}} [options] */
 export async function scrubLedger(query, scope, sessions, {
   matches, matchesForget, messageIds, ledgerSources, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
-  visibleBeforePurge, deletedOriginals,
+  visibleBeforePurge, deletedOriginals, copies,
 } = {}) {
   const targets = JSON.stringify(sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId })));
   const namespace = namespaceKey(scope.namespace, true);
@@ -574,6 +680,7 @@ export async function scrubLedger(query, scope, sessions, {
           const messageId = metadata?.[index]?.id ?? message.id;
           const source = { client, sessionId: session_id, messageId };
           const digest = deletedOriginals?.get(addressKey(source));
+          if (message.content !== "") copies?.get(addressKey(source))?.add(await sha256Hex(message.content));
           const selected = messageIds ? ids?.has(messageId) : !matches || await matches(message) ||
             (digest !== undefined && digest === await sha256Hex(message.content));
           if (selected && denies && message.content !== "" && pgText(messageId) && messageId &&

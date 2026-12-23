@@ -201,22 +201,26 @@ export const FORGOTTEN_RECEIPT = `${selectForgottenReceipts("1",
   ])}
   LIMIT 1`;
 
-/** @param {string} memory SQL alias for a memory row. */
-export function memorySourceDenied(memory) {
+/** The denials of a memory's receipt. Both arguments are SQL aliases; the receipt's is always `receipt`. @param {string} memory */
+export function deniedReceiptAddress(memory) {
   const address = `denied.user_id = receipt.user_id
     AND COALESCE(':' || denied.core_namespace, '') = COALESCE(':' || ${memory}.core_namespace, '')
     AND denied.session_id = receipt.session_id AND denied.message_id = receipt.message_id`;
-  const clientMatches = sourceAddressClientPredicates("denied.client", "receipt.client", "receipt.session_id")
+  return sourceAddressClientPredicates("denied.client", "receipt.client", "receipt.session_id")
     .map(predicate => `SELECT 1 FROM public.core_forgotten_sources denied
         WHERE ${address} AND ${predicate}`)
     .join(`
         UNION ALL
         `);
+}
+
+/** @param {string} memory SQL alias for a memory row. */
+export function memorySourceDenied(memory) {
   return `EXISTS (
     SELECT 1 FROM core_memory_receipts receipt
     WHERE receipt.user_id = ${memory}.user_id AND receipt.memory_id = ${memory}.id AND receipt.forgotten_at IS NULL
       AND EXISTS (
-        ${clientMatches}
+        ${deniedReceiptAddress(memory)}
       )
   )`;
 }
