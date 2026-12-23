@@ -116,7 +116,7 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
 | --- | --- | --- | --- |
 | **對話** | 講過的內容，以可搜尋的文字保存 | 自動存在你的電腦上（Linux 和 WSL；macOS 上的 Claude Code） | 送到 cairn.ink |
 | **記憶** | 值得留下的偏好、決定和事實，每筆都附 Source Receipt | 你或 agent 開口才存 | 從對話自動整理出來，也可以開口存 |
-| **卡片** | 用你存下的內容做成、可以搜尋的頁面 | 確認 0.7.3 升級後，會在你的電腦上用選出的已保存訊息建立卡片 | 把相關記憶整理成主題頁，連成你在 cairn.ink 上瀏覽的地圖 |
+| **卡片** | 用你存下的內容做成、可以搜尋的頁面 | 新版的本機引擎會在你的電腦上用選出的已保存訊息建立卡片 | 把相關記憶整理成主題頁，連成你在 cairn.ink 上瀏覽的地圖 |
 
 在本機模式，查詢時會回傳記憶；背後的對話已經建好索引時，也會附上那些對話裡帶
 日期的片段，讓答案可以帶著依據一起回來。
@@ -145,21 +145,47 @@ Codex 的規則，以及外掛的隱私約定。
 
 ## 你的資料
 
-- **本機。** 你的記憶和已保存的對話放在一個明文的 SQLite 資料庫，預設是
-  `~/.cairn-memory/data/memory.sqlite`；旁邊的資料夾 `memory.sqlite.raw-search`
-  放搜尋用的索引，同樣是明文。不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
+- **本機。** 你的記憶和已保存的對話放在明文 SQLite 資料庫。預設根目錄是
+  `~/.cairn-memory/`，請參閱[安裝指南](packages/setup/README.md)確認要備份的資料庫。
+  舊引擎使用
+  `data/memory.sqlite`，明文搜尋索引放在旁邊的 `memory.sqlite.raw-search`。
+  不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
   安裝時會從 npm 下載引擎需要的套件。
 - **已保存的對話。** 在 Linux 和 WSL 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
-  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。要關掉，跑
-  `npx @cairn-ink/memory config --local-capture off`，或安裝時用
-  `npx @cairn-ink/memory setup --local --no-capture`。
+  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
+  `npx @cairn-ink/memory setup --local --no-capture` 或
+  `npx @cairn-ink/memory config --local-capture off` 關閉。升級後也可用這兩個指令。
+  不加 `--client` 就會關閉兩個工具的對話儲存，之後才加入的工具也適用。
+  只要你關閉過其中一個工具的對話儲存，安裝程式就不會自行替另一個工具開啟。
+  原本正在儲存的工具會繼續儲存。新加入或重新連接的工具會等你開啟。
+  升級正在等待確認時，若還不能關閉，Cairn 會告訴你並記下選擇，升級完成後就會關閉。
+  關閉期間輸入的文字，之後不會補存。關閉當下正在存的那一則會存完，其他還沒存的也不會補存。
+  舊引擎例外：從一個對話分支出去時會從頭讀起，包括關閉期間打的字。
+  重新開啟儲存後，Claude Code 要重開對話才會繼續儲存。Codex 從下一次提問開始儲存。
+  第一次安裝時若選擇關閉，請執行 `npx @cairn-ink/memory setup --local --capture`，
+  不要加 `--client`，或在提示時回答 `y`。其他情況，升級前可用
+  `npx @cairn-ink/memory config --local-capture on` 重新開啟。
+  在新版引擎上關閉後無法重新開啟。
   `npx @cairn-ink/memory raw list` 會列出已保存的對話，不顯示內容。
   `npx @cairn-ink/memory raw delete <conversation-id>` 會先預覽要刪掉什麼，
   加上 `--yes` 才真的刪除。從那段對話存下來的記憶會留著，要另外叫它忘記。
 - **模型金鑰。** 保存對話不會呼叫模型，關鍵字搜尋、查看、修改、忘記也都不呼叫
   模型。沒有金鑰時，Cairn 不會傳任何資料給 OpenAI。
 
-  確認升級到新引擎之後，Cairn 只把 OpenAI 用來產生 embeddings，而且要同時有金鑰，
+  在 Linux 和 macOS 上，全新執行 `setup --local` 時，如果使用預設資料庫且自動擷取正常，
+  通常一次就能升級到新版引擎。
+  自動升級沒有另外的確認步驟，也沒有等待確認時可以取消升級的階段。
+
+  在 `setup` 選擇「本機」和執行 `setup --local` 的流程相同。
+  全新安裝時，如果指定 `--no-capture` 或 `--client`、用 `--db` 指向外部資料庫、
+  需要手動註冊、擷取受阻或升級失敗，就會繼續使用舊引擎。第一次安裝中斷或失敗，
+  或 Codex 仍在等待格式驗證時，也可能繼續使用舊引擎。第一次安裝失敗後，若移除再重裝，
+  且未指定 `--capture` 或 `--no-capture`，也未回答 `y`，會繼續使用舊引擎。若曾選擇關閉對話儲存，
+  之後有工具沒有開啟成功，那個工具重裝時仍會維持關閉。
+  只要舊引擎看得到 `OPENAI_API_KEY`，無論有沒有記錄同意，都可能把記憶和搜尋文字
+  傳給 OpenAI。`recall_memory` 也可能送出它挑選的文字。
+
+  使用新版引擎時，Cairn 只把 OpenAI 用來產生 embeddings，而且要同時有金鑰，
   以及在有設定 `OPENAI_API_KEY` 的環境跑 `setup --local` 時記下的同意。兩者都有時，
   你儲存記憶或更改記憶文字，Cairn 會送出記憶文字；`recall_memory` 只送出查詢文字。
 
@@ -178,24 +204,24 @@ Codex 的規則，以及外掛的隱私約定。
   移除 `OPENAI_API_KEY`，再重新啟動工具。
   移除金鑰後，同意紀錄仍會保留；之後再加回金鑰，不會再詢問，直接恢復傳送。
 
-  確認升級前後，都可以用
+  使用新版引擎或兩步升級正在等待確認時，都可以用
   `npx @cairn-ink/memory setup --local --withdraw-card-embeddings`
-  刪除同意紀錄。刪除已確認升級的同意紀錄時，Cairn 會顯示「已刪除卡片 embedding 的同意紀錄。Cairn 不再把這個儲存庫的文字傳給 OpenAI。執行這個指令時已經開始傳送的請求，仍可能傳送完成。」
+  刪除同意紀錄。在新版引擎上刪除同意紀錄時，Cairn 會顯示「已刪除卡片 embedding 的同意紀錄。Cairn 不再把這個儲存庫的文字傳給 OpenAI。執行這個指令時已經開始傳送的請求，仍可能傳送完成。」
   只要還有設定 `OPENAI_API_KEY`，下次執行 `setup --local`
   時就會再詢問同意。直接按 Enter 也會記錄你同意傳送記憶文字。要完全停止傳送，請從
   工具的環境變數移除 `OPENAI_API_KEY`，再重新啟動工具。
 
-  確認之前，`npx @cairn-ink/memory local-cutover --abort`
+  既有安裝正在等待手動確認升級時，`npx @cairn-ink/memory local-cutover --abort`
   會回到舊引擎，連同同意紀錄一起移除這次升級。舊引擎不看這份同意紀錄：只要看得到
   `OPENAI_API_KEY`，就會把記憶和搜尋文字送到 OpenAI，所以要停止送出，也要移除金鑰。
 
-  在等待確認時刪除同意紀錄，Cairn 會顯示
+  在等待手動確認時刪除同意紀錄，Cairn 會顯示
 
   > 已刪除卡片 embedding 的同意紀錄。確認升級之後，Cairn 不會把這個儲存庫的文字傳給 OpenAI。
   >
   > 在那之前，你的工具用的仍是舊引擎，舊引擎不看這項設定：只要工具看得到 OPENAI_API_KEY，它就會把記憶和搜尋文字傳給 OpenAI。執行 local-cutover --abort 回到舊引擎也一樣。要停止這些傳送，請從工具的環境變數移除 OPENAI_API_KEY，再重新啟動工具。
 
-  確認升級之前，舊引擎（全新安裝一開始用的就是它）照舊運作：如果記憶 server 看得到
+  安裝期間可能會執行舊引擎，升級未完成時也會繼續使用舊引擎。如果記憶 server 看得到
   `OPENAI_API_KEY`，你的記憶和搜尋文字會送到 OpenAI 做語意搜尋，這些 embedding 請求
   每個執行中的 Cairn server 每天預估上限約 US$1。`recall_memory` 也會送出它挑選的文字，
   它呼叫模型的費用不算在這個估計裡。暫停或關閉保存，目前還不會停止這些請求。已保存的

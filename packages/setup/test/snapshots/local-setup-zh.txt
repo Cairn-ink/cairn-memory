@@ -3,11 +3,13 @@ Cairn.ink Memory 安裝程式 <version>
 2. 雲端：記憶可跨電腦和工具共用，需要登入 cairn.ink。
 ? 記憶要存在哪裡？(1/2)
 記憶留在這台電腦，安裝程式不會傳送你的資料。
-目前安裝的本機引擎會使用 MCP server 環境中的金鑰。只有使用 --raw-semantic
-  或明確設定 --context-embedder 時，才會把保存的對話傳給
+安裝會先裝舊版本機引擎和一個空的資料庫，再在同一次執行裡升級到新版引擎。升級沒辦
+  法完成時，會先留在舊版引擎，並告訴你。
+升級完成前：目前安裝的本機引擎會使用 MCP server 環境中的金鑰。只有使用
+  --raw-semantic 或明確設定 --context-embedder 時，才會把保存的對話傳給
   OpenAI。--no-context-semantic 只會關閉
   embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。
-確認切換後，新版的本機引擎在儲存或更正記憶時，會把記憶文字傳給 OpenAI 並轉成
+升級後，新版的本機引擎在儲存或更正記憶時，會把記憶文字傳給 OpenAI 並轉成
   embeddings。語意回想會傳送查詢文字來產生 embeddings。Cairn
   必須已記錄你的同意，而且 MCP server 的環境中有 OpenAI
   金鑰，才會送出這些請求。對話擷取會在本機建立卡片，不會把已保存的對話文字傳出去
@@ -26,7 +28,9 @@ Claude Code 本機擷取預設開啟，會把這台電腦上該工具的對話�
   分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除
   對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes
   才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture
-  off。升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。
+  off。第一次安裝時若選擇關閉，可用 setup --local --capture
+  開啟。其他情況，升級前可用 config --local-capture on
+  重新開啟。升級後無法重新開啟擷取。
 Claude Code 本機擷取：on（on）。Raw 上限：200,000,000 bytes。
 Codex 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw
   存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000
@@ -34,13 +38,16 @@ Codex 本機擷取預設開啟，會把這台電腦上該工具的對話文字�
   分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除
   對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes
   才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture
-  off。升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。
+  off。第一次安裝時若選擇關閉，可用 setup --local --capture
+  開啟。其他情況，升級前可用 config --local-capture on
+  重新開啟。升級後無法重新開啟擷取。
 Codex：請到 /hooks 核准新增的項目。
 Codex 本機擷取：blocked（qualification_required）。Raw 上限：200,000,000 bytes。
 Codex：請到 /hooks 核准新增的項目。
 Codex 格式驗證：pending（qualification_pending）。
 Codex 擷取正在等待格式驗證。Codex 更新後，背景驗證通過就會恢復擷取；若持續等待或
   驗證失敗，請重新執行 setup。
+升級到新版引擎沒有完成，所以先留在舊版本機引擎，本機記憶照常可以用。
 接下來：重新開啟 Claude Code 和 Codex。
 Codex：對話儲存已關閉（qualification_required）；背景格式驗證通過後會自動開始儲
   存。

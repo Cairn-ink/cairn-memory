@@ -23,6 +23,31 @@ const archiveName = 'cairn-memory-local-preview-0.0.0-preview.1.tgz';
 const packageName = 'cairn-memory-local-preview';
 const json = path => JSON.parse(readFileSync(path, 'utf8'));
 
+// Keep the original off-mode golden and spell out the only default-mode changes.
+async function replayDefault(bin, args, directory, count) {
+  const off = await withStdio(bin, [...args, '--context-read-linked-cards', 'off'], directory,
+    request => request('tools/list'));
+  assert.deepEqual(off, { result: { tools: golden.toolsList } });
+  const expected = structuredClone(golden.toolsList);
+  const fetch = expected.find(tool => tool.name === 'fetch_memory_candidate_evidence');
+  const read = expected.find(tool => tool.name === 'read_memory_context');
+  fetch.description += ' Fetch a whole card by ref, passing nextCursor as cursor for each subsequent page.';
+  read.description += ' With the representation omitted, current reads for both Memory and Card return compact Memory items and up to two linked cards with refs. Long cards are labeled as excerpts.';
+  const { $schema, properties: { refs, intent, snapshot, responseByteLimit } } = fetch.inputSchema;
+  const branch = (properties, ...required) => ({ type: 'object', properties, required, additionalProperties: false });
+  fetch.inputSchema = { type: 'object', $schema, anyOf: [
+    branch({ refs, intent, responseByteLimit }, 'refs', 'intent'),
+    branch({ snapshot, responseByteLimit }, 'snapshot'),
+    branch({ ref: { type: 'string', minLength: 1, maxLength: 1024 },
+      cursor: { type: 'string', minLength: 1, maxLength: 128 } }, 'ref'),
+  ] };
+  const original = golden.toolsList;
+  try {
+    golden.toolsList = expected;
+    return await withStdio(bin, args, directory, (request, notify) => compareWire(request, notify, count));
+  } finally { golden.toolsList = original; }
+}
+
 function blob(path) {
   const result = spawnSync('git', ['show', tagPath + path], { cwd: repo, timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
   assert.ifError(result.error);
@@ -124,8 +149,7 @@ try {
       if (label === 'read context forgotten') await delay(1250);
       return request(method, params);
     }, notify, count, { legacy: true }));
-    const comparison = await withStdio(candidate.bin, ['--db', destination, ...scopeArgs], scratch,
-      (request, notify) => compareWire(request, notify, count));
+    const comparison = await replayDefault(candidate.bin, ['--db', destination, ...scopeArgs], scratch, count);
     for (const [name, result] of [['Installed baseline', baseline], ['Migrated candidate', comparison]]) {
       console.log(name + ' matched ' + result.matched + ' of ' + result.total);
       for (const entry of result.differences) console.error(name + '\t' + entry);

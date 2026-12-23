@@ -298,7 +298,7 @@ async function assertForgetWindow(legacy, directory) {
   assert.match(f.run(candidate, ['setup', '--local']), /Local cutover verified/u);
   assert.match(f.run(candidate, ['local-cutover', '--confirm']), /Local cutover active/u);
   const migrated = f.vector();
-  const search = { query: 'zephyrite', types: ['memory'], intent: 'current' };
+  const search = { query: 'zephyrite', types: ['memory'], intent: 'current', representation: 'representation-v2-dated' };
   const checkRaw = async (call, visible) => {
     const items = JSON.stringify(value(await call('read_memory_context', search)).items);
     assert.equal(items.includes(withheld), visible, items);

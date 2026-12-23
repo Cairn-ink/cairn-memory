@@ -96,7 +96,8 @@ async function reinstallWithoutCapture(fixture, options = []) {
     };
     syncBuiltinESMExports();
   `, { mode: 0o600 });
-  assert.match(operator(fixture, [...setup, '--no-capture', ...options], { preload }), /Local memory setup complete/u);
+  assert.match(operator(fixture, [...setup, '--no-capture', ...options], {
+    entry: fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url)), preload }), /Local memory setup complete/u);
 }
 
 async function installWithoutCaptureReceipt(t) {

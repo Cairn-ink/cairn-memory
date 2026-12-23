@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { setupLocalRaw, createLocalRawSetup } from '../../../integrations/client/raw/local-setup.mjs';
 import { golden, withStdio } from '../../../packaging/test/fixtures/local-host-wire-replay.mjs';
 import { buildInstalledDocumentCards, documentTopics, scalar, withInstalledMcp } from '../../../tools/testing/local-cutover-keyed-fixture.mjs';
+import { installedCutoverState } from '../lib/local-cutover-command.mjs';
 import { captureTargetFor } from '../lib/local-cutover-journal.mjs';
 import { legacyProvenanceFile, readDescriptor } from '../lib/local-descriptor.mjs';
+import { readBundledCoreLocal } from '../lib/local-engine.mjs';
 import { claude, codex, confirm, installer, launch, legacyFixture, linux, makeCapturePayload, operator, prepare, providerFixture, readJSON, setup } from './local-cutover-fix-support.mjs';
 
 const detach = ['uninstall', '--local', '--yes'];
@@ -60,7 +62,7 @@ function offlineSetup(f) {
       : spawn(program, args, options);
     syncBuiltinESMExports();
   `);
-  return (args = setup, code = 0) => operator(f, args, { code, preload });
+  return (args = setup, code = 0, entry = installer) => operator(f, args, { code, preload, entry });
 }
 
 test('active purge removes exactly the five config paths and fresh setup leaves the old store and Raw intact', linux, async t => {
@@ -171,7 +173,7 @@ test('active purge removes exactly the five config paths and fresh setup leaves 
   assert.deepEqual(kept(), before);
   const legacy = fingerprint(fresh.database.path);
   for (const args of [setup, [...setup, '--db', fresh.database.path]]) {
-    assert.match(operator(f, args, { code: 2 }), /option is not available/u);
+    assert.match(operator(f, args, { code: 2 }), /A previous installation used this location/u);
     assert.equal(claude(f), undefined);
     assert.ok(!existsSync(record));
     assert.deepEqual(fingerprint(fresh.database.path), legacy);
@@ -219,7 +221,7 @@ test('active purge rejects a client and detaches both clients without removing t
     syncBuiltinESMExports();
   `);
   for (const path of [target, alias]) {
-    assert.match(operator(f, [...setup, '--db', path], { code: 2, preload: guard }), /option is not available/u);
+    assert.match(operator(f, [...setup, '--db', path], { code: 2, preload: guard }), /A previous installation used this location/u);
     assert.ok(!existsSync(record));
   }
 });
@@ -283,6 +285,15 @@ test('pending, aborting, reclaiming and repairing cutovers cannot be purged', li
   operator(f, prepare);
   const record = join(f.root, 'installation.json'), pending = readFileSync(record);
   const original = fingerprint(f.database);
+  const settings = join(f.root, 'capture-settings.json');
+  // Nothing can save here, so turning saving off only records the choice.
+  const recordsOff = () => {
+    const before = existsSync(settings) ? readJSON(settings).clients.claude.decision : undefined;
+    operator(f, capture('off'));
+    const { clients } = readJSON(settings);
+    assert.deepEqual([clients.claude.enabled, clients.codex.enabled], [false, false]);
+    assert.notEqual(clients.claude.decision, before);
+  };
   for (const state of ['pending', 'aborting', 'reclaiming']) {
     const value = JSON.parse(pending);
     if (state === 'aborting') value.migration.cutover.aborting = true;
@@ -295,7 +306,7 @@ test('pending, aborting, reclaiming and repairing cutovers cannot be purged', li
     const before = fingerprint(record);
     const output = operator(f, purge, { code: 2 });
     assert.match(output, /--withdraw-card-embeddings/u);
-    operator(f, capture('off'), { code: 2 });
+    recordsOff();
     assert.deepEqual(fingerprint(record), before);
     assert.deepEqual(fingerprint(f.database), original);
   }
@@ -317,7 +328,7 @@ test('pending, aborting, reclaiming and repairing cutovers cannot be purged', li
   file(fence, '{}\n');
   const before = fingerprint(record);
   assert.match(operator(f, purge, { code: 2 }), /--withdraw-card-embeddings/u);
-  operator(f, capture('off'), { code: 2 });
+  recordsOff();
   assert.deepEqual(fingerprint(record), before);
   assert.ok(existsSync(fence));
 });
@@ -370,7 +381,7 @@ test('active capture off respects client selection, stays off across setup and e
   assert.deepEqual(readJSON(codexHooks).hooks, {});
 });
 
-test('a lost capture journal cannot report off while the armed generation survives', linux, async t => {
+test('a lost capture journal records the choice and stops saving but cannot report off', linux, async t => {
   const f = await legacyFixture(t, { capture: true });
   const { maintenance } = activate(f);
   const journal = join(maintenance, 'capture-claude.json');
@@ -379,7 +390,10 @@ test('a lost capture journal cannot report off while the armed generation surviv
   unlinkSync(journal);
   const output = operator(f, capture('off'), { code: 2 });
   assert.doesNotMatch(output, /capture: off/u);
-  assert.ok(!existsSync(join(f.root, 'capture-settings.json')));
+  // The choice is kept and nothing can save. Only the cleanup is incomplete.
+  const { clients } = readJSON(join(f.root, 'capture-settings.json'));
+  assert.deepEqual([clients.claude.enabled, clients.codex.enabled], [false, false]);
+  assert.equal(readJSON(binding).phase, 'staged');
   operator(f, purge, { code: 2 });
   assert.ok(existsSync(maintenance));
 });
@@ -486,7 +500,10 @@ test('kill after every quarantine rename, leaf unlink and directory removal, the
     }
     syncBuiltinESMExports();
   `);
-  const steps = 1 + 2 * 5 + readdirSync(maintenance).length;
+  // Detach removes the launcher and its record before quarantine begins.
+  const entries = readdirSync(maintenance);
+  assert.deepEqual(entries.filter(name => name === 'launcher.json'), ['launcher.json']);
+  const steps = 1 + 2 * 5 + entries.filter(name => name !== 'launcher.json').length;
   const ioError = join(f.parent, 'interrupt-unlink.mjs');
   file(ioError, readFileSync(preload, 'utf8').replaceAll("process.kill(process.pid, 'SIGKILL')",
     "throw Object.assign(new Error('interrupted'), { code: 'EIO' })"));
@@ -510,10 +527,12 @@ test('kill after every quarantine rename, leaf unlink and directory removal, the
   }
   const extra = join(f.root, 'unrecorded');
   file(extra, 'added during interruption');
-  assert.match(operator(f, purge, { code: 2 }), /Open an issue/u);
+  assert.match(operator(f, purge, { code: 2, preload }), /Open an issue/u);
   assert.equal(readFileSync(extra, 'utf8'), 'added during interruption');
   unlinkSync(extra);
-  operator(f, purge);
+  const finished = launch(f, installer, [...purge, '--lang', 'en'], { preload });
+  assert.equal(finished.signal, null);
+  assert.equal(finished.status, 0, finished.stdout + finished.stderr);
   assert.ok(!existsSync(record) && !existsSync(maintenance) && !existsSync(f.database));
   assert.match(operator(f, ['status']), /not installed/u);
   assert.deepEqual(fingerprint(target), before);
@@ -575,7 +594,7 @@ function transcriptFixture(f) {
   };
 }
 
-function checkStoredText(database, forgotten, appended) {
+function checkStoredText(database, forgotten, appended, { legacy } = {}) {
   const db = new DatabaseSync(database, { readOnly: true });
   try {
     // Scan every stored column, including the local-plain-v1 bytes in raw_parts.
@@ -588,8 +607,10 @@ function checkStoredText(database, forgotten, appended) {
       assert.equal(count.get({ $text: forgotten }).n, 0, 'forgotten text in ' + name);
     }
     if (appended === undefined) return;
-    const captured = db.prepare(`SELECT count(*) AS n FROM raw_parts
-      WHERE saved=1 AND format='local-plain-v1' AND instr(CAST(sealed AS TEXT), ?)`);
+    const captured = legacy
+      ? db.prepare(`SELECT count(*) AS n FROM raw_parts
+          WHERE saved=1 AND format='local-plain-v1' AND instr(CAST(sealed AS TEXT), ?)`)
+      : db.prepare("SELECT count(*) AS n FROM cairn_raw_messages WHERE json_extract(content, '$') = ?");
     assert.equal(captured.get(appended).n, 1);
   } finally { db.close(); }
 }
@@ -600,7 +621,7 @@ function checkNoConsent(root) {
   assert.deepEqual(entries.filter(path => path.split('/').at(-1) === 'provider-consent.json'), []);
 }
 
-async function checkMemoryOnlyConsent(f) {
+async function checkMemoryOnlyConsent(f, legacy) {
   const script = join(f.parent, 'consent-prompt.mjs');
   file(script, `
     import { main } from ${JSON.stringify(new URL('../lib/setup.mjs', import.meta.url).href)};
@@ -620,11 +641,13 @@ async function checkMemoryOnlyConsent(f) {
   `);
   const output = operator(f, setup, { entry: script, env: { OPENAI_API_KEY: providerFixture }, preload });
   assert.match(output, /QUESTION Agree\? \(y\/N\)/u);
-  assert.match(output, /Local cutover verified/u);
+  if (legacy) assert.match(output, /Local cutover verified/u);
+  else assert.equal(readFileSync(trace, 'utf8'), '');
+  // Declining card and query embeddings still records memory-only consent.
   const { ownerId, projectId, migration } = readJSON(join(f.root, 'installation.json'));
   const consent = join(f.root, '.cutover-' + migration.cutover.id, 'provider-consent.json');
   assert.deepEqual(readJSON(consent), { version: 1, owner: ownerId, project: projectId, profile: 'openai-baseline-v1' });
-  assert.match(operator(f, confirm), /Local cutover active/u);
+  if (legacy) assert.match(operator(f, confirm), /Local cutover active/u);
   const { args: [entry, , database] } = claude(f);
   const installed = { ...f, environment: f.env };
   buildInstalledDocumentCards(installed, entry);
@@ -653,7 +676,12 @@ async function checkMemoryOnlyConsent(f) {
   assert.equal(scalar(database, 'SELECT count(*) FROM cairn_document_card_vectors'), 0);
 }
 
-test('forget survives purge and fresh setup, and the next upgrade asks again for consent', linux, async t => {
+test('forget survives purge and fresh setup, and the next upgrade asks again for consent', linux,
+  t => checkForgetAfterPurge(t, { legacy: true }));
+test('forget survives purge and one-run setup, and the current engine asks again for consent', linux,
+  t => checkForgetAfterPurge(t, { legacy: false }));
+
+async function checkForgetAfterPurge(t, { legacy }) {
   const f = await legacyFixture(t);
   operator(f, purge);
   const install = offlineSetup(f);
@@ -693,28 +721,43 @@ test('forget survives purge and fresh setup, and the next upgrade asks again for
   operator(f, purge);
   assert.deepEqual(kept(), before);
   checkNoConsent(f.root);
-  install();
+  if (legacy) install(setup, 0, fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url)));
+  else install();
   assert.deepEqual(kept(), before);
   assert.ok(!existsSync(consent));
-  assert.ok(!readdirSync(f.root).some(name => name.startsWith('.cutover-')));
   checkNoConsent(f.root);
-  const fresh = await readDescriptor(f.root);
-  assert.equal(fresh.version, 'cairn-local-installation-v1');
-  assert.notEqual(fresh.database.path, target);
+  const fresh = await readDescriptor(f.root, { allowV2: !legacy });
+  let database;
+  if (legacy) {
+    assert.ok(!readdirSync(f.root).some(name => name.startsWith('.cutover-')));
+    assert.equal(fresh.version, 'cairn-local-installation-v1');
+    assert.notEqual(fresh.database.path, target);
+    database = fresh.database.path;
+  } else {
+    assert.equal(fresh.version, 'cairn-local-installation-v2');
+    assert.equal(fresh.engine.id, (await readBundledCoreLocal()).engineId);
+    const active = await installedCutoverState(f.root, fresh);
+    assert.equal(active.state, 'active');
+    assert.notEqual(active.cutover.attemptId, descriptor.migration.cutover.attemptId);
+    assert.ok(!existsSync(maintenance));
+    database = claude(f).args[2];
+    assert.equal(database, active.target);
+    assert.notEqual(database, target);
+  }
   assert.deepEqual(fingerprint(session.transcript), original);
   const appended = 'Synthetic onyx after reinstall';
   session.hook('SessionStart');
   session.append(appended);
   session.hook('Stop');
-  checkStoredText(fresh.database.path, marker, appended);
+  checkStoredText(database, marker, appended, { legacy });
   await withReadTools(f, async tool => {
     for (const memory of memories) await checkReads(tool, memory, false);
   });
   operator(f, ['daemon', 'stop', '--local']);
   assert.deepEqual(kept(), before);
-  await checkMemoryOnlyConsent(f);
+  await checkMemoryOnlyConsent(f, legacy);
   assert.deepEqual(kept(), before);
-});
+}
 
 test('an engine-shaped file and a preference cannot authorize moving unrelated capture data', linux, async t => {
   const f = await legacyFixture(t);
@@ -1051,6 +1094,8 @@ test('maintenance rollback cannot replace an empty directory restored at the pub
 function pinSnapshot(database) {
   const writer = new DatabaseSync(database);
   try {
+    // The server that just stopped can still hold a read for a moment.
+    writer.exec('PRAGMA busy_timeout=5000');
     assert.equal(writer.prepare('PRAGMA journal_mode=WAL').get().journal_mode, 'wal');
     assert.equal(writer.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get().busy, 0);
   } finally { writer.close(); }
@@ -1091,7 +1136,7 @@ function checkWalRefusal(f, database, attempt, verify) {
   const config = fingerprint(client);
   assert.equal(claude(f), undefined);
   assert.ok(!existsSync(descriptor));
-  assert.match(attempt(), /This option is not available for the current local memory setup\./u);
+  assert.match(attempt(), /A previous installation used this location, so setup will not reuse it\./u);
   assert.equal(claude(f), undefined);
   assert.deepEqual(fingerprint(client), config);
   assert.ok(!existsSync(descriptor));
