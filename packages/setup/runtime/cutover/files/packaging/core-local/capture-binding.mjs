@@ -35,7 +35,7 @@ export function trustedBinding(value, directory) {
   return { ...binding, authority: localAuthorityInput(authority) };
 }
 
-export async function withCaptureBinding(directory, executable, signal, work) {
+export async function withCaptureBinding(directory, executable, signal, work, timeoutMs) {
   if (!absolute(directory) || !basename(directory).startsWith('core-')) fail();
   const legacy = dirname(directory);
   await checkedPath(directory, { directory: true });
@@ -64,5 +64,5 @@ export async function withCaptureBinding(directory, executable, signal, work) {
     const actual = await captureStoreIdentity(binding.database);
     if (actual.device !== binding.device || actual.inode !== binding.inode) fail();
     return work(binding, legacy, request.providerApiKeyEnv);
-  }, { signal });
+  }, { signal, timeoutMs });
 }

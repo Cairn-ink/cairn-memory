@@ -37,7 +37,7 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/launch-capture.mjs"],
-            "timeout": 1
+            "timeout": 10
           }
         ]
       }
@@ -49,7 +49,7 @@
             "type": "command",
             "command": "node",
             "args": ["${CLAUDE_PLUGIN_ROOT}/scripts/launch-capture.mjs"],
-            "timeout": 1
+            "timeout": 10
           }
         ]
       }
