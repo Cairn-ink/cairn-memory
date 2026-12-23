@@ -315,9 +315,10 @@ export function forgottenText(facts, denies) {
 }
 
 /** Different sentences with at least four letters, so list numbers and short interjections do not count.
+ * Dictated Chinese often has only a space between two sentences. NFKC turns a full-width one into the plain one.
  * @param {string} text */
 function countSentences(text) {
-  return new Set(text.normalize("NFKC").split(/[.!?。](?![A-Za-z0-9])|[\r\n]/u).map(normalizeForHash)
+  return new Set(text.normalize("NFKC").split(/[.!?。](?![A-Za-z0-9])|[\r\n]|(?<=\p{sc=Han}) +(?=\p{sc=Han})/u).map(normalizeForHash)
     .filter(sentence => (sentence.match(/\p{L}/gu)?.length ?? 0) >= 4)).size;
 }
 

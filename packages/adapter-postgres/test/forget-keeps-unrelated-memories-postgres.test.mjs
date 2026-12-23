@@ -237,6 +237,33 @@ for (const keyed of [false, true]) test(`what was said again in another conversa
   }
 });
 
+const weekly = "電子報改成每週二寄出", opening = "派對訂在三月第一個星期五", bills = "帳單以後寄給小林", allergy = "小安對花生嚴重過敏";
+// [one message, the memory to forget, the other memories, whether they stay, the texts that share a vector]
+const dictated = {
+  "three things with spaces between them": [[weekly, opening, bills].join(" "), opening, [weekly, bills], true],
+  "three things with full-width spaces between them": [[weekly, opening, bills].join("\u3000"), opening, [weekly, bills], true],
+  "one thing with a space in it": ["我女兒小安 對花生嚴重過敏", allergy, ["女兒小安對花生過敏"], false, [allergy, "女兒小安對花生過敏"]],
+  "two things with a comma between them": [`${weekly}，${opening}`, opening, [weekly], false],
+  "Chinese after an English word": ["電子報改用 Resend 明天去看牙醫", "電子報改用 Resend", ["明天去看牙醫"], false],
+  "English after Chinese": [`${opening} at the old boathouse`, opening, ["The boathouse is old"], false],
+  "Korean": ["뉴스레터는 리센드로 보냅니다 파티는 삼월 첫째 금요일입니다", "뉴스레터는 리센드로 보냅니다", ["파티는 삼월 첫째 금요일입니다"], false],
+};
+for (const [name, [said, forgotten, others, stay, near = []]] of Object.entries(dictated)) {
+  test(`one message says ${name}: its other memories ${stay ? "stay" : "go"}`, dbTest, async () => {
+    const f = await open({ keyed: true, near });
+    assert.equal(await f.say("other", shop, store), "done");
+    assert.equal(await f.say("talk", [you("q2", said)], ...[forgotten, ...others].map(text => [text, ["q2"]])), "done");
+    assert.deepEqual(await f.shown(), [store[0], forgotten, ...others].sort());
+    assert.equal(await f.forget(forgotten), "forgotten");
+    assert.deepEqual(await f.shown(), [store[0], ...(stay ? others : [])].sort());
+    // Where the other memory goes because it is like the forgotten one, the message is not denied either.
+    assert.deepEqual(await f.denied(), stay || near.length ? [] : ["q2"]);
+    const { rows: [{ copies }] } = await pool.query(`SELECT string_agg(raw_request::text, '') AS copies FROM capture_events
+      WHERE user_id = $1 AND session_id = 'talk'`, [f.owner]);
+    assert.deepEqual([await f.raw(), copies.includes(forgotten)], [["q1", "r1"], false]);
+  });
+}
+
 test("a memory goes when the denied message was captured with two texts", dbTest, async () => {
   for (const [second, stays] of [[resend, true], [`${resend} Lin pays for it.`, false]]) {
     const f = await open({ keyed: true });

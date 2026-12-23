@@ -190,7 +190,8 @@ hides all memories that cite the message. Set `keepSiblingMemories: true` on bot
 `createPostgresSuppressionStore` and `createPostgresRawPorts` to keep the ones that
 only share a message with it. The exception applies to a message that the forgotten
 memory cites itself, from any conversation, when the match is certain and the
-message has more sentences than the forgotten text. The message itself is still
+message has more sentences than the forgotten text. A space between two Chinese
+characters ends a sentence there, and a comma does not. The message itself is still
 deleted. Every other match denies its message as before, also when the message is
 captured again later, and earlier denials stay. The default is off.
 
