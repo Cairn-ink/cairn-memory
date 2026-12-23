@@ -28,7 +28,8 @@ import { createSuppressionStore, sessionHasher } from "./suppressions.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
 import { createTopicStore } from "./topics.mjs";
 
-/** @import { CallOptions, ContextReadSet } from "@cairn-ink/core/ports" */
+/** @import { CallOptions, ContextReadSet, Scope } from "@cairn-ink/core/ports" */
+/** @import { Connection } from "./storage-values.mjs" */
 /** @typedef {{ now?: () => number, monotonicMs?: () => number, legacyInspectPlacements?: boolean,
  * capabilities?: { contextRead?: boolean, contextRawRead?: boolean, placement?: boolean, documentCards?: boolean,
  * supersession?: boolean, conflictEdges?: boolean, semanticRetrieval?: boolean } } & import("./topics.mjs").TopicOptions & import("./migrate/capture-controls.mjs").CaptureOptions} Options */
@@ -61,10 +62,12 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     embeddingRequiredOnInsert: false, receiptAttachAdvancesRevision: true, proceduralTags: true });
   if (flags.contextRawRead && !flags.contextRead) throw new CoreError("capability_unavailable");
   const hashSessionKey = sessionHasher(sessionHashKey, legacyRawHashing);
-  /** @type {typeof cards.eraseWithheldSourceVectors | undefined} */
-  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner, textScope) => {
-    cards.eraseWithheldSourceVectors(db, owner, textScope);
-    cardVector?.clear();
+  /** @type {((db: Connection, owner: string, textScope?: Scope, atOnce?: boolean) => void) | undefined} */
+  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner, textScope, atOnce) => {
+    index.checkHiding(db, (db, textScopes) => {
+      cards.eraseWithheldSourceVectors(db, owner, textScopes);
+      cardVector?.clear();
+    }, textScope, atOnce);
   } : undefined;
   const migratedRaw = legacyRawHashing ?
     createMigratedRawPolicy(sessionHashKey, hashSessionKey, controls?.evidence.localRawPrivacy === true,

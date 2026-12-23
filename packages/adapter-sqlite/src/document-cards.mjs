@@ -677,8 +677,8 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     hide(db, tx, scope, selection, "source_memory_forgotten", true);
   }
 
-  /** @param {Connection} db @param {string} owner @param {string | null} [textNamespace] */
-  function vectorChecker(db, owner, textNamespace = null) {
+  /** @param {Connection} db @param {string} owner @param {readonly string[]} textNamespaces */
+  function vectorChecker(db, owner, textNamespaces) {
     /** @type {{ key: string, scope: Scope,
      * withheld: ReturnType<Visibility["vectorSourceReader"]>,
      * withholdsPayload?: ReturnType<Visibility["vectorPayloadReader"]> } | undefined} */
@@ -688,7 +688,7 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
       if (!current || current.key !== key) {
         const scope = { owner, namespace: /** @type {Scope["namespace"]} */ (decodeJson(key)) };
         current = { key, scope, withheld: visibility.vectorSourceReader(db, scope, true),
-          withholdsPayload: key === textNamespace ? visibility.vectorPayloadReader(db, scope, true) : undefined };
+          withholdsPayload: textNamespaces.includes(key) ? visibility.vectorPayloadReader(db, scope, true) : undefined };
       }
       return current;
     }
@@ -713,24 +713,24 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     };
   }
 
-  /** @param {Connection} db @param {string} owner @param {string | null} textNamespace
+  /** @param {Connection} db @param {string} owner @param {readonly string[]} textNamespaces
    * @param {string[]} [after] @param {number} [limit] */
-  function cardsWithVectors(db, owner, textNamespace, after = ["", ""], limit = -1) {
+  function cardsWithVectors(db, owner, textNamespaces, after = ["", ""], limit = -1) {
     return /** @type {CardKey[]} */ (db.prepare(`SELECT DISTINCT v.namespace_key, v.card_id
       FROM cairn_document_card_vectors v WHERE v.owner_id = ? AND (v.namespace_key, v.card_id) > (?, ?) AND (
-      v.namespace_key = ? OR
+      v.namespace_key IN (SELECT value FROM json_each(?)) OR
       EXISTS (SELECT 1 FROM cairn_document_card_sources s WHERE
         (s.owner_id, s.namespace_key, s.card_id) = (v.owner_id, v.namespace_key, v.card_id)) OR
       EXISTS (SELECT 1 FROM cairn_document_card_memories m WHERE
         (m.owner_id, m.namespace_key, m.card_id) = (v.owner_id, v.namespace_key, v.card_id)))
-      ORDER BY v.namespace_key, v.card_id LIMIT ?`).all(ownerKey(owner), ...after, textNamespace, limit));
+      ORDER BY v.namespace_key, v.card_id LIMIT ?`).all(ownerKey(owner), ...after, JSON.stringify(textNamespaces), limit));
   }
 
-  /** @param {Connection} db @param {string} owner @param {Scope} [textScope] */
-  function eraseWithheldSourceVectors(db, owner, textScope) {
+  /** @param {Connection} db @param {string} owner @param {readonly Scope[]} [textScopes] */
+  function eraseWithheldSourceVectors(db, owner, textScopes = []) {
     // A forgotten Raw root can withhold a source in a different namespace.
-    const textNamespace = textScope ? scopeKey(textScope)[1] : null;
-    cardsWithVectors(db, owner, textNamespace).forEach(vectorChecker(db, owner, textNamespace).eraseWithheld);
+    const textNamespaces = textScopes.map(scope => scopeKey(scope)[1]);
+    cardsWithVectors(db, owner, textNamespaces).forEach(vectorChecker(db, owner, textNamespaces).eraseWithheld);
     recordCardVectorCheck(db, owner, { done: true, queue: [] });
   }
 
@@ -741,14 +741,14 @@ export function createDocumentCards(port, index, visibility, now, dropPlacement,
     let { done, queue, after, again } = readCardVectorCheck(db, owner) ?? { done: false, queue: [] };
     queue = eachOnce([...queue, ...items]);
     if (done && !queue.length) return;
-    const checker = vectorChecker(db, owner), end = monotonicMs() + VECTOR_CHECK_MS;
+    const checker = vectorChecker(db, owner, []), end = monotonicMs() + VECTOR_CHECK_MS;
     // Each pass takes one item from the queue and one card of the round, so that neither waits for the other to end.
     do {
       const item = queue.shift();
       if (item && "card_id" in item) checker.eraseWithheld(item);
       else if (item) queue = eachOnce([...checker.cardsWithheldBy(item), ...queue]);
       if (!done) {
-        const [card] = cardsWithVectors(db, owner, null, after, 1);
+        const [card] = cardsWithVectors(db, owner, [], after, 1);
         if (card) checker.eraseWithheld(card);
         else if (again) again = false;
         else done = true;

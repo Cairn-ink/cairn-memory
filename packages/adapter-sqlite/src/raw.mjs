@@ -73,7 +73,7 @@ function importPositions(options, length, forgetOnly = false) {
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
  * @param {DocumentCards["purgeSources"]} [purgeCards]
  * @param {boolean} [documentCards]
- * @param {DocumentCards["eraseWithheldSourceVectors"]} [eraseWithheldSourceVectors]
+ * @param {(db: Connection, owner: string, textScope?: Scope, atOnce?: boolean) => void} [eraseWithheldSourceVectors]
  * @param {DocumentCards["checkCardVectors"]} [checkCardVectors]
  */
 export function createRawStore(port, hashSession, lineage, index, migratedRaw, controls, scrubTitles, purgeCards,
@@ -364,7 +364,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
       if (archived || hide) decided.add(id);
       if (hide && denyForgotten(session, id)) denied++;
     }
-    if (denied) eraseWithheldSourceVectors?.(db, scope.owner);
+    if (denied) eraseWithheldSourceVectors?.(db, scope.owner, undefined, true);
     return denied;
   }
 

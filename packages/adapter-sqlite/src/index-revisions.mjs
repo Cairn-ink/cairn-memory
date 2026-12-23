@@ -1,12 +1,14 @@
 import { CoreError } from "@cairn-ink/core";
 import { ownerKey } from "./storage-values.mjs";
 
-/** @import { FinishResult, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
+/** @import { FinishResult, Scope, Tx, UnitOfWork } from "@cairn-ink/core/ports" */
 /** @import { Connection, Port } from "./storage-values.mjs" */
 /** @typedef {readonly [string, string, string]} Identity */
 /** @typedef {{ revision: number | undefined }} RevisionView */
+/** @typedef {(db: Connection, textScopes: Scope[]) => void} HidingCheck */
 /** @typedef {{ ordinaryWrite: boolean, start?: number, view: RevisionView,
- *   finishes: Map<string, { identity: Identity, revision: number }> }} IndexRun */
+ *   finishes: Map<string, { identity: Identity, revision: number }>,
+ *   hiding?: { check: HidingCheck, textScopes: Scope[] } }} IndexRun */
 
 /** @param {Connection} db @param {string} owner @param {boolean} advance */
 function readRevision(db, owner, advance) {
@@ -22,6 +24,16 @@ function readRevision(db, owner, advance) {
 export function createIndexRevisions(uow, port) {
   /** @type {WeakMap<Tx, IndexRun>} */
   const runs = new WeakMap();
+  /** The writer runs one transaction at a time. @type {IndexRun | undefined} */
+  let writing;
+
+  /** @param {Connection} db @param {IndexRun} [run] */
+  function settleHiding(db, run) {
+    const hiding = run?.hiding;
+    if (!hiding) return;
+    delete run.hiding;
+    hiding.check(db, hiding.textScopes);
+  }
 
   /** @param {Tx} tx */
   function indexRun(tx) {
@@ -55,6 +67,7 @@ export function createIndexRevisions(uow, port) {
         /** @type {IndexRun} */
         const run = { ordinaryWrite: false, view: { revision: undefined }, finishes: new Map() };
         runs.set(tx, run);
+        if (!tx.readOnly) writing = run;
         try {
           const value = await work(tx);
           const revision = run.view.revision;
@@ -68,11 +81,29 @@ export function createIndexRevisions(uow, port) {
               // The write guard records the first failure and rolls the run back.
             });
           }
+          if (run.hiding) await port(tx, owner, { write: true }, db => settleHiding(db, run));
           return value;
         } finally {
           runs.delete(tx);
+          if (writing === run) writing = undefined;
         }
       });
+    },
+
+    /** One write can hide things in several steps. The check goes through everything stored, so it runs once, after the
+     * last change of the write transaction. A refusal that outlives its rollback has no unit of work, and checks at once.
+     * @param {Connection} db @param {HidingCheck} check @param {Scope} [textScope] @param {boolean} [atOnce]
+     */
+    checkHiding(db, check, textScope, atOnce) {
+      const textScopes = textScope ? [textScope] : [];
+      if (writing && !atOnce) (writing.hiding ??= { check, textScopes: [] }).textScopes.push(...textScopes);
+      else check(db, textScopes);
+    },
+
+    /** For a change that shows again what an earlier step of the write hid: the check runs before it.
+     * @param {Connection} db */
+    settleHiding(db) {
+      settleHiding(db, writing);
     },
 
     /** Ordinary index mutations share one advance per unit of work.

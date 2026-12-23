@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, StatementSync } from "node:sqlite";
 import test from "node:test";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
+import { allDigests, factIncarnationBody } from "@cairn-ink/core";
 import { createMemoryService } from "@cairn-ink/core/service";
 import { createSqliteAdapter } from "../src/adapter.mjs";
 import { recheckCardVectors, requireCardVectorCheck } from "../src/document-card-rows.mjs";
@@ -18,6 +19,17 @@ import { scratch, sha256 } from "./storage-fixtures.mjs";
 const owner = "owner", client = "claude-code", hand = { kind: "mcp", client: null, sessionId: null };
 const now = Date.UTC(2026, 11, 1), day = 86_400_000, early = now - 10 * day;
 const vector = Float32Array.from([0.1289, 0.9925, -0.358, -0.7138, 0.0214, 0.539]);
+
+/** @type {string[] | undefined} */
+let ran;
+// This comes before the first statement, because the adapter keeps the methods that it finds then.
+for (const name of ["all", "get", "run", "iterate"]) {
+  const method = StatementSync.prototype[name];
+  StatementSync.prototype[name] = function (...values) {
+    ran?.push(this.sourceSQL);
+    return Reflect.apply(method, this, values);
+  };
+}
 
 /** `moved`: a store that was moved over from the earlier engine, with its forgotten time windows.
  * `slow`: a message has time to check eight pages. Otherwise it has time for all of them.
@@ -130,6 +142,12 @@ async function open(t, { full = false, moved = false, slow = false, windows = []
       return row ? (await service.correct(personal, id, row.revision, content, hand)).status : "gone";
     },
     replace: name => write(tx => storage.supersession.markHistorical(tx, personal, f.memories.get(name), time)),
+    /** A newer memory takes the place of an older one. */
+    supersede: (older, newer) => write(async tx => {
+      const [previous, replacement] = [older, newer].map(name => ({ id: f.memories.get(name), revision: 1 }));
+      await storage.supersession.record(tx, personal, { previous, replacement }, [], time);
+      await storage.supersession.markHistorical(tx, personal, previous.id, time);
+    }),
     /** An earlier version of the program does the work: it neither checks at a correction nor knows about the check mark. */
     async asEarlierVersion(work) {
       const tables = ["cairn_document_card_vectors", "cairn_context_raw_checkpoints"];
@@ -590,6 +608,83 @@ test("the check mark stands for the current rules", () => {
     sha256(readFileSync(new URL(`../../${name}.mjs`, import.meta.url), "utf8").replace(/\r\n?/gu, "\n")).slice(0, 12)]));
   assert.deepEqual(current, rules, "A hiding rule changed. If a page that was visible can now be hidden, raise the version in " +
     "vectorCheckKey (document-card-rows.mjs), so that every store checks its vectors once more. Then update the value here.");
+});
+
+/** The statements that the work runs, in order.
+ * @param {() => Promise<unknown>} work */
+async function statements(work) {
+  /** @type {string[]} */
+  const sql = ran = [];
+  try { await work(); } finally { ran = undefined; }
+  return sql;
+}
+
+const fullCheck = /FROM cairn_document_card_vectors v WHERE v\.owner_id = \?/u;
+/** Changes other than those of the check, which erases vectors and writes its mark. */
+const changes = sql => /\b(?:INSERT|UPDATE|DELETE|REPLACE)\b/u.test(sql) && !/cairn_document_card_vectors|cairn_context_raw_checkpoints/u.test(sql);
+/** Each write runs one check: [write, the pages that still have a vector after it, the change that shows something again].
+ * The check comes after the last change, or before the change that shows something again.
+ * @type {Record<string, [(f: Awaited<ReturnType<typeof open>>) => Promise<unknown>, string[], RegExp?]>} */
+const hidingWrites = {
+  "a memory from a turn is forgotten": [f => f.forget("s/m"), ["fact", "t/n"]],
+  "a memory saved by hand is forgotten": [f => f.forget("fact"), ["page of s/m", "s/m", "t/n"]],
+  "a memory from a turn is corrected": [f => f.correct("s/m", "The lantern belongs to Vera."), ["fact", "t/n"]],
+  "a memory saved by hand is corrected": [f => f.correct("fact", "The ferry leaves at noon."), ["page of s/m", "s/m", "t/n"],
+    /^UPDATE cairn_memories SET revision = \?, updated_at_us = \?, text_hash = \?/u],
+  "a conversation is deleted": [f => f.deleteConversation("s"), ["fact", "t/n"]],
+  "a memory is forgotten, and an older one comes back": [f => f.forget("newer"), ["fact", "page of s/m", "t/n"],
+    /^UPDATE cairn_memories SET historical = 0/u],
+};
+for (const [name, [work, left, shows]] of Object.entries(hidingWrites)) test(`one check in a write: ${name}`, async t => {
+  const f = await open(t);
+  await f.save("fact", "The ferry leaves at ten.");
+  await f.linked("fact", "fact");
+  f.wait(day);
+  await f.capture("s", "m", text, { memory: true });
+  await f.page("s", "m");
+  await f.linked("page of s/m", "s/m");
+  await f.capture("t", "n", other, { memory: true });
+  await f.page("t", "n");
+  if (name.endsWith("comes back")) {
+    await f.save("newer", "Vera repairs old boats.");
+    await f.supersede("s/m", "newer");
+  }
+  const run = await statements(() => work(f));
+  const checks = run.flatMap((sql, i) => fullCheck.test(sql) ? [i] : []);
+  assert.equal(checks.length, 1);
+  assert(run.slice(0, checks[0]).some(changes));
+  const after = run.slice(checks[0]).filter(changes);
+  if (shows) assert(after.some(sql => shows.test(sql)));
+  else assert.deepEqual(after, []);
+  assert.deepEqual(await f.stored(), left);
+});
+
+test("one check in a write: a text is forgotten in each of two namespaces", async t => {
+  const f = await open(t);
+  for (const scope of [f.personal, f.project]) for (const [name, body] of Object.entries({ lantern: text, harbour: other })) {
+    await f.put({ id: scope === f.project ? `project:${name}` : name, scope, origin: "manual", sourceMessage: null, body });
+  }
+  const facts = await Promise.all([[f.personal, text], [f.project, other]].map(async ([scope, content], i) => ({
+    ...scope, actionId: `action-${i}`, kind: "text", origin: "forget", mode: "exact", text: { digests: await allDigests(content), keyId: null } })));
+  const run = await statements(() => f.storage.uow.run(owner, { pauseLock: true }, async tx => {
+    for (const fact of facts) await f.storage.suppressions.writeFact(tx, fact, sha256(factIncarnationBody(fact)));
+  }));
+  assert.equal(run.filter(sql => fullCheck.test(sql)).length, 1);
+  assert.deepEqual(await f.stored(), ["harbour", "project:lantern"]);
+});
+
+test("a write that fails leaves no check to the next one", async t => {
+  const f = await open(t);
+  await f.archive("s", "m", text);
+  await f.page("s", "m");
+  await f.save("kettle", "The kettle is green.");
+  assert.equal(await f.forget("kettle"), "forgotten");
+  await assert.rejects(f.storage.uow.run(owner, { pauseLock: true }, async tx => {
+    await f.storage.raw.deleteConversation(tx, f.personal, { client, sessionId: "s" });
+    throw new Error("stopped");
+  }), /stopped/u);
+  assert.equal(await f.turn(), 0);
+  assert.deepEqual(await f.stored(), ["s/m"]);
 });
 
 test("a refusal that outlives its rollback erases the vectors", async t => {
