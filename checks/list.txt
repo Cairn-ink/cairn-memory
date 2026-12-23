@@ -26,6 +26,7 @@ iso integrations/codex/test/resume-rotation.test.mjs
 iso integrations/codex/test/round2.test.mjs
 iso integrations/codex/test/round3.test.mjs
 iso integrations/codex/test/running-host-darwin.test.mjs
+iso integrations/codex/test/running-host.test.mjs
 iso integrations/codex/test/sequences.test.mjs
 iso integrations/codex/test/session-source.test.mjs
 iso integrations/codex/test/state-busy.test.mjs

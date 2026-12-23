@@ -119,6 +119,7 @@ iso integrations/codex/test/context.test.mjs
 iso integrations/codex/test/partial-answer.test.mjs
 iso integrations/codex/test/hosted-pause-delivery.test.mjs
 iso integrations/codex/test/running-host-darwin.test.mjs
+iso integrations/codex/test/running-host.test.mjs
 iso integrations/codex/test/privacy.test.mjs
 iso integrations/codex/test/state-busy.test.mjs
 iso integrations/codex/test/session-source.test.mjs
