@@ -116,7 +116,9 @@ export async function prepareCaptureRecord(input, options, suppressReplies = fal
     const { format, sessionId, creatorVersion, qualifiedCreatorVersion } = binding.formatAuthority;
     binding.formatAuthority = { format, sessionId, creatorVersion, qualifiedCreatorVersion };
   }
-  const state = budget(settings(options.limits), options.signal);
+  // The whole record is in memory here, so its keys and numbers are only counted.
+  let metadata = 0;
+  const state = { ...budget(settings(options.limits), options.signal), metadata(bytes) { metadata += bytes; } };
   const read = sourceReader(source, state), raw = Buffer.alloc(length), owner = memoryScratch(state);
   try {
     state.metadata(Buffer.byteLength(JSON.stringify(binding)));
@@ -138,7 +140,7 @@ export async function prepareCaptureRecord(input, options, suppressReplies = fal
     const policy = claude ? claudePolicy() : codexPolicy({ allowUnread: true, frozen: restore !== undefined });
     const selector = selection(owner, binding, state, policy);
     await selector.init();
-    let result, view;
+    let result, view, opaque = overBytes;
     try {
       await parseRecord(async (start, size) => {
         state.check();
@@ -148,7 +150,12 @@ export async function prepareCaptureRecord(input, options, suppressReplies = fal
       view = await selector.finish();
       result = claude ? await selectClaude(view, binding, state) : policy.select(view, binding);
     } catch (error) {
-      if (!overBytes || !['raw_source_invalid', 'raw_source_resource_limit', 'unsupported_format'].includes(error.code)) throw error;
+      // A record that is nested too deeply can never be read. When it is the time that ran out, this check refuses.
+      if (error.code === 'raw_source_resource_limit') {
+        state.check();
+        opaque = true;
+      }
+      if (!opaque || !['raw_source_invalid', 'raw_source_resource_limit', 'unsupported_format'].includes(error.code)) throw error;
       // An opaque, delimited record supplies no selection transition.
       result = { nextSelectionState: claude ? { ownSkillTurn: input.selectionState.ownSkillTurn } : {} };
     }
@@ -157,11 +164,12 @@ export async function prepareCaptureRecord(input, options, suppressReplies = fal
       : result.unread ? { unread: true } : {};
     if (suppressReplies && result.role === 'assistant') result.reason = 'non_conversation';
     const selectedUnits = view?.file.units;
-    const overUnits = !overBytes && !result.reason && exceedsCaptureMessageLimit(selectedUnits);
-    if (overBytes || overUnits || result.reason) {
+    // The producer below counts the same and refuses such a message each time.
+    const overLimit = opaque || !result.reason && (exceedsCaptureMessageLimit(selectedUnits) || metadata > state.limits.metadataByteLimit);
+    if (overLimit || result.reason) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
-      return { disposition: overBytes || overUnits ? 'over_limit' : 'excluded', sourceIdentity,
+      return { disposition: overLimit ? 'over_limit' : 'excluded', sourceIdentity,
         nextSelectionState: result.nextSelectionState, ...transition };
     }
 
