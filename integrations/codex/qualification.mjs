@@ -57,7 +57,7 @@ export function execInvocation(args) {
   return false;
 }
 export async function detectRunningHost({pid=process.ppid,proc='/proc',read=readFile,link=readlink,identity=binaryIdentity}={}) {
-  if (process.platform!=='linux') return undefined;
+  if (process.platform!=='linux') return process.platform==='darwin' ? (await import('./running-host-darwin.mjs')).detectDarwinHost({pid,identity}) : undefined;
   const visited=new Set();
   let host, execSession=false;
   for(let depth=0;depth<24 && pid>1 && !visited.has(pid);depth++) {
@@ -85,8 +85,8 @@ export async function resolveCLI(env=process.env) {
       const launcher=await realpath(resolve(directory||'.','codex'));
       // Official npm launcher: resolve the same platform package as codex.js.
       if(basename(launcher)==='codex.js') {
-        const triple=process.arch==='arm64'?'aarch64-unknown-linux-musl':'x86_64-unknown-linux-musl';
-        const packageName=process.arch==='arm64'?'@openai/codex-linux-arm64':'@openai/codex-linux-x64';
+        const mac=process.platform==='darwin',arm=process.arch==='arm64',triple=(arm?'aarch64':'x86_64')+(mac?'-apple-darwin':'-unknown-linux-musl');
+        const packageName=`@openai/codex-${mac?'darwin':'linux'}-${arm?'arm64':'x64'}`;
         let vendor;
         try {vendor=join(dirname(createRequire(launcher).resolve(packageName+'/package.json')),'vendor');}
         catch {vendor=join(dirname(launcher),'..','vendor');}
