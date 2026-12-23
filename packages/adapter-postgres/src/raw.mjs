@@ -14,7 +14,7 @@ import { buildFactStorage } from "./facts.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-import { markForgottenMessages } from "./message-copies.mjs";
+import { forgottenMessages, markForgottenMessages } from "./message-copies.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
@@ -312,9 +312,10 @@ export function createPostgresRawPorts(options) {
       return pauseLockedWrite(tx, () => {
         const capture = copyKey(tx, key);
         rawScope(capture.scope);
-        const batch = copyMessages(messages);
+        const sent = copyMessages(messages);
         return async (query, run) => {
-          if (!batch.length) return;
+          if (!sent.length) return;
+          const batch = sent.map(message => ({ ...message }));
           const { scope, client, sessionId, eventId, payloadDigest } = capture;
           const params = [scope.owner, client, sessionId, eventId, payloadDigest];
           const identity = `user_id = $1 AND client = $2 AND session_id = $3 AND event_id = $4
@@ -342,7 +343,12 @@ export function createPostgresRawPorts(options) {
             }
             await blankForgottenMessages(query, run, capture, batch, captureProofs);
           }
-          const proofs = await captureProofs(capture, matches ? stored : batch);
+          /** @type {CaptureMessage[]} */
+          const kept = matches ? stored : batch;
+          // The proof of a forgotten message still shows what this conversation is a branch of.
+          const cleared = sent.filter(({ content }, index) => content !== "" && kept[index].content === "");
+          const forgotten = await forgottenMessages(query, capture, cleared, captureProofs);
+          const proofs = await captureProofs(capture, kept.map((message, index) => forgotten.has(message.id) ? sent[index] : message));
           if (proofs === null) throw new CoreError("fingerprint_unavailable");
           const stamp = "content:" + await captureProofs.keyId();
           if (matches && outbox.raw_lineage_key_id !== stamp) {
@@ -422,7 +428,7 @@ export function createPostgresRawPorts(options) {
             eligible.push({ row: archiveRecord(message, occurredAt), proof: proofs[position] });
           }
           const archived = await archiveRecords(tx, query, run, source, eligible.map(({ row }) => row));
-          if (!eligible.length && !candidates.size) return counts;
+          if (!eligible.length && !candidates.size && !copies.size) return counts;
           const storedById = await readArchivedSources(query, source, denies ? [...candidates.keys()] :
             [...candidates.keys(), ...eligible.map(({ row }) => row.message_id)]);
           if (candidates.size) {
@@ -433,8 +439,10 @@ export function createPostgresRawPorts(options) {
               await refreshFinishRevisions(tx, query);
             }
           }
-          await record(query, run, source.scope, source, eligible.flatMap(({ row, proof }) =>
-            storedById.get(row.message_id)?.content === row.content ? [proof] : []), recordOptions);
+          await record(query, run, source.scope, source, [
+            ...eligible.flatMap(({ row, proof }) => storedById.get(row.message_id)?.content === row.content ? [proof] : []),
+            ...batch.flatMap(({ id }, position) => proofs && copies.has(id) ? [proofs[position]] : []),
+          ], recordOptions);
           return { archived, existing: eligible.length - archived, withheld: batch.length - eligible.length };
         };
       });
