@@ -574,7 +574,7 @@ const rules = {
   "adapter-sqlite/src/document-card-visibility": "89c664807b0f",
   "adapter-sqlite/src/migrate/raw-privacy": "7f4cbc9f4c71",
   "adapter-sqlite/src/placement-visibility": "0ebbb12bb365",
-  "adapter-sqlite/src/raw-facts": "550f1a7ffac3",
+  "adapter-sqlite/src/raw-facts": "7782f86bfa5b",
   "adapter-sqlite/src/raw-lineage": "1e13913ec63d",
   "adapter-sqlite/src/receipt-identity": "3176801b813f",
   "adapter-sqlite/src/receipt-read-safety": "f5f134c2762a",
