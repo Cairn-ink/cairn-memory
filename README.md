@@ -146,11 +146,12 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory runs on Linux and WSL for now, and only for Codex
-  versions the installer has verified; `npx @cairn-ink/memory status` shows
-  whether yours is one. On macOS only the memory tools are supported: nothing is
-  saved or recalled automatically. Automated `codex exec` runs are not saved unless you
-  opt in.
+- **Codex.** Automatic memory runs on Linux and WSL for now. Cairn checks every
+  new Codex version by itself and goes on saving while it checks. If Codex
+  changed something that Cairn reads, saving stops, and Codex tells you to update
+  Cairn. `npx @cairn-ink/memory status` shows how it stands. On macOS only the
+  memory tools are supported: nothing is saved or recalled automatically.
+  Automated `codex exec` runs are not saved unless you opt in.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.

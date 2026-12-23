@@ -23,9 +23,10 @@ within about 10 seconds, and Claude Code runs started by scripts or the Agent SD
 are no longer saved. Claude Code automatic saving works
 on macOS. Codex automatic saving on macOS isn't supported yet; the memory tools
 work. To set up only Claude Code, run
-`npx @cairn-ink/memory@latest setup --local --client claude`. Codex CLI versions 0.167.0–0.180.0 are qualified
-for automatic capture; if you already use Codex with Cairn, in local or cloud
-mode, rerun setup to pick up the new qualification.
+`npx @cairn-ink/memory@latest setup --local --client claude`. Automatic saving works
+with Codex 0.167.0 and later, as long as Codex keeps what Cairn reads. If you
+already use Codex with Cairn, in local or cloud mode, run setup again once: from
+then on, a new Codex version no longer stops saving just because it is new.
 
 `setup --local` now installs automatic Raw capture by default for each selected
 tool. It saves conversation text from that tool's sessions on this computer as
@@ -53,9 +54,9 @@ engine, you cannot turn it back on. Each tool shows the notice once per installa
 
 When setup turns saving on, it edits the tool's settings file (`settings.json` for Claude Code, `hooks.json` for Codex) and keeps a private copy in `~/.cairn-memory`, readable only by you. The copy includes any keys stored in that file. It stays after `uninstall --local`. `uninstall --local --purge-config` removes it.
 
-Codex users must approve new hooks in `/hooks`. With hooks installed, capture
-waits for format verification and can resume after a Codex update when background
-verification passes. Rerun setup if verification stays pending or fails.
+Codex users must approve new hooks in `/hooks`. After a Codex update, saving goes
+on while Cairn checks the new version. It stops only if Codex changed something
+that Cairn reads; `status` says so, and running setup again updates Cairn.
 If you first opted out and Codex is still awaiting verification when you opt in,
 setup prepares capture without publishing hooks. Run `setup --local` again
 and follow the upgrade instructions. Saving still requires a supported format.
@@ -724,7 +725,8 @@ Codex 預設每天自動保存 200 次，既有安裝保留原上限。可用上
 
 `--verbose` shows technical diagnostics without tokens. `status` reads local
 state; it does not verify remote service or hooks. Review the four Cairn hooks
-in Codex `/hooks` after setup. Unqualified formats do not enable automatic memory;
+in Codex `/hooks` after setup. If Codex changed something that Cairn reads, there is
+no automatic memory until Cairn is updated;
 Codex-only setup can offer manual MCP tools. `--manual-token` is a single-client
 MCP/Claude fallback; shared automatic hooks require browser authorization.
 Legacy Claude MCP removal asks explicitly before writes.
