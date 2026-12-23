@@ -16,7 +16,7 @@ const digest = name => createHash('sha256').update(readFileSync(
 
 test('native fingerprints and creator seeds cover one another', () => {
   assert.deepEqual(local, KNOWN_FORMATS);
-  assert.equal(table.length, 20);
+  assert.equal(table.length, 29);
   assert.deepEqual(QUALIFIED_CREATORS.slice(9), table.map(row => row.version));
   const formats = new Set();
   for (const row of table) {

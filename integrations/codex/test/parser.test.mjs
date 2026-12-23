@@ -32,7 +32,9 @@ test('unseeded creators need qualification evidence, while malformed versions fa
     '0.163.0','0.164.0','0.165.0','0.166.0','0.167.0','0.167.1','0.167.2',
     '0.168.0','0.169.0','0.169.1','0.170.0','0.171.0',
     '0.172.0','0.173.0','0.174.0','0.175.0','0.176.0','0.176.1','0.177.0',
-    '0.177.1','0.177.3','0.177.4','0.178.0','0.179.0','0.180.0-alpha.28']);
+    '0.177.1','0.177.3','0.177.4','0.178.0','0.179.0','0.180.0-alpha.28',
+    '0.171.0-alpha.13','0.171.0-alpha.13.2','0.173.0-alpha.4.1','0.174.0-alpha.17',
+    '0.176.0-alpha.10','0.177.0-alpha.2.1','0.178.0-alpha.5','0.179.0-alpha.5.1','0.180.0-alpha.5']);
   for (const version of ['0.157.2','0.160.0','0.160.2','0.160.99','0.999.0','0.160.1-dev']) {
     const row=JSON.parse(lines[0]);row.payload.cli_version=version;
     assert.throws(()=>verifyHeader(Buffer.from(JSON.stringify(row)),sessionId),/creator_unqualified/);

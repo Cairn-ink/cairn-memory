@@ -25,7 +25,7 @@ const exceptions = frozenExceptions.map(entry => {
   if (entry.file === 'integrations/codex/qualification.mjs') {
     assert.equal(entry.sha256, '9c37710cfffa802fbc42286c6e9bf8c3bf8bdf3d4c34a0c163d672868714cdac',
       'frozen host metadata loader pin');
-    return { ...entry, line: 91, sha256: 'b178e0e807c31cba71a6ade45728f21586522765591f54529d533f28236d1505' };
+    return { ...entry, line: 91, sha256: 'b12a2cd62edbcb65f6489b4c66d4a64734c44d5f17e78f95bd57efa50461c6b4' };
   }
   // The wait policy scopes the opening check and repeats it after timeout
   // configuration. These changes add no loader and no feature consumer.
