@@ -8,9 +8,9 @@ and keep data. Before upgrading, `config --local-capture on` re-enables capture
 (optionally `--client claude|codex`) and read-only status shows on/off/blocked
 with the reason. After upgrading, capture that is off stays off. Check the off
 command’s output for each client.
-Codex requires approval in `/hooks`; if its format is unqualified, capture waits
-for qualification with its hooks installed. After a Codex update, capture resumes
-once background qualification passes; rerun setup if it stays pending or failed.
+Codex requires approval in `/hooks`. After a Codex update, capture goes on while
+Cairn checks the new version. It stops only if Codex changed something that Cairn
+reads; `status` says so, and running setup again updates Cairn.
 Status reads the engine's last observed qualification state and reason without
 launching qualification. New Claude sessions capture from their first turn.
 A fork or resume of a hidden conversation stays hidden; Codex forks aren't saved
@@ -256,8 +256,11 @@ before you agreed.
 After you agree, `find_memory_candidates` and `read_memory_context` send the
 query to OpenAI for embeddings only if the search can use stored memory or card
 vectors. They send it at most once per search, with at most one more request per
-further page of `find_memory_candidates` results. You can set `semantic: false`
-for a keyword-only search in either tool.
+further page of `find_memory_candidates` results. The query is usually your whole
+message, because the tools ask your assistant to pass it on. Your assistant also
+searches before it starts work in a project, so the message in which you give it
+work is sent too. You can set `semantic: false` for a keyword-only search in
+either tool.
 
 The memory, card and query requests all use `text-embedding-3-small` and share
 one embedding allowance per running Cairn server. The estimated cost limit is

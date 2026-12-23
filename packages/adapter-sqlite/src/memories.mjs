@@ -1,5 +1,6 @@
 import { compareSortKey, compareUtf8, CoreError } from "@cairn-ink/core";
 import { eraseContextDocuments } from "./context-lexical.mjs";
+import { readCardVectorCheck, recheckReceipts } from "./document-card-rows.mjs";
 import { attachReceipts, clearReceipts, decodeEntry, insertMemory, LIVE_SCOPE, MEMORY_COLUMNS, readEntry, receiptSourceAddresses, suppressReceiptSources } from "./memory-rows.mjs";
 import { clearProceduralTag, deleteProceduralTag } from "./procedural-tags.mjs";
 import { readMaskedProjection } from "./masked-read.mjs";
@@ -223,6 +224,7 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
         }
         const inserted = insertMemory(db, scope, { ...content, createdAtMs: row.createdAtMs ?? undefined,
           sourceTimeMs: row.sourceTimeMs }, evidence, nowMs);
+        recheckReceipts(db, scope.owner, evidence);
         index.markDirty(db, tx);
         return inserted;
       });
@@ -231,6 +233,7 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
     touchDuplicate(tx, scope, id, receipts, merge, nowMs, captureTime) {
       return port(tx, scope?.owner, { write: true }, db => {
         const result = touchDuplicate(db, scope, id, receipts, merge, nowMs, true, captureTime);
+        recheckReceipts(db, scope.owner, receipts);
         index.markDirty(db, tx);
         return result;
       });
@@ -271,6 +274,8 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
         // Replacement collision checks also consider stored legacy digests.
         const candidates = exactCandidates(db, scope, true)(textHash, legacyHash);
         if (candidates.some(other => other.row.id !== id && !policy.hides(other))) throw new CoreError("memory_conflict");
+        // The rules about the old text hide the pages of this memory only while it still has that text.
+        index.settleHiding(db, tx);
         const revision = row.revision + 1;
         const textVersions = recordTextReplacement(db, tx, entry, policy.facts);
         const withdrawnRawSpans = evidence === null ? entry.withdrawnRawSpans : undefined;
@@ -283,7 +288,10 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
           recordReceiptWithdrawals?.(db, scope, id);
           clearReceipts(db, scope, id);
           attachReceipts(db, scope, id, evidence, nowMs);
+          recheckReceipts(db, scope.owner, evidence);
         }
+        // The rule for the old text can hide older cards. Check them here, so that the next saved turn does not.
+        if (!readCardVectorCheck(db, scope.owner)?.done) eraseWithheldSourceVectors?.(db, scope.owner);
         index.markDirty(db, tx);
         return { outcome: "changed", revision };
       });

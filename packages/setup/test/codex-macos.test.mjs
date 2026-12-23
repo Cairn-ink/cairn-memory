@@ -9,8 +9,6 @@ import { pathToFileURL } from 'node:url';
 import { fixture } from './clients.test.mjs';
 import { messages, translator } from '../lib/messages.mjs';
 import { opaqueProjectId } from '../runtime/integrations/client/pairing.mjs';
-import { forgetFailedChecks, markFailedCheck, noFailedCheck, recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
-import { binaryIdentity } from '../runtime/integrations/codex/qualification.mjs';
 
 const library = process.env.CAIRN_SETUP_TEST_PACKAGE ?
   pathToFileURL(join(process.env.CAIRN_SETUP_TEST_PACKAGE, 'lib/')) : new URL('../lib/', import.meta.url);
@@ -66,6 +64,15 @@ export const main = (argv, options) => setup(argv, { ...options,
 async function fromBefore(f) {
   const { runtime } = JSON.parse(await readFile(f.installation, 'utf8'));
   await rm(join(runtime, 'integrations/codex/running-host-darwin.mjs'));
+}
+// An earlier version of Cairn left entries that name its own folder.
+async function earlierRuntime(f) {
+  const config = JSON.parse(await readFile(f.installation, 'utf8')), hooks = join(f.codexHome, 'hooks.json');
+  const runtime = join(dirname(config.runtime), '0.0.1-' + 'a'.repeat(64));
+  await rename(config.runtime, runtime);
+  await writeFile(hooks, (await readFile(hooks, 'utf8')).replaceAll(config.runtime, runtime));
+  await writeFile(f.installation, JSON.stringify({ ...config, runtime }));
+  return runtime;
 }
 const files = async f => Promise.all([f.installation, join(f.codexHome, 'hooks.json'), join(f.codexHome, 'config.toml')].map(path => readFile(path, 'utf8')));
 const toolsConnected = async f => assert.match(await readFile(join(f.codexHome, 'config.toml'), 'utf8'), /^\[mcp_servers\.cairn\]\nurl = "[^"]+\/api\/mcp"$/mu);
@@ -184,10 +191,11 @@ for (const lang of ['en', 'zh']) {
     }
     await rm(join(f.codexHome, 'config.toml'));
     await run(setup);
-    // It is on already: it stays on, and no screen says that it is off.
-    const on = await toolsOnly();
-    shows(on, 'codex_hooks_updated', 'next_codex');
-    never(on, 'codex_automatic', 'codex_automatic_ready', ...waiting);
+    // It is on already: it goes on without that check, and nobody is asked for less.
+    const on = await run(setup, { unchecked: true });
+    assert.ok(!on.prompts.includes(t('connect_codex_mcp')));
+    shows(on.screen, 'codex_format_unchecked');
+    never(on.screen, 'codex_automatic', 'codex_automatic_ready', 'codex_fallback_disclosure', ...waiting);
     shows((await run(['status', '--lang', lang])).screen, ...working);
     await fromBefore(f);
     const before = await files(f);
@@ -231,12 +239,8 @@ for (const lang of ['en', 'zh']) {
     const f = await fixture(c), run = await normal(f);
     ends((await run(setup)).screen, 'done_shared', 'next_both', 'optional_mcp');
     ends((await run(setup)).screen, 'done_shared', 'next_reopen');
-    // An earlier version of Cairn left entries that name its own folder. Codex asks about new ones.
-    const config = JSON.parse(await readFile(f.installation, 'utf8')), hooks = join(f.codexHome, 'hooks.json');
-    const runtime = join(dirname(config.runtime), '0.0.1-' + 'a'.repeat(64));
-    await rename(config.runtime, runtime);
-    await writeFile(hooks, (await readFile(hooks, 'utf8')).replaceAll(config.runtime, runtime));
-    await writeFile(f.installation, JSON.stringify({ ...config, runtime }));
+    // Codex asks about entries that are new.
+    await earlierRuntime(f);
     ends((await run(setup)).screen, 'done_shared', 'next_both');
     ends((await run(setup)).screen, 'done_shared', 'next_reopen');
   });
@@ -254,6 +258,9 @@ for (const lang of ['en', 'zh']) {
   test(`setup names the entries of Codex when only its second check passes (${lang})`, linux, async c => {
     const f = await fixture(c, { claude: false });
     await (await normal(f))(setup);
+    // Hooks that wait until this Codex has passed its check.
+    const program = join(await earlierRuntime(f), 'integrations/codex/qualification.mjs');
+    await writeFile(program, (await readFile(program, 'utf8')).replaceAll('savingAllowed', 'another'));
     ends((await (await checkedLater(f))(setup)).screen, 'next_codex', 'optional_mcp');
   });
 
@@ -294,43 +301,30 @@ test('a check of Codex that does not finish takes nothing back', { skip: process
   const same = await run();
   assert.ok(has(same, 'codex_hooks_updated'), same);
   for (const key of ['codex_setup_skipped', 'codex_fallback_disclosure', 'codex_automatic']) assert.ok(!has(same, key), same);
-  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
-  const other = await run();
-  assert.ok(has(other, 'codex_setup_skipped'), other);
-  assert.ok(!has(other, 'codex_hooks_updated'), other);
 });
 
-// After a check of Codex without a pass, a screen has said that memory is paused.
-test('setup starts without the earlier checks of Codex, and every screen keeps its own', { skip: process.platform === 'darwin' }, async c => {
-  const f = await fixture(c), directory = join(f.codexHome, 'cairn'), installation = join(directory, 'installation.json');
+// Codex keeps saving while Cairn cannot check it. No screen may say that automatic memory is off.
+test('every screen says that a Codex that cannot be checked keeps saving', { skip: process.platform === 'darwin' }, async c => {
+  const f = await fixture(c);
   const run = async (...args) => {
-    const result = await f.run({ args: [...args, '--client', 'codex'] });
+    const result = await f.run({ args });
     assert.equal(result.code, 0, result.stdout + result.stderr);
     return result.stdout;
   };
-  const old = { identity: 'a'.repeat(64) }, history = join(directory, 'codex-qualification-attempt.json');
-  await run('setup');
-  await recordQualificationAttempt(installation, old);
-  assert.equal(await markFailedCheck(installation, old), true);
-  await stat(history);
-  await run('setup');
-  await assert.rejects(stat(history), { code: 'ENOENT' });
-  assert.equal(await noFailedCheck(installation, old), true);
-  // Codex updated itself, and the new program does not answer.
-  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
+  await run('setup', '--client', 'codex');
+  // It passed its check and does not answer now. A dry run knows of that check too.
   await f.setCodexState({ failSchema: true });
-  const host = { identity: await binaryIdentity(join(f.bin, 'codex')) };
-  assert.match(await run('setup', '--dry-run'), /memory is paused/u);
-  assert.equal(await noFailedCheck(installation, host), true);
-  assert.match(await run('status'), /memory is paused/u);
-  assert.equal(await noFailedCheck(installation, host), false);
-  // Setup of both tools looks at the program itself and leaves the installed hooks as they are.
-  await forgetFailedChecks(installation);
-  assert.equal(await noFailedCheck(installation, host), true);
+  for (const args of [['setup', '--client', 'codex', '--dry-run'], ['status', '--client', 'codex']])
+    assert.doesNotMatch(await run(...args), /has\s+not\s+been\s+checked/u);
+  // Codex updated itself, and the new program does not answer either.
+  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
   const signIns = () => f.server.requests.filter(({ route }) => route === 'device-authorizations').length, before = signIns();
-  const both = await f.run({ args: ['setup', '--endpoint', f.server.endpoint] });
-  assert.equal(both.code, 0, both.stdout + both.stderr);
+  // Without a client, setup signs in once more, for both tools, and leaves the hooks of Codex as they are.
+  for (const args of [['setup', '--client', 'codex', '--dry-run'], ['setup', '--client', 'codex'], ['status', '--client', 'codex'],
+    ['setup', '--endpoint', f.server.endpoint]]) {
+    const screen = await run(...args);
+    assert.match(screen, /has not been checked yet\.\s+Conversations\s+are\s+saved\s+as\s+usual/u);
+    assert.doesNotMatch(screen, /memory\s+is\s+(?:paused|off)|does\s+not\s+support\s+automatic\s+memory|only\s+manual\s+memory/u);
+  }
   assert.equal(signIns(), before + 1, 'The test server did not get this sign-in');
-  assert.match(both.stdout, /does not support automatic memory/u);
-  assert.equal(await noFailedCheck(installation, host), false);
 });

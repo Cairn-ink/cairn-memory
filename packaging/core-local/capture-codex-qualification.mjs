@@ -11,8 +11,8 @@ function sort(value) {
   if (Array.isArray(value)) return value.map(sort);
   return value && typeof value==='object' ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,sort(value[key])])) : value;
 }
-// Native 0.160.1–0.179.0 and test builds up to 0.180.0-alpha.28; transitive $refs, section 18 markers.
-// Equal snapshots share an entry; versions grant no access. A change voids old qualified AND changed verdicts.
+// Keep the historical fingerprints fixed. The last entry hashes the read rule.
+// Rule changes invalidate qualified and changed verdicts and let setup detect older engines.
 export const KNOWN_FORMATS = Object.freeze([
   '6325ee9b3e97378b2ddfbb5a8a763e89f183df78850b74a702570c1fd364ce71',
   'f3ea8d1075a12ed48be85664d221d146f02423a90cfeb0ebcbbd8fd0e42cc01d',
@@ -27,12 +27,18 @@ export const KNOWN_FORMATS = Object.freeze([
   '01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c',
   '1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656',
   '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
+  '20762e4170dde4b3a07fb17890102fd4642f1334898f460e8cb1cf3aa2da4e90',
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
 // The previous engine, and a version with another list of formats, keep their
 // notes about unfinished checks in the same folder. Each has its own names.
 export const attemptName = identity => sha(policy + identity) + '.local-attempt.json';
 export const validVersion = value => typeof value==='string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/u.test(value) && value.length<=100;
+export function readableCreator(version) {
+  if (!validVersion(version)) return false;
+  const [major, minor, patch] = version.split(/[-+]/u, 1)[0].split('.').map(Number);
+  return major > 0 || minor > 157 || (minor === 157 && patch >= 1);
+}
 export async function binaryIdentity(binaryPath) {
   if (typeof binaryPath!=='string' || !binaryPath.startsWith('/') || binaryPath.includes('\0')) throw new Error('invalid_binary');
   const info = await stat(binaryPath,{bigint:true});
@@ -105,6 +111,9 @@ export async function boundBinary(host) {
   try {return await binaryIdentity(host.binaryPath)===host.identity?host.binaryPath:undefined;}
   catch {return undefined;}
 }
+// Another user could change such a program after its check. Root, who owns a
+// Codex that was installed with sudo, can change every program anyway.
+export const foreign = async binary => ![0, process.getuid()].includes((await stat(binary)).uid);
 export async function cachedQualification(configPath,host) {
   if(!validHost(host)) return {status:'pending'};
   try {
@@ -112,7 +121,7 @@ export async function cachedQualification(configPath,host) {
     const value=JSON.parse(await privateRead(verdictPath(configPath,host),{missing:true})??'null');
     if(value?.policy!==policy || value.identity!==host.identity || !validVersion(value.version) ||
       !['qualified','changed','unavailable'].includes(value.status)) return {status:'pending'};
-    if(value.status==='qualified' && !KNOWN_FORMATS.includes(value.fingerprint)) return {status:'pending'};
+    if(value.status==='qualified' && value.readable!==true && !KNOWN_FORMATS.includes(value.fingerprint)) return {status:'pending'};
     return value;
   } catch {return {status:'pending'};}
 }
@@ -129,9 +138,75 @@ export async function hasQualifiedCreator(configPath,version,{signal}={}) {
       try {
         const value=JSON.parse(await privateRead(join(directory(configPath),name)));
         if(value?.identity===name.slice(0,-5) && value.policy===policy &&
-          value.status==='qualified' && value.version===version && KNOWN_FORMATS.includes(value.fingerprint))return true;
+          value.status==='qualified' && value.version===version && (value.readable===true || KNOWN_FORMATS.includes(value.fingerprint)))return true;
       } catch {/* unsafe/corrupt verdicts never grant creator qualification */}
     }
   } catch {/* missing/unsafe cache is retryable uncertainty */}
   return false;
+}
+
+async function* storedVerdicts(config) {
+  try { await safeCache(config); }
+  catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  for (const name of await readdir(directory(config))) {
+    if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+    try {
+      const text = await privateRead(join(directory(config), name), { missing: true });
+      if (text !== undefined) yield { identity: name.slice(0, -5), value: JSON.parse(text) };
+    } catch { yield {}; }
+  }
+}
+
+export async function savingVerdict(config, host) {
+  const current = host && await cachedQualification(config, host);
+  if (current?.status === 'qualified') return { status: 'qualified', reason: 'qualified' };
+  const changed = { status: 'changed', reason: 'format_changed' };
+  if (current?.status === 'changed') return changed;
+  try {
+    for await (const { identity, value } of storedVerdicts(config)) {
+      if (!value || typeof value.policy !== 'string' || !/^[a-f0-9]{64}$/u.test(value.policy)) return changed;
+      if (value.policy !== policy) continue;
+      if (value.identity !== identity || !validVersion(value.version) ||
+          !(value.status === 'unavailable' || value.status === 'qualified' &&
+            (value.readable === true || KNOWN_FORMATS.includes(value.fingerprint)))) return changed;
+    }
+  } catch { return changed; }
+  return { status: 'unchecked', reason: 'qualification_pending' };
+}
+
+// The versions that stored results name. Ends with undefined when one could not be read.
+export async function* previousVersions(config) {
+  const seen = new Set();
+  let complete = true;
+  yield null;
+  try {
+    for await (const { value } of storedVerdicts(config)) {
+      if (!value) complete = false;
+      if (validVersion(value?.version) && !seen.has(value.version)) {
+        seen.add(value.version);
+        yield value.version;
+      }
+    }
+  } catch { complete = false; }
+  if (!complete) yield undefined;
+}
+
+export async function lastMet(config) {
+  const met = [];
+  for (const kind of ['cli', 'app-server']) {
+    const path = join(directory(config), 'observed-' + kind + '.json');
+    try {
+      const host = JSON.parse(await privateRead(path));
+      if (validHost(host)) met.push({ host, at: (await lstat(path)).mtimeMs });
+    } catch { /* No program of this kind was met, or its record is unusable. */ }
+  }
+  return met.sort((a, b) => b.at - a.at)[0];
+}
+
+// Whether saving goes on with the last program that was met.
+export async function observedVerdict(config) {
+  const last = await lastMet(config);
+  const binary = last && (await boundBinary(last.host) ?? await boundBinary({ ...last.host, processPath: undefined }));
+  if (binary && await foreign(binary)) return { status: 'failed', reason: 'unsafe_binary' };
+  return savingVerdict(config, binary && last.host);
 }

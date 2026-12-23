@@ -153,7 +153,10 @@ before you agreed.
 After you agree, `find_memory_candidates` and `read_memory_context` send the
 query to OpenAI for embeddings only if the search can use stored memory or card
 vectors. They send it at most once per search, with at most one more request per
-further page of `find_memory_candidates` results.
+further page of `find_memory_candidates` results. The query is usually your whole
+message, because the tools ask your assistant to pass it on. Your assistant also
+searches before it starts work in a project, so the message in which you give it
+work is sent too. Turning off conversation saving does not stop these queries.
 
 With a key, interactive `setup --local` asks you to agree and asks again on
 later runs until you do. Press Enter to leave card embeddings off. In scripts,
@@ -719,15 +722,14 @@ and a `vscode` thread with any other or no originator, is automated. The
 originator is the name the client reports to Codex, so it is evidence, not proof:
 a program that deliberately reports one of those names is treated as interactive.
 Updating the hooks for TUI capture therefore also enables capture and recall for
-VS Code extension and desktop app conversations whose hooks run on a qualified
-host. Only the bounded first header line is read for this decision.
+eligible VS Code extension and desktop app conversations. Only the bounded first header line is read for this decision.
 
 Installer 0.5.0 skips automated `codex exec` sessions by default, for both
 conversation capture and prompt recall. No recall request or context injection
 is made for a skipped session. The installed launcher and detached worker use
 the authorized transcript's first `session_meta` record (`source`, plus
 `originator` for app-server threads), verified against the hook session ID and
-qualified format; hook extras cannot override it.
+supported layout; hook extras cannot override it.
 Native Codex process ancestry also supplies a trusted exec marker, including the
 `e` alias and exec parents of app-server children. This prevents `exec resume`
 of an originally interactive thread from evading the default: Codex's
@@ -752,15 +754,27 @@ remain explicit.
 ### Hosted 0.2.0 client boundary
 
 The Codex discriminator identifies filtered user/assistant conversation text;
-it admits no tools, credentials, metadata or transcript paths. CX-5 installs
-its reader only for exact qualified host 0.160.1 and qualified CLI/exec layouts;
-unknown versions/layouts refuse before source capture. Telemetry stays disabled for
+it admits no tools, credentials, metadata or transcript paths. While a new copy of
+Codex awaits a check, or if the check fails to run, Cairn still saves readable
+messages from eligible conversations, unless a check on this computer has already
+found a changed format. Prompt recall waits for a successful check. An unreadable
+user message is skipped, and so are replies until the next readable one.
+
+A known format change blocks saving even after Codex replaces itself, until
+the running copy passes a check or Cairn is updated. If the update can read the
+new format, chats with a recorded position catch up from there. Chats opened
+during the block start at the first hook after the update. A pause, a new
+sign-in or a change of project still excludes earlier text. The worker asks
+again before each request whether saving is still allowed. The warning about
+skipped content uses a private count, time and reader version. It contains no
+message text or conversation identifiers.
+Telemetry stays disabled for
 Codex. Session-start may return owner-bound episode sources, memory receipts and
 accessible claimed commitment provenance, all untrusted and budgeted together.
 These fields can contain personal text; clients must not log response bodies.
 Codex workers consume enforced hosted pause state and establish pause-generation
 EOF boundaries; Stop/PreCompact foreground performs no remote pause query.
-Codex prompt injection is on for the A7-qualified 0.160.1 host, with an owner-private
+Codex prompt injection is on for hosts that pass the check, with an owner-private
 kill switch. Startup context remains disabled pending a qualified local tokenizer
 and sibling context acceptance. MCP recall is available.
 

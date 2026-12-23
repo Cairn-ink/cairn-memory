@@ -1,5 +1,5 @@
 import {
-  boundedText, cleanContent, CoreError, factHidesRow, normalizeForHash, passageWithholding, prepareCoreText,
+  boundedText, cleanContent, CoreError, factHidesRow, forgetPassageMatcher, normalizeForHash, passageWithholding, prepareCoreText,
   PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1, validateSuppressionFact,
 } from "../../core/src/index.mjs";
 import { sha256 } from "./storage-values.mjs";
@@ -139,6 +139,23 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
   const withText = facts.some(({ fact }) => fact.kind === "text");
   /** @type {Set<string> | undefined} */
   let forgottenDigests;
+  /** @type {Map<boolean, ReturnType<typeof forgetPassageMatcher>>} */
+  const passageMatchers = new Map();
+
+  /** Whether one of the facts matches a passage of the text. All facts share one matcher, which hashes every run of
+   * sentences in a text. A matcher for each fact would hash the same runs again and again.
+   * @param {string} content @param {boolean} definiteOnly */
+  function matchesPassage(content, definiteOnly) {
+    if (!passageMatchers.has(definiteOnly)) {
+      passageMatchers.set(definiteOnly, forgetPassageMatcher(scope, facts.map(({ fact }) => fact).filter(fact => fact.kind === "text"),
+        { failClosed: !definiteOnly }));
+    }
+    try {
+      return passageMatchers.get(definiteOnly)?.(content) === true;
+    } catch {
+      return !definiteOnly;
+    }
+  }
 
   /** @param {StoredFact} stored @param {Extract<FactMatchRow, { type: "raw" }>} candidate */
   const match = (stored, candidate) => factHidesRow(stored, candidate, { rowShingles: false });
@@ -156,10 +173,11 @@ export function rawFactPolicy(scope, session, facts, hashSession) {
       if (facts.length === 0) return false;
       const candidate = evidence(scope, session, message, sessionKeyHash, withText);
       if (facts.some(stored => {
-        const result = factHidesRow(stored, candidate, { rowShingles: false }, message.content, { definiteOnly });
+        const result = match(stored, candidate);
         return definiteOnly ? result === true : result !== false;
       })) return true;
       if (!withText) return false;
+      if (matchesPassage(message.content, definiteOnly)) return true;
 
       if (forgottenDigests === undefined) {
         forgottenDigests = new Set();

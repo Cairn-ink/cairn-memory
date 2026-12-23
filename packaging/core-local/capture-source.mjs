@@ -107,7 +107,8 @@ function memoryScratch(state) {
   };
 }
 
-export async function prepareCaptureRecord(input, options) {
+// With `read: false`, the message is not opened: its text would go through a file in the temporary folder.
+export async function prepareCaptureRecord(input, options, suppressReplies = false, restore, { read: opens = true } = {}) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
@@ -116,16 +117,20 @@ export async function prepareCaptureRecord(input, options) {
     const { format, sessionId, creatorVersion, qualifiedCreatorVersion } = binding.formatAuthority;
     binding.formatAuthority = { format, sessionId, creatorVersion, qualifiedCreatorVersion };
   }
-  const state = budget(settings(options.limits), options.signal);
+  // The whole record is in memory here, so its keys and numbers are only counted.
+  let metadata = 0;
+  const state = { ...budget(settings(options.limits), options.signal), metadata(bytes) { metadata += bytes; } };
   const read = sourceReader(source, state), raw = Buffer.alloc(length), owner = memoryScratch(state);
   try {
-    state.metadata(Buffer.byteLength(JSON.stringify(binding)));
     if (!claude) await checkCodexHeader(read, binding, state);
     for (let at = 0; at < length;) {
       const bytes = await read(range.start + at, Math.min(state.limits.bufferBytes, length - at));
       at += bytes.copy(raw, at);
     }
     if (raw.indexOf(10) !== length - 1) fault('source_changed');
+    // This can change the binding, which counts, too.
+    if (restore) await restore(binding, raw);
+    state.metadata(Buffer.byteLength(JSON.stringify(binding)));
 
     // The full range remains committed below. The parser only needs the JSON
     // body and its newline, which can be separated by megabytes of whitespace.
@@ -135,10 +140,10 @@ export async function prepareCaptureRecord(input, options) {
       if (byte !== 9 && byte !== 13 && byte !== 32) break;
       bodyEnd--;
     }
-    const policy = claude ? claudePolicy() : codexPolicy();
+    const policy = claude ? claudePolicy() : codexPolicy({ allowUnread: true, frozen: restore !== undefined });
     const selector = selection(owner, binding, state, policy);
     await selector.init();
-    let result, view;
+    let result, view, opaque = overBytes;
     try {
       await parseRecord(async (start, size) => {
         state.check();
@@ -148,18 +153,27 @@ export async function prepareCaptureRecord(input, options) {
       view = await selector.finish();
       result = claude ? await selectClaude(view, binding, state) : policy.select(view, binding);
     } catch (error) {
-      if (!overBytes || !['raw_source_invalid', 'raw_source_resource_limit', 'unsupported_format'].includes(error.code)) throw error;
+      // A record that is nested too deeply can never be read. When it is the time that ran out, this check refuses.
+      if (error.code === 'raw_source_resource_limit') {
+        state.check();
+        opaque = true;
+      }
+      if (!opaque || !['raw_source_invalid', 'raw_source_resource_limit', 'unsupported_format'].includes(error.code)) throw error;
       // An opaque, delimited record supplies no selection transition.
       result = { nextSelectionState: claude ? { ownSkillTurn: input.selectionState.ownSkillTurn } : {} };
     }
 
+    const transition = !claude && result.role === 'user' ? { user: true, ...(result.unread && { unread: true }) }
+      : result.unread ? { unread: true } : {};
+    if (suppressReplies && result.role === 'assistant') result.reason = 'non_conversation';
     const selectedUnits = view?.file.units;
-    const overUnits = !overBytes && !result.reason && exceedsCaptureMessageLimit(selectedUnits);
-    if (overBytes || overUnits || result.reason) {
+    // The producer below counts the same and refuses such a message each time.
+    const overLimit = opaque || !result.reason && (exceedsCaptureMessageLimit(selectedUnits) || metadata > state.limits.metadataByteLimit);
+    if (overLimit || result.reason || !opens) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
-      return { disposition: overBytes || overUnits ? 'over_limit' : 'excluded', sourceIdentity,
-        nextSelectionState: result.nextSelectionState };
+      return { disposition: overLimit ? 'over_limit' : 'excluded', sourceIdentity,
+        nextSelectionState: result.nextSelectionState, ...transition };
     }
 
     // Feed the checked bytes to the normal producer so a transcript rewrite
@@ -171,7 +185,7 @@ export async function prepareCaptureRecord(input, options) {
       return { bytesRead: raw.copy(buffer, offset, start, start + size) };
     } };
     const selected = await prepareRawRecord({ ...input, source: snapshot }, options);
-    return { ...selected, selectedUnitBound: selectedUnits };
+    return { ...selected, ...transition, selectedUnitBound: selectedUnits };
   } finally {
     raw.fill(0);
     await owner.close();

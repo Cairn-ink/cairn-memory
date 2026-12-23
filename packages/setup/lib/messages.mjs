@@ -1,3 +1,4 @@
+import { formatChanged, formatUnread } from '../runtime/integrations/codex/installed-state.mjs';
 // All user-facing installer text. Approved 0.5.0 copy with verified safety adjustments.
 import { DEFAULT_ENDPOINT, LOCAL_CAPTURE_FLAG } from './constants.mjs';
 import { shellArgument } from './output.mjs';
@@ -265,10 +266,31 @@ export const messages = {
       "  Recheck:\n" +
       "npx @cairn-ink/memory status --client codex"
   },
+  "codex_format_unchecked": {
+    "zh": "這個 Codex 版本（{version}）還沒檢查過，對話照常存。\n" +
+      "  重新檢查：\n" +
+      "npx @cairn-ink/memory status --client codex",
+    "en": "This Codex version ({version}) has not been checked yet. Conversations are saved as usual.\n" +
+      "  Check again:\n" +
+      "npx @cairn-ink/memory status --client codex"
+  },
+  // Status can look at more than one Codex, so it names the version.
   "codex_format_changed": {
-    "zh": "Codex {version} 改了對話格式，自動記憶先暫停，等 Cairn 更新後會恢復。",
-    "en": "Codex {version} changed its transcript format. Automatic memory is paused\n" +
-      "until Cairn is updated."
+    "zh": formatChanged.zh.replace("Codex", "Codex {version}"),
+    "en": formatChanged.en.replace("Codex", "Codex {version}")
+  },
+  "codex_format_unread": formatUnread,
+  "codex_stopped_current": {
+    "zh": "{count} 段對話停在讀不懂的地方，更新 Cairn 後會接著存。",
+    "en": "{count} conversations stopped where the format is unknown. They continue after an update of Cairn."
+  },
+  "codex_stopped_refused": {
+    "zh": "{count} 段對話不存：Codex 標了不要保存。",
+    "en": "{count} conversations are not saved: Codex marked them as not to be kept."
+  },
+  "codex_stopped_older": {
+    "zh": "{count} 段對話停在舊版 Cairn 讀不懂的地方，不會再接。新開的對話會正常存。",
+    "en": "{count} conversations stopped at a format that an older Cairn did not know. They do not continue. New conversations are saved as usual."
   },
   "codex_phase_failed": {
     "zh": "Codex 沒有安裝完成。",
@@ -1752,11 +1774,11 @@ Object.assign(messages, {
   "cutover_model_configured": {"en": "Local cutover is unavailable for model-configured installations. Legacy service remains active. To keep it working after January 14, update it in place. If an upgrade is already prepared, first run npx @cairn-ink/memory@latest local-cutover --abort. Then run npx @cairn-ink/memory@latest setup --local --client claude (or --client codex).", "zh": "已設定模型的安裝目前無法切換本機引擎。舊版服務會繼續運作。要讓它在 1 月 14 日之後繼續正常運作，請原地更新。如果已經準備好升級，先執行 npx @cairn-ink/memory@latest local-cutover --abort。再執行 npx @cairn-ink/memory@latest setup --local --client claude（或 --client codex）。"},
   "cutover_legacy_content_unrepresentable": {"en": "Local cutover cannot migrate all data in this installation. Legacy service remains active.", "zh": "本機切換無法搬移這套安裝的所有資料。舊版服務會繼續運作。"},
   "cutover_activation_confirmed": {"en": "Local cutover can no longer be aborted. Run local-cutover --confirm to finish.", "zh": "本機切換已無法取消。請執行 local-cutover --confirm 完成切換。"},
-  "local_cutover_store_busy": {"en": "Local cutover paused. The legacy store is in use. Close local Cairn sessions, then retry.", "zh": "本機切換已暫停。舊版資料庫正在使用中，請關閉本機 Cairn 工作階段後再試。"},
-  "local_cutover_daemon_busy": {"en": "Local cutover paused. The legacy daemon is still running. Close local Cairn sessions, then retry.", "zh": "本機切換已暫停。舊版背景服務仍在執行，請關閉本機 Cairn 工作階段後再試。"},
+  "local_cutover_store_busy": {"en": "Local cutover paused. The legacy store is in use. Close local Cairn sessions, then retry. If you just used Codex, its background program stays open for a short time. Wait a minute or two, then retry.", "zh": "本機切換已暫停。舊版資料庫正在使用中，請關閉本機 Cairn 工作階段後再試。剛用過 Codex 的話，它的背景程式還會開一下，請等一兩分鐘再試。"},
+  "local_cutover_daemon_busy": {"en": "Local cutover paused. The legacy daemon is still running. Close local Cairn sessions, then retry. If you just used Codex, its background program stays open for a short time. Wait a minute or two, then retry.", "zh": "本機切換已暫停。舊版背景服務仍在執行，請關閉本機 Cairn 工作階段後再試。剛用過 Codex 的話，它的背景程式還會開一下，請等一兩分鐘再試。"},
   "local_cutover_daemon_unavailable": {"en": "Local cutover paused. Setup could not verify that the legacy daemon stopped.", "zh": "本機切換已暫停。安裝程式無法確認舊版背景服務已停止。"},
   "local_cutover_exclusion_unavailable": {"en": "Local cutover paused. Setup could not secure exclusive access to the legacy store.", "zh": "本機切換已暫停。安裝程式無法取得舊版資料庫的獨佔存取權。"},
-  "local_cutover_store_changed": {"en": "Local cutover paused. The legacy store changed during verification. Retry with local Cairn sessions closed.", "zh": "本機切換已暫停。舊版資料庫在驗證期間發生變更，請關閉本機 Cairn 工作階段後再試。"},
+  "local_cutover_store_changed": {"en": "Local cutover paused. The legacy store changed during verification. Retry with local Cairn sessions closed. If you just used Codex, its background program stays open for a short time. Wait a minute or two, then retry.", "zh": "本機切換已暫停。舊版資料庫在驗證期間發生變更，請關閉本機 Cairn 工作階段後再試。剛用過 Codex 的話，它的背景程式還會開一下，請等一兩分鐘再試。"},
   "local_cutover_store_missing": {"en": "Local cutover paused. The legacy store file could not be found.", "zh": "本機切換已暫停。找不到舊版資料庫檔案。"},
   "local_cutover_unsafe_store": {"en": "Local cutover paused. The legacy store path is unsafe. Check its path, owner and permissions.", "zh": "本機切換已暫停。舊版資料庫路徑不安全，請檢查路徑、擁有者和權限。"},
   "local_cutover_unsafe_state": {"en": "Local cutover paused. A required local file or directory could not be verified as safe.", "zh": "本機切換已暫停。無法確認切換所需的本機檔案或目錄是否安全。"},
@@ -1792,7 +1814,7 @@ Object.assign(messages, {
   "local_cutover_candidate_changed": {"en": "The waiting local upgrade was prepared by an older version of Cairn. Run npx @cairn-ink/memory@latest setup --local to prepare it again.", "zh": "等待確認的本機升級是用舊版 Cairn 準備的。請執行 npx @cairn-ink/memory@latest setup --local 重新準備。"},
   "local_cutover_not_prepared": {"en": "Nothing to confirm yet. Run npx @cairn-ink/memory setup --local; it prints local-cutover --confirm when the upgrade is ready.", "zh": "目前還沒有可以確認的升級。請先執行 npx @cairn-ink/memory setup --local，準備好時它會印出 local-cutover --confirm。"},
   "local_next_finish_upgrade": {"en": "Next: run setup --local again. It starts the upgrade, or says why it cannot.", "zh": "接下來：再執行一次 setup --local。它會開始升級，或說明為什麼不能升級。"},
-  "local_provider_consent_v2": {"en": "If you agree, Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings. Cairn sends card text in the background, a few cards at a time. This includes cards built before you agree, and a card is sent again after it changes. A card's text is one message from your saved conversations, yours or the assistant's. Cairn sends its beginning, up to about 8 KB, to text-embedding-3-small. Keys, tokens and passwords in a format Cairn recognizes are replaced with [REDACTED] first; everything else is sent as written. Queries are sent when your memories or cards have stored vectors, once per search and once more for each further page of results. Keyless installs and installs that have not agreed to v2 send neither. Forgetting or deleting a card, or forgetting its source, removes its vector in the same transaction. If embedding fails or times out, the tools return word matches without an error or extra wait. This setup step backs up an existing v9 store before upgrading it to v10 and prints the verified backup location.", "zh": "如果你同意，Cairn 會將卡片文字，以及你在 find_memory_candidates 和 read_memory_context 輸入的查詢，傳給 OpenAI 產生 embeddings。Cairn 會在背景分批傳送卡片文字，每次幾張。同意之前就建好的卡片也會送；卡片改過之後會再送一次。卡片文字是你存下的對話裡的某一則訊息，可能是你說的，也可能是助理回的。Cairn 會把它的開頭一段，最多約 8 KB，傳給 text-embedding-3-small。認得出格式的金鑰、token、密碼會先換成 [REDACTED]，其他內容照原文。記憶或卡片有已存的向量時就會傳送查詢，每次搜尋一次，往下翻頁時每頁再傳一次。沒有金鑰或尚未同意 v2 的安裝，這兩種內容都不會傳送。忘掉或刪掉卡片，或忘掉卡片的來源時，卡片向量會在同一個交易裡刪掉。如果產生 embeddings 失敗或逾時，這兩個工具會回傳字詞比對的結果，不報錯，也不會多等。這一步會先備份既有的 v9 記憶庫，再升級到 v10，並印出已驗證的備份位置。"},
+  "local_provider_consent_v2": {"en": "If you agree, Cairn may send card text and the queries you enter in find_memory_candidates and read_memory_context to OpenAI to create embeddings. A query is usually your whole message, because Cairn asks your assistant to pass it on. Your assistant also searches before it starts work in a project, so the message in which you give it work is sent too. Turning off conversation saving does not stop these queries. Cairn sends card text in the background, a few cards at a time. This includes cards built before you agree, and a card is sent again after it changes. A card's text is one message from your saved conversations, yours or the assistant's. Cairn sends its beginning, up to about 8 KB, to text-embedding-3-small. Keys, tokens and passwords in a format Cairn recognizes are replaced with [REDACTED] first; everything else is sent as written. Queries are sent when your memories or cards have stored vectors, once per search and once more for each further page of results. Keyless installs and installs that have not agreed to v2 send neither. Forgetting or deleting a card, or forgetting its source, removes its vector in the same transaction. If embedding fails, a new search returns word matches without an error. If OpenAI does not answer, the search first waits for it, by default about 1.5 seconds at most. This setup step backs up an existing v9 store before upgrading it to v10 and prints the verified backup location.", "zh": "如果你同意，Cairn 會將卡片文字，以及你在 find_memory_candidates 和 read_memory_context 輸入的查詢，傳給 OpenAI 產生 embeddings。查詢通常就是你那則訊息的全文，因為 Cairn 會請 AI 直接帶過去。AI 開始做專案的工作以前也會先找一次，所以你交代工作的那則訊息也會送去。關掉對話保存，不會停止傳送查詢。Cairn 會在背景分批傳送卡片文字，每次幾張。同意之前就建好的卡片也會送；卡片改過之後會再送一次。卡片文字是你存下的對話裡的某一則訊息，可能是你說的，也可能是助理回的。Cairn 會把它的開頭一段，最多約 8 KB，傳給 text-embedding-3-small。認得出格式的金鑰、token、密碼會先換成 [REDACTED]，其他內容照原文。記憶或卡片有已存的向量時就會傳送查詢，每次搜尋一次，往下翻頁時每頁再傳一次。沒有金鑰或尚未同意 v2 的安裝，這兩種內容都不會傳送。忘掉或刪掉卡片，或忘掉卡片的來源時，卡片向量會在同一個交易裡刪掉。如果產生 embeddings 失敗，新的搜尋會回傳字詞比對的結果，不報錯。如果 OpenAI 一直不回應，會先等一下，預設最多約 1.5 秒。這一步會先備份既有的 v9 記憶庫，再升級到 v10，並印出已驗證的備份位置。"},
   "local_provider_restart": {"en": "Restart your MCP clients.", "zh": "請重新開啟你的 MCP 用戶端。"},
   "local_provider_agree_prompt": {"en": "Agree? (y/N) ", "zh": "同意嗎？(y/N) "},
   "local_provider_withdraw_absent": {"en": "No card-embedding consent is recorded.", "zh": "沒有卡片 embedding 的同意紀錄。"},
@@ -1941,6 +1963,12 @@ Object.assign(messages, {
   "local_capture_setup_off": {"en": "{client}: conversation saving is OFF ({reason}).", "zh": "{client}：對話儲存已關閉（{reason}）。"},
   "local_capture_setup_waiting": {"en": "{client}: conversation saving is OFF ({reason}); saving starts automatically once background format qualification passes.", "zh": "{client}：對話儲存已關閉（{reason}）；背景格式驗證通過後會自動開始儲存。"},
   "local_capture_disable_interrupted": {"en": "{client} local capture: turning off was interrupted; run `npx @cairn-ink/memory config --local-capture off` again.", "zh": "{client} 本機擷取：關閉作業中斷；請再次執行 `npx @cairn-ink/memory config --local-capture off`。"},
+  "local_capture_codex_changed": formatChanged,
+  "local_capture_codex_unchecked": {"en": "This Codex version has not been checked yet. Conversations are saved as usual.", "zh": "這個 Codex 版本還沒檢查過，對話照常存。"},
+  "local_capture_codex_skips": formatUnread,
+  "local_capture_codex_format": {"en": "{count} conversations stopped where the format is unknown. They continue after an update of Cairn.", "zh": "{count} 段對話停在讀不懂的地方，更新 Cairn 後會接著存。"},
+  "local_capture_codex_refused": {"en": "{count} conversations are not saved: Codex marked them as not to be kept.", "zh": "{count} 段對話不存：Codex 標了不要保存。"},
+  "local_capture_codex_stopped": {"en": "{count} conversations stopped and do not continue. New conversations are saved as usual.", "zh": "{count} 段對話停住了，不會再接。新開的對話會正常存。"},
   "local_capture_status": {"en": "{client} local capture: {state} ({reason}). Raw cap: 200,000,000 bytes.", "zh": "{client} 本機擷取：{state}（{reason}）。Raw 上限：200,000,000 bytes。"},
   "local_capture_skipped_over_limit_records": {"en": "Over-limit records skipped: {count}.", "zh": "超過大小上限而略過的紀錄：{count} 筆。"},
   "local_capture_codex_macos": {"en": "Codex: this Mac still has the engine of an earlier Cairn version, which doesn't save Codex conversations on macOS. The memory tools work. To turn automatic saving on, run `npx @cairn-ink/memory setup --local`.", "zh": "Codex：這台 Mac 上的 Cairn 引擎還是舊版，不會保存 Codex 的對話；記憶工具可以正常使用。要打開自動保存，請執行 `npx @cairn-ink/memory setup --local`。"},

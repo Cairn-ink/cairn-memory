@@ -64,14 +64,24 @@ MCP，再移除 Claude 外掛與舊 MCP，最後重跑本機安裝；切回雲�
 
 [原生 probe](../scripts/probe-codex-rollout.mjs) 的 hook canary 都出現在提交的 user input 之後、developer role 的 message，且沒有進入 captured messages。Placement 與既有交付方式相同；若日後改變，仍須重跑 A7。Dynamic-tool replacement 與 security-risk rows 未產生；依明訂限制，只新增 top-level `dynamic_tools_updated` 的排除，不放寬其他未知事件。[逐版 manifests](../integrations/codex/test/fixtures/native-evidence-0.166.0.json) 記錄 scripts、rollout hashes、原生 exit codes、完整 discriminator inventory 與缺席類型；另以[獨立 seeded readback probe](../scripts/probe-codex-seeded-readback.mjs) 驗證四版的合成 history 序列化。舊 0.162.0 probe 與歷史 fixtures 保持不變。
 
-新 evidence policy 會把舊 qualified 與 changed verdict 都視為 pending。看到 pending 的當次 hook 不保存、不回想；背景驗證成功後，後續符合條件的 hooks 才恢復。第一次驗證還在跑時，第一輪不用等：UserPromptSubmit 照樣替 session 記下 boundary（無正文，只給這個 binary 用），這一輪結束時由 worker 等驗證結果，最多 30 秒，通過才打開對話檔。超過 30 秒，就跟同一段對話的下一輪一起存。第一次驗證沒通過、`status` 或 setup 說過暫停、hook 發現驗證十分鐘都沒結果、最後通過的是別的 binary，或中間暫停、關掉過，這個 boundary 就作廢。Exec run 預設兩樣都不做。沒通過的驗證會替那個 binary 留下 `<identity>.failed`（空檔；dry run 不留）；重跑 setup 會清掉。既有 EOF boundaries、pending batches 與永久 `unsupported_format` latches 維持原行為。Engine 與 0.6.2 相同，只有三個 Codex 格式資格模組更新。
+### Codex 更新時會怎樣
 
-安裝與 status 用 [qualification.mjs](../integrations/codex/qualification.mjs) 比對完整相關格式 fingerprint，包含遞迴參照的 content／phase／delivery／trust definitions，以及八份 command input/output schema。未知或較舊版本若與已知合格 evidence 相同就接受；格式不同則關閉，顯示 `Codex <ver> 的格式已變更，擷取與回憶暫停，等待 plugin 更新`。Pending 顯示尚未驗證，probe 失敗顯示驗證失敗；兩者都提示執行 `status --client codex` 重試，不能把 probe 失敗當成格式改變。尚未安裝時 status 只讀取快取；沒有 verdict 就說明格式尚未檢查，不生成 schema。
+Cairn 會檢查正在執行的 Codex，看 Cairn 要讀的那些欄位還在不在。檢查還沒跑完、或跑不成時，
+只要這台電腦沒有查到過格式改變，符合條件的對話裡讀得懂的訊息照常存；要等檢查通過，才會把記憶
+加進提示。執行 `npx @cairn-ink/memory status --client codex` 可以重新檢查。
 
-每次 hook 由 Linux `/proc`（macOS 用 `ps` 和 `lsof`）沿 shell／env 父程序尋找最近的 native Codex，從 argv 分辨 CLI 與 app-server，不以 install-time `codex --version` 代表 daemon。只 stat binary identity 並讀 owner-private verdict，不生成 schema、不讀整個 binary；缺 verdict 時排入獨立背景 qualification，當次 hook 關閉。快取 key 包含 device／inode／size／mtime／ctime，verdict 另綁定已知 evidence policy；binary 更新或已知 evidence policy 更新都不能沿用舊資格。Detached capture worker 帶入 launcher 選定的 host，重查 identity／verdict 後才執行。Status 分別顯示 CLI 與最後觀察的 app-server 資格；同時有合格與未合格 host 時會顯示 recall 依 host 開關，不把合格 CLI 也報成關閉；多個不同 daemon 同時存在時，每個 hook 仍獨立判定，但 status 只保存最近觀察的同類 host。
+如果格式真的變了，Cairn 會停止儲存。之後換了新的 Codex 程式，也要它自己通過檢查，或等 Cairn
+更新，才會恢復。請執行 `npx @cairn-ink/memory setup` 更新 Cairn。新版讀得懂這個格式的話，已經
+記下位置的對話再用到時，會從那個位置接著存；停著時才新開的對話，從更新後的第一個 hook 開始存。
+中間按過暫停、停用過 Cairn、重新登入過，或 Codex 把對話換到另一個檔案，那之前的內容不會補存。
 
-Capture creator 接受已凍結的 `0.157.1`、`0.160.1`、`0.161.0`、`0.162.0`、`0.163.0`、`0.164.0`、`0.165.0`、`0.166.0`、`0.167.0`，以及[逐版驗證表](../integrations/codex/test/fixtures/answer-fields.json)列出的 0.167.1–0.179.0 版本、測試版 0.180.0-alpha.28，以及 VS Code extension 內附的 0.171.0-alpha.13 到 0.180.0-alpha.5 九個測試版；其他 creator 可用本次已合格 host 的版本，或 owner-private cache 中任一 current-policy qualified verdict 的版本證據。Creator 的舊 binary 被更新或移除，不會抹掉已驗證的格式證據；stale policy、changed fingerprint、unsafe／corrupt cache 不授權。版本缺證據回傳可重試的 `creator_unqualified`，不保存永久 `unsupported_format`；已保存的 `unsupported_format` 沒有拒絕原因可供區分，因此保留 latch，不能靠 creator 資格自動清除。未知 phase／結構不符等真正格式 latch 在 pause、resume 與 SessionStart 後仍永久關閉；後續 Stop 在開啟 transcript 前返回，不反覆 rescan。需依既有 stopped-worker／confirm 流程明確 reset 才能清除。因此 daemon 0.163.0 → 0.164.0 → 0.163.0 或 CLI 0.160.1 resume 都能持續 capture，creator 0.163.0 的證據已隨 0.6.3 凍結。保留舊 cursor/profile ID，避免改變 frozen retry identity。Source 接受 `cli`、`vscode`、`exec`：`vscode` 是 app-server 建立 thread 時記錄的 source，Codex 0.160 起互動 TUI 改由共用 app-server daemon 執行，TUI session 因此記為 `vscode`，版面與 CLI 相同。格式合格不代表會擷取：`vscode` thread 是否算互動，依「使用方式」exec 段落的 `originator` 白名單判斷。Fork、subagent、其他 source、未知 discriminator 同樣拒絕。在此之前已被標為 `unsupported_format` 的 TUI session 依上述 latch 保持關閉，不補擷取舊內容；新開的 session 才會 capture。Schema qualification 不代表所有 resumed writer、provider 或 compaction 路徑都已驗收。
+讀不懂的訊息會跳過；使用者那句被跳過時，到下一句讀得懂的使用者訊息為止，回覆也不存。這種情形
+累積三次，`status` 和下一次開啟對話時會提醒。`status` 也會說最近 30 天有幾段對話停住了。因為
+「這一版讀不懂」而停住的對話，更新後可以接著存。Codex 在 hook 裡標了「不要保存」的對話，還有
+舊版留下的永久停止，不會恢復。
 
+Codex 自己有一個「Generate memories」設定，Cairn 不看它。要停掉 Cairn，請用
+`pause --client codex` 或 `disable --client codex`。
 
 ## 使用方式
 

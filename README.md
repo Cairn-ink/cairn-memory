@@ -146,12 +146,13 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory runs on Linux, WSL and macOS, and only for Codex
-  versions the installer has verified; `npx @cairn-ink/memory status` shows
-  whether yours is one. Codex inside the ChatGPT desktop app isn't supported yet.
-  If you set up Codex on a Mac before macOS was supported, run setup once more:
-  it asks before automatic memory starts. Automated `codex exec` runs are not
-  saved unless you opt in.
+- **Codex.** Automatic memory runs on Linux, WSL and macOS. Cairn checks every
+  new Codex version by itself and goes on saving while it checks. If Codex
+  changed something that Cairn reads, saving stops, and Codex tells you to update
+  Cairn. `npx @cairn-ink/memory status` shows how it stands. Codex inside the
+  ChatGPT desktop app isn't supported yet. If you set up Codex on a Mac before
+  macOS was supported, run setup once more: it asks before automatic memory
+  starts. Automated `codex exec` runs are not saved unless you opt in.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.
@@ -225,8 +226,11 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   agree, `find_memory_candidates` and `read_memory_context` send the query only
   if the search can use stored memory or card vectors: at most once per search,
   and at most once more per further page of `find_memory_candidates` results.
-  Memory, card and query requests share one allowance per running Cairn server,
-  an estimated US$1 per day.
+  The query is usually your whole message, because the tools ask your assistant
+  to pass it on. Your assistant also searches before it starts work in a project,
+  so the message in which you give it work is sent too. Memory, card and query
+  requests share one allowance per running Cairn server, an estimated US$1 per
+  day.
 
   With a key, interactive `setup --local` asks you to agree and asks again on
   later runs until you do. Press Enter to leave card embeddings off. In scripts,
@@ -380,7 +384,7 @@ This is a developer preview. Know these limits before you rely on it:
   while on a large store, and never covers index files for a search setup you no
   longer use. As with most databases, deleted text can also remain in unused
   file space until it is overwritten.
-- **After a forget.** Recall that asks for sources or reasons can be refused (`source_unavailable`) after you forget or correct a memory, until the other memories that came from a conversation it hid are corrected or forgotten. This needs a model key and is unchanged from 0.6.7; ordinary recall keeps working. The next two points are about the previous engine. After you forget something, the conversation it came from and any resumed or forked copy of it (for example `claude --resume`) are not saved from then on. Any conversation that tries to save a message dated within 30 minutes of the forgotten message is not saved from then on either, including one you start right after the forget. To resume saving, start a new conversation more than 30 minutes after the forgotten message was written. After any local forget, correct, conversation delete or Episode forget, conversations whose message times are unknown are hidden from Raw search, and a conversation that saves a message without a time is not saved from then on, including new conversations. Memories are kept. Claude Code and Codex normally record message times, so this only affects messages whose transcript entry has no timestamp. On the current engine, the conversation keeps being saved after you forget or correct a memory. This includes the message in which you ask for it and the answer, so a search of earlier conversations can still find what you named there. To remove it, delete that conversation. Messages recorded within 30 minutes of when that memory was saved stay hidden, and new messages in those 30 minutes are not saved. Messages without a recorded time are not hidden.
+- **After a forget.** Recall that asks for sources or reasons can be refused (`source_unavailable`) after you forget or correct a memory, until the other memories that came from a conversation it hid are corrected or forgotten. This needs a model key and is unchanged from 0.6.7; ordinary recall keeps working. The next two points are about the previous engine. After you forget something, the conversation it came from and any resumed or forked copy of it (for example `claude --resume`) are not saved from then on. Any conversation that tries to save a message dated within 30 minutes of the forgotten message is not saved from then on either, including one you start right after the forget. To resume saving, start a new conversation more than 30 minutes after the forgotten message was written. After any local forget, correct, conversation delete or Episode forget, conversations whose message times are unknown are hidden from Raw search, and a conversation that saves a message without a time is not saved from then on, including new conversations. Memories are kept. Claude Code and Codex normally record message times, so this only affects messages whose transcript entry has no timestamp. On the current engine, the conversation keeps being saved after you forget or correct a memory. The turn in which your assistant calls Cairn to do it is left out: your message, the answer, and everything in between. Cairn does not notice when you forget with a command in a terminal or when a subagent makes the call; such a turn is saved. What was saved before the call stays, for example when another hook made your assistant go on after its answer. An earlier turn that named the memory stays saved, for example the one in which your assistant first asked whether it should forget it, so a search of earlier conversations can still find it there. To remove it, delete that conversation. Messages recorded within 30 minutes of when that memory was saved stay hidden, and new messages in those 30 minutes are not saved. Messages without a recorded time are not hidden.
 - **Integrations that call the engine directly.** For integrations that call the engine directly or run the MCP server with `--retained-raw-profile`: reading a saved conversation by its id and listing saved conversations are not yet stopped by a forget. On stores that were not upgraded with the offline safety migration they still return a conversation hidden by a forget or correction, with its text. On upgraded stores the hidden conversation is returned without its text, and listing saved conversations and the saved-text usage summary are refused (`evidence_unavailable`, `source_unavailable`) after a forget. Search, recall and memory sources do not return hidden conversations. `cairn-memory raw delete --conversation ID --yes` removes a hidden conversation's saved text. Installed setups do not expose these readers. Other limits that only direct integrations reach (session-start and summary reads after a forget, and index word statistics before cleanup) are listed in the [changelog](CHANGELOG.md).
 - **Semantic recall needs a key.** Without an OpenAI key, `recall_memory`
   returns `model_not_configured`, and keyword search still works. A fully local

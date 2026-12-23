@@ -360,6 +360,15 @@ async function qualifyArmedRepairAndReattach(baseline, candidate, testClients) {
   assert.deepEqual(detach.splice(10, 1), [advice]);
   assert.deepEqual(detach.splice(2, 1), [advice]);
   expected[6] = detach.join('\n');
+  // The candidate checks only the parts of Codex that it reads. After a format change (row 3),
+  // it says what happens to the conversations instead of the state of its check.
+  const checkFailed = ['Codex format qualification: failed (format_changed).',
+    'Codex capture waits for format qualification. After a Codex update, capture',
+    '  resumes once background qualification passes; rerun setup after a Codex',
+    '  update if it stays pending or failed.'].join('\n') + '\n';
+  const paused = message('en', 'local_capture_codex_changed').split('\n').flatMap(wrapLine).join('\n') + '\n';
+  assert.deepEqual(expected.flatMap((output, index) => output.includes(checkFailed) ? [index + 1] : []), [3]);
+  expected[2] = expected[2].replace(checkFailed, paused);
   assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_privacy'), 'candidate'), expected);
   console.log('Published and upgraded armed repair match output and exits for dry run, healthy repair, Codex format change, missing hooks and a damaged generation. Native commands, unrelated settings, and bindings were verified for both clients.');
   console.log('After complete detach, installed setup reattached both clients to the same inode and activation receipt. Capture archived a new turn and the daemon served the retained Memory. The retired source stayed a tombstone.');

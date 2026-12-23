@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, chmod, copyFile, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
-import { setTimeout as delay } from 'node:timers/promises';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { policyPath } from '../../client/automatic-policy.mjs';
 import { setPaused } from '../../client/control-state.mjs';
@@ -87,7 +86,7 @@ test('only a conversation that would have been saved counts',{timeout:30000},asy
     const hook=async(event,runs,more={})=>{
       const handed=[];
       await start(event,{hook_event_name:event,session_id:id,cwd:path,transcript_path:transcript,prompt:'Synthetic question',...more},
-        {slowAt:5000,detectHost:async()=>({...host,...runs}),launch:async(_path,_config,content)=>{handed.push(JSON.parse(content));}});
+        {slowAt:5000,detectHost:async()=>({...host,...runs}),launchProbe:async()=>{},launch:async(_path,_config,content)=>{handed.push(JSON.parse(content));}});
       return handed;
     };
     // Both of them, one after the other.
@@ -140,24 +139,18 @@ test('only a conversation that would have been saved counts',{timeout:30000},asy
   assert.equal(await count(),'2');
   await another('Stop',unclear);
   assert.equal(await count(),'3');
-  // Codex has just updated itself. A turn that ends before the first check of the new program
-  // waits for that check in its worker. Only then the header of the conversation can be read.
-  // A new run by a program ends there, without a question to the website.
+  // Codex has just updated itself, and nobody has checked the new program yet. Saving goes on, so
+  // its turns count as well. A new run by a program ends in the hook.
   const updated=join(path,'codex');
   await copyFile(process.execPath,updated);
-  const next={binaryPath:updated,identity:await binaryIdentity(updated)},marker=join(home,'cairn','qualification',next.identity+'.pending');
-  await privateWrite(marker,'');
-  const [early]=await (await conversation('99999999','cli')).hook('Stop',{...next,...unclear});
-  const [scripted]=await (await conversation('88888888','exec')).hook('Stop',{...next,newRun:true});
-  assert.doesNotMatch(JSON.stringify([early,scripted]),/question/u);
-  const before=asked.length,waiting=[early,scripted].map(content=>
-    runInstalled(installation,'worker',Readable.from([Buffer.from(JSON.stringify(content))]),{signal:AbortSignal.timeout(20000)}));
-  await delay(300);
-  assert.deepEqual([asked.length,await count()],[before,'3'],'the workers wait');
-  await qualifyBinary(installation,{...host,...next},{collect:async()=>({version,evidence:await formatFixture(version),binarySha256:'b'.repeat(64)})});
-  await unlink(marker);
-  await Promise.all(waiting);
+  const next={binaryPath:updated,identity:await binaryIdentity(updated)},before=asked.length;
+  assert.equal(await (await conversation('99999999','cli'))('Stop',{...next,...unclear}),1);
+  assert.equal(await (await conversation('88888888','exec'))('Stop',{...next,newRun:true}),0);
   assert.deepEqual([asked.length,await count()],[before+1,'4']);
+  // A program that writes something else saves nothing for anybody.
+  assert.equal((await qualifyBinary(installation,{...host,...next},{collect:async()=>({version,evidence:{},binarySha256:'b'.repeat(64)})})).status,'changed');
+  assert.equal(await (await conversation('77777777','cli'))('Stop',{...next,...unclear}),0);
+  assert.equal(await count(),'4');
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
   const fourth=await conversation('dddddddd','cli');

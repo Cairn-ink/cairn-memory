@@ -6,15 +6,15 @@ const readObservers=new AsyncLocalStorage();
 export const withSourceReadObserver=(observer,work)=>readObservers.run(observer,work);
 
 // The caller supplies the one authorized source on every invocation. No enumeration.
-export async function openSource(path) {
+export async function openSource(path, onStat) {
   if (!['linux','darwin'].includes(process.platform)) throw new Error('source_platform_unverified');
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path ||
       path.length > 8192 || path.includes('\0')) throw new Error('invalid_source_path');
-  return process.platform === 'darwin' ? openDarwin(path) : openLinux(path);
+  return process.platform === 'darwin' ? openDarwin(path, onStat) : openLinux(path, onStat);
 }
 
 // Linux fd-relative traversal prevents a swapped parent from redirecting the read.
-async function openLinux(path) {
+async function openLinux(path, onStat) {
   let parent = await open('/', constants.O_RDONLY | constants.O_DIRECTORY);
   try {
     const components = path.slice(1).split('/');
@@ -28,6 +28,7 @@ async function openLinux(path) {
     const stat = await parent.stat();
     if (!stat.isFile() || (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
         !Number.isSafeInteger(stat.size)) throw new Error('invalid_source_file');
+    onStat?.(stat);
     return parent;
   } catch (error) { await parent.close(); throw error; }
 }
@@ -47,7 +48,7 @@ const changed = () => { throw new Error('source_changed'); };
 // the user's own directories (the same user or root) and could read transcripts
 // directly anyway. The window does not cross a privilege boundary; it weakens
 // only the Linux guarantee against an attacker swapping directories mid-open.
-async function openDarwin(path) {
+async function openDarwin(path, onStat) {
   const components = path.slice(1).split('/'), ancestors = [];
   let prefix = '/', file;
   try {
@@ -74,6 +75,7 @@ async function openDarwin(path) {
       const current = await lstat(path);
       if (current.isSymbolicLink() || !current.isFile() || !same(current, stat)) changed();
     } catch { changed(); }
+    onStat?.(stat);
     await Promise.all(ancestors.map(ancestor => ancestor.handle.close()));
     ancestors.length = 0;
     return file;

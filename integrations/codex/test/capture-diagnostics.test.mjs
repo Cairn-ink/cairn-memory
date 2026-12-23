@@ -22,6 +22,7 @@ const time = new Date(2026,10,4,17,42).getTime();
 const input = {hook_event_name:'SessionStart',session_id:'synthetic',cwd:'/synthetic',transcript_path:null};
 const claimName = 'capture-stop-notice-2026-11-04.claim';
 const changed = {status:'changed',version:'0.999.0'};
+const paused = 'Codex changed its format. Saving is paused until Cairn is updated. After the update, conversations that were saved before catch up on this time; conversations started during the pause are saved from the update on. Update: npx @cairn-ink/memory setup';
 // Qualification scheduling and worker guards must share the injected clock.
 test.beforeEach(t=>{t.mock.method(Date,'now',()=>time);});
 async function fixture(t) {
@@ -38,11 +39,16 @@ async function fixture(t) {
   return {ws,home,root,directory,path,config,notice};
 }
 
-for (const status of ['changed','unavailable']) test(`R1 ${status} prints only a fixed one-line systemMessage`,async t=>{
-  const f=await fixture(t), output=await f.notice({status,version:'0.999.0',reason:'SERVER_TOKEN_CANARY'});
-  assert.deepEqual(JSON.parse(output),{systemMessage:'Cairn automatic memory is paused: Codex 0.999.0 is not supported yet. Check: npx @cairn-ink/memory status --client codex'});
+test('R1 changed prints only a fixed one-line systemMessage',async t=>{
+  const f=await fixture(t), output=await f.notice({status:'changed',version:'0.999.0',reason:'SERVER_TOKEN_CANARY'});
+  assert.deepEqual(JSON.parse(output),{systemMessage:paused});
   assert.ok(!output.includes('CANARY'));assert.ok(!output.includes(f.ws.path));assert.ok(!output.includes('\n'));
   assert.equal((await stat(join(f.directory,claimName))).mode&0o777,0o600);
+});
+test('R1 unavailable stays quiet: saving goes on while a program cannot be checked',async t=>{
+  const f=await fixture(t);
+  assert.equal(await f.notice({status:'unavailable',version:'0.999.0'}),'');
+  await assert.rejects(stat(join(f.directory,claimName)),{code:'ENOENT'});
 });
 for (const reason of ['missing','unreadable','malformed']) test(`R2 ${reason} credential is decided locally`,async t=>{
   const f=await fixture(t);
@@ -205,7 +211,7 @@ for(const [env,zh] of [[{LANG:'zh_TW.UTF-8'},true],[{LC_MESSAGES:'zh_TW',LANG:'e
   [{LC_ALL:'ZH_TW',LANG:'zh'},false],[{},false]])
   test(`locale precedence ${JSON.stringify(env)}`,async t=>{
     const f=await fixture(t);
-    assert.equal(JSON.parse(await f.notice(changed,{}, {env})).systemMessage.includes('自動記憶'),zh);
+    assert.equal(JSON.parse(await f.notice(changed,{}, {env})).systemMessage.startsWith('Codex 換了格式'),zh);
   });
 
 // These exact output objects use only the schema's root object and string leaf.
@@ -223,7 +229,7 @@ for(const version of ['0.163.0','0.164.0','0.165.0','0.166.0','0.167.0','0.167.2
   const format=JSON.parse(await readFile(new URL(`./fixtures/binary-${version}/format.json`,import.meta.url)));
   const schema=format.hooks['session-start.command.output'];
   assert.equal(schema.properties.systemMessage.type,'string');
-  for(const verdict of [changed,{status:'unavailable'},{status:'qualified'}]) {
+  for(const verdict of [changed,{status:'qualified'}]) {
     const f=await fixture(t),value=JSON.parse(await f.notice(verdict));
     assert.deepEqual(Object.keys(value),['systemMessage']); validateNotice(schema,value);
   }
@@ -250,7 +256,7 @@ test('genuinely first pending attempt stays quiet, including active later Sessio
   assert.equal(await f.notice(await f.observe()),'');
   assert.equal(await f.notice(await f.observe()),'');
 });
-test('earlier non-SessionStart probe finishes without verdict; active retry cannot hide it',async t=>{
+test('a probe that finishes without verdict gives no notice, and neither does its retry',async t=>{
   const f=await pendingFixture(t);
   await f.observe(); // A Stop/UserPromptSubmit launched the first probe.
   // Exercise the actual qualify branch with a bound binary whose probe fails.
@@ -264,12 +270,12 @@ test('earlier non-SessionStart probe finishes without verdict; active retry cann
   const first=await f.notice(await f.observe());
   await utimes(f.marker,new Date(time),new Date(time));
   const second=await f.notice(await f.observe());
-  assert.equal([first,second].filter(Boolean).length,1);assert.ok(first);
+  assert.deepEqual([first,second],['','']);
 });
 for(const age of [599999,600000,600001]) test(`pending marker age ${age}ms without finished history`,async t=>{
   const f=await pendingFixture(t);await f.observe();
   await utimes(f.marker,new Date(time-age),new Date(time-age));
-  assert.equal(Boolean(await f.notice(await f.observe())),age>=600000);
+  assert.equal(await f.notice(await f.observe()),'');
 });
 for(const scenario of ['mode','symlink','foreign-owner','directory','malformed-marker','malformed-attempt','unsafe-attempt','symlink-attempt'])
   test(`pending ${scenario} read suppresses even finished history`,async t=>{
@@ -310,7 +316,7 @@ test('runInstalled routes unqualified SessionStart and credential rejection into
   const f=await fixture(t);
   await copyFile(process.execPath,f.config.codex);await chmod(f.config.codex,0o700);
   const host={identity:await binaryIdentity(f.config.codex),binaryPath:f.config.codex,kind:'cli'};
-  const evidence=structuredClone(await formatFixture('0.166.0'));
+  const evidence=structuredClone(await formatFixture('0.178.0'));
   evidence.hooks['session-start.command.output'].properties.systemMessage.type='array';
   await qualifyBinary(f.path,host,{collect:async()=>({version:'0.999.0',evidence,binarySha256:'a'.repeat(64)})});
   const invoke=(event,extras={})=>{
@@ -320,7 +326,7 @@ test('runInstalled routes unqualified SessionStart and credential rejection into
   };
   assert.equal(await invoke('SessionStart',{agent_id:'child'}),'');
   assert.equal(await invoke('Stop'),'');
-  assert.ok(JSON.parse(await invoke('SessionStart')).systemMessage.includes('not supported yet'));
+  assert.equal(JSON.parse(await invoke('SessionStart')).systemMessage,paused);
   await unlink(join(f.directory,claimName));
   // Replace the changed cache with the current-policy qualified verdict.
   const qualified=await qualifyBinary(f.path,host,{cache:false,collect:async()=>({version:'0.166.0',evidence:await formatFixture('0.166.0'),binarySha256:'a'.repeat(64)})});
@@ -382,7 +388,7 @@ test('installed entry emits exactly the SessionStart notice object and still exi
   const f=await fixture(t);
   await copyFile(process.execPath,f.config.codex);await chmod(f.config.codex,0o700);
   const host={identity:await binaryIdentity(f.config.codex),binaryPath:f.config.codex,kind:'cli'};
-  const evidence=structuredClone(await formatFixture('0.166.0'));
+  const evidence=structuredClone(await formatFixture('0.178.0'));
   evidence.hooks['session-start.command.output'].properties.systemMessage.type='array';
   await qualifyBinary(f.path,host,{collect:async()=>({version:'0.999.0',evidence,binarySha256:'a'.repeat(64)})});
   // This owned native-shaped ancestor is the only Codex host involved.
@@ -399,7 +405,7 @@ test('installed entry emits exactly the SessionStart notice object and still exi
   let stdout='',stderr='';child.stdout.on('data',chunk=>stdout+=chunk);child.stderr.on('data',chunk=>stderr+=chunk);
   const exitCode=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',resolve);});
   assert.equal(exitCode,0);assert.equal(stderr,'');
-  assert.equal(stdout,JSON.stringify({systemMessage:'Cairn automatic memory is paused: Codex 0.999.0 is not supported yet. Check: npx @cairn-ink/memory status --client codex'}));
+  assert.equal(stdout,JSON.stringify({systemMessage:paused}));
 });
 
 test('newer then older or equal capture publication preserves the newer record',async t=>{

@@ -10,7 +10,7 @@ import { buildCoreLocalCandidate } from '../build-core-local.mjs';
 const repo = fileURLToPath(new URL('../../', import.meta.url));
 const entryList = 'packages/setup/lib/local-cutover-runtime.mjs';
 const pathPattern = /^(?:[\w-][\w.-]*\/)*[\w-][\w.-]*$/u;
-const domain = /^(?:packages\/(?:adapter-sqlite|core)\/src\/|core\/|adapters\/(?:mcp|local)\/|integrations\/client\/|packaging\/core-local\/)/u;
+const domain = /^(?:packages\/(?:adapter-sqlite|core)\/src\/|core\/|adapters\/(?:mcp|local)\/|integrations\/client\/|packaging\/core-local\/|integrations\/codex\/running-host-darwin\.mjs$)/u;
 const core = 'packages/core/src/index.mjs';
 const firstParty = new Map([['@cairn-ink/core', core], ['@cairn-ink/core/routing', 'packages/core/src/routing/index.mjs']]);
 const manifestName = 'migration-manifest.json';

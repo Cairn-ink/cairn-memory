@@ -233,7 +233,7 @@ export const captureImports = {
     "builtins": {
       "child_process": "spawn",
       "buffer": "Buffer",
-      "fs/promises": "lstat lutimes stat",
+      "fs/promises": "lutimes",
       "path": "dirname join",
       "perf_hooks": "performance",
       "timers": "clearTimeout setTimeout",
@@ -244,7 +244,6 @@ export const captureImports = {
       "argv",
       "execPath",
       "exitCode",
-      "getuid",
       "stdin"
     ]
   },
@@ -290,6 +289,11 @@ export const captureImports = {
       "kill",
       "platform"
     ]
+  },
+  "packaging/core-local/capture-look-ahead.mjs": {
+    "builtins": {
+      "buffer": "Buffer"
+    }
   },
   "packaging/core-local/capture-progress.mjs": {},
   "packaging/core-local/capture-slot.mjs": {
