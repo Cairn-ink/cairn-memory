@@ -2091,6 +2091,6 @@ A document card built from a message with `original` carries
 one. Line ends and spaces at the end of a line are cleaned in both, and core
 checks both bodies for secrets. `title` is set only together with `body`, when
 the first line, or the part of it that was kept, differs from the converted
-title and converts exactly to it. A title that was cut is not checked for
-secrets again. Sentence offsets index into the converted `body`. A purge erases
-both forms.
+title and converts exactly to it. The title is checked for secrets again on its
+own, because a cut can end it where it looks like one. Sentence offsets index
+into the converted `body`. A purge erases both forms.

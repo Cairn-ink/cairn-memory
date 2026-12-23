@@ -44,6 +44,13 @@ test("a title cut from a long line ends at the same character", async () => {
   assert.deepEqual(Object.keys(original), ["body"]);
 });
 
+test("a title that looks like a secret only after the cut has no second copy", async () => {
+  const line = `${"Ａ".repeat(179)} AKIA${"0".repeat(17)}`;
+  const { title, original } = await cardOf(`${line}\n\n內文，在這裡`);
+  assert.equal(title, `${"A".repeat(179)} AKIA${"0".repeat(16)}`);
+  assert.deepEqual(original, { body: `${line}\n\n內文，在這裡` });
+});
+
 test("a card whose own masking changes the body has no second copy", async () => {
   const content = "說明,看這裡\n\npassword: hunter2hunter2 結束", original = "說明，看這裡\n\npassword: hunter2hunter2 結束";
   const card = await build({ content, original });

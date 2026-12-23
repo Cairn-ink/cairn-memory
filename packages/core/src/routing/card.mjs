@@ -121,7 +121,8 @@ function originalCard(text, title, body) {
     length += character.normalize("NFKC").length;
     end += character.length;
   }
-  const ownTitle = [line, line.slice(0, end)].find(candidate => candidate !== title && candidate.normalize("NFKC") === title);
+  // A cut can end a string where it looks like a secret, so the title is checked again on its own.
+  const ownTitle = [line, line.slice(0, end)].map(candidate => originalTextOf(candidate, title)).find(candidate => candidate !== undefined);
   return { ...(ownTitle === undefined ? {} : { title: ownTitle }), body: own };
 }
 
