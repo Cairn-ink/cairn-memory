@@ -1,0 +1,140 @@
+name: mac codex end to end
+# Two branches, so that the few macOS machines are only asked for when the rest is right.
+on:
+  push:
+    branches: [ci/mac-codex-linux, ci/mac-codex-mac]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref_name }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  tests:
+    name: tests ${{ matrix.node }} ${{ matrix.part }}
+    if: github.ref_name == 'ci/mac-codex-linux'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        node: ['24.22.1', '22.16.0']
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: probe
+      # The commit under test, named in one line so that a run can be repeated.
+      - id: source
+        run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          path: source
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: packages
+        working-directory: source
+        run: |
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
+          node packages/setup/build-runtime.mjs
+          CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      - name: run
+        run: bash probe/checks/run-list.sh source probe/checks/list.txt ${{ matrix.part }} 4
+  mac-tests:
+    name: tests on macOS ${{ matrix.part }}
+    if: github.ref_name == 'ci/mac-codex-mac'
+    runs-on: macos-15-intel
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: probe
+      - id: source
+        run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          path: source
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.2'
+      - name: packages
+        working-directory: source
+        run: |
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
+          node packages/setup/build-runtime.mjs
+          CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      - name: run
+        run: bash probe/checks/run-list.sh source probe/checks/mac-list.txt ${{ matrix.part }} 2
+  run:
+    name: ${{ matrix.os }} ${{ matrix.mode }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        os: ${{ fromJSON(github.ref_name == 'ci/mac-codex-linux' && '["ubuntu-latest"]' || '["macos-15-intel","macos-latest"]') }}
+        mode: [local, upgrade, cloud]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: probe
+      - id: source
+        run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          path: source
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.2'
+      - name: installer
+        working-directory: source
+        run: |
+          git rev-parse HEAD
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          node packages/setup/build-runtime.mjs
+          (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -1)
+          CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      - name: programs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 | tail -1
+          mkdir -p "$RUNNER_TEMP/earlier" && npm pack @cairn-ink/memory@0.7.7 --pack-destination "$RUNNER_TEMP/earlier" | tail -1
+      - name: more programs on macOS
+        if: runner.os == 'macOS'
+        run: |
+          sw_vers | tr '\n' ' '; sysctl -n hw.ncpu
+          brew install --cask codex 2>&1 | tail -3 || true
+          a=x64; [ "$RUNNER_ARCH" = ARM64 ] && a=arm64; v=26.51218.42203
+          python3 probe/probe/part.py "https://open-vsx.org/api/openai/chatgpt/darwin-$a/$v/file/openai.chatgpt-$v@darwin-$a.vsix" "$RUNNER_TEMP/extension/codex" || true
+      - name: run
+        run: |
+          export PROBE_BASE="$RUNNER_TEMP" PROBE_PYTHON="$(command -v python3)" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          export PROBE_NATIVE="$(find "$RUNNER_TEMP/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"
+          # The released installer needs its own packages, so an upgrade uses the network as a person does.
+          if [ '${{ matrix.mode }}' != upgrade ]; then export CAIRN_SETUP_NPM_CACHE="$RUNNER_TEMP/engine-cache" CAIRN_SETUP_NPM_OFFLINE=1; fi
+          others=(); if [ "$RUNNER_OS" = macOS ]; then others=("homebrew=$(brew --prefix)/bin/codex" "extension=$RUNNER_TEMP/extension/codex"); fi
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/cairn-ink-memory-*.tgz ${{ matrix.mode }} "$RUNNER_TEMP/tools/node_modules/.bin/codex" "$RUNNER_TEMP/report.json" ${others[@]+"${others[@]}"}
+      - name: details
+        if: always()
+        run: cat "$RUNNER_TEMP/report.json" || true

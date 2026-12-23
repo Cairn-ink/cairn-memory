@@ -1,0 +1,191 @@
+// From the packed installer to what is saved: real setup, real Codex, a stand-in model and (for cloud) a stand-in memory service.
+// Usage: node run.mjs <packed installer.tgz> <local|upgrade|cloud> <Codex launcher> <out.json> [<label>=<another Codex program> ...]
+// upgrade: local mode, set up by a released installer (PROBE_EARLIER) first.
+// The programs after the launcher are started like the editor extension starts its own one. No account, no key, synthetic words only.
+import { spawn, spawnSync } from 'node:child_process';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import * as standIn from './servers.mjs';
+const [tgz, asked, launcher, out, ...others] = process.argv.slice(2), mode = asked === 'upgrade' ? 'local' : asked, mac = process.platform === 'darwin', here = dirname(fileURLToPath(import.meta.url)), sleep = ms => new Promise(done => setTimeout(done, ms));
+const root = mkdtempSync(join(realpathSync(process.env.PROBE_BASE ?? '/var/tmp'), 'codex-e2e.')), at = name => join(root, name);
+const home = at('home'), codexHome = join(home, '.codex'), work = at('work'), spaced = join(work, 'some one'), bin = at('bin'), config = join(codexHome, 'config.toml');
+for (const path of [home, codexHome, work, spaced, bin, at('tmp')]) mkdirSync(path, { recursive: true, mode: 0o700 });
+symlinkSync(launcher, join(bin, 'codex'));
+if (spawnSync('tar', ['-xzf', tgz, '-C', root]).status !== 0) throw new Error('the installer does not unpack');
+const memory = at('package/bin/memory.mjs'), report = { mode: asked, platform: process.platform, arch: process.arch, node: process.version, steps: [], cases: [] };
+const model = await standIn.model(), service = mode === 'cloud' ? await standIn.cairn() : undefined;
+const env = { HOME: home, CODEX_HOME: codexHome, PATH: [bin, dirname(process.execPath), '/usr/bin', '/bin', '/usr/sbin'].join(':'), TMPDIR: at('tmp'), LANG: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8', TERM: 'xterm-256color',
+  npm_config_update_notifier: 'false', npm_config_cache: at('tmp/npm'),
+  ...Object.fromEntries(['CAIRN_SETUP_NPM_CACHE', 'CAIRN_SETUP_NPM_OFFLINE'].filter(name => process.env[name]).map(name => [name, process.env[name]])) };
+const clean = text => String(text ?? '').replaceAll(root, '$ROOT').replace(/synthetic-token-[a-f0-9]+/gu, '$TOKEN');
+writeFileSync(config, ['model = "synthetic-offline"', 'model_provider = "offline"', 'approval_policy = "never"', 'sandbox_mode = "read-only"', 'check_for_update_on_startup = false',
+  '[model_providers.offline]', 'name = "Offline"', `base_url = "http://127.0.0.1:${model.port}/v1"`, 'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false', 'request_max_retries = 0', 'stream_max_retries = 0',
+  '[analytics]', 'enabled = false', '[feedback]', 'enabled = false', ...[work, spaced].flatMap(path => [`[projects.${JSON.stringify(path)}]`, 'trust_level = "trusted"']), ''].join('\n'), { mode: 0o600 });
+
+const run = (file, args, { extra = {}, timeout = 400000 } = {}) => new Promise(done => {
+  const child = spawn(file, args, { cwd: work, env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] }); let text = '';
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', part => { text += part; });
+  const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+  child.on('error', error => { text += error.code; }); child.on('close', code => { clearTimeout(timer); done({ code, text: clean(text) }); });
+});
+async function setup(...args) {
+  const { program = memory, no } = typeof args[0] === 'object' ? args.shift() : {};
+  const began = Date.now(), { code, text } = await run(python, [join(here, 'answer.py'), process.execPath, program, ...args], { extra: no ? { ANSWER_NO_TO: no } : {} });
+  report.steps.push({ args: clean(args.join(' ')), code, ms: Date.now() - began, text: text.slice(-3500) });
+  return { code, text: text.replace(/\s+/gu, ' ') };
+}
+
+// What the editor extension does: the same arguments, variable and client name, one server for a conversation.
+async function server(program, work_) {
+  const child = spawn(program, ['-c', 'features.code_mode_host=true', '-c', 'features.windows_sandbox_service=true', 'app-server', '--analytics-default-enabled'],
+    { cwd: work, stdio: ['pipe', 'pipe', 'ignore'], env: { ...env, RUST_LOG: 'warn', CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'codex_vscode' } });
+  const pending = new Map(), notes = [], exit = new Promise(done => child.once('close', done)); let next = 0, buffer = '';
+  child.on('error', () => {});
+  child.stdout.on('data', part => { buffer += part; for (let n; (n = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(n + 1)) { const row = JSON.parse(buffer.slice(0, n)); if (pending.has(row.id)) { pending.get(row.id)(row); pending.delete(row.id); } else notes.push(row); } });
+  const call = (method, params) => new Promise((done, fail) => { const id = ++next, timer = setTimeout(() => fail(new Error('no answer: ' + method)), 60000);
+    pending.set(id, row => { clearTimeout(timer); row.error ? fail(new Error(method + ' ' + JSON.stringify(row.error))) : done(row.result); }); child.stdin.write(JSON.stringify({ id, method, params }) + '\n'); });
+  const wait = async (method, match) => { for (const end = Date.now() + 90000; Date.now() < end; await sleep(20)) { const i = notes.findIndex(note => note.method === method && match(note.params)); if (i >= 0) return notes.splice(i, 1)[0].params; } throw new Error('no notification: ' + method); };
+  try { await call('initialize', { clientInfo: { name: 'VS Code', title: 'Codex Extension', version: '1.0.0' }, capabilities: { experimentalApi: true, requestAttestation: false } }); child.stdin.write('{"method":"initialized"}\n'); return await work_({ call, wait }); }
+  finally { child.stdin.end(); setTimeout(() => child.kill('SIGKILL'), 8000).unref(); await exit; }
+}
+// A person approves the hooks once, in /hooks. This writes the same approval.
+async function approve(program) {
+  const base = readFileSync(config, 'utf8').replace(/\n\[hooks\.state\.[\s\S]*$/u, '\n'); writeFileSync(config, base, { mode: 0o600 });
+  const hooks = await server(program, async api => (await api.call('hooks/list', { cwds: [work] })).data.flatMap(entry => entry.hooks));
+  writeFileSync(config, base + hooks.map(hook => `\n[hooks.state.${JSON.stringify(hook.key)}]\ntrusted_hash = ${JSON.stringify(hook.currentHash)}\n`).join(''), { mode: 0o600 });
+  return hooks.length;
+}
+
+const files = (folder, found = []) => { for (const entry of existsSync(folder) ? readdirSync(folder, { withFileTypes: true }) : []) { const path = join(folder, entry.name); if (entry.isDirectory()) files(path, found); else if (/\.(sqlite|db)$/u.test(entry.name)) found.push(path); } return found; };
+function saved(word) {
+  if (service) return service.saved.some(text => text.includes(word));
+  for (const file of files(join(home, '.cairn-memory'))) { let db; try { db = new DatabaseSync(file, { readOnly: true });
+    for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'").all()) for (const column of db.prepare(`PRAGMA table_info("${name}")`).all())
+      if (db.prepare(`SELECT count(*) AS n FROM "${name}" WHERE CAST("${column.name}" AS TEXT) LIKE ?`).get('%' + word + '%').n) return true;
+  } catch { /* a file that something else is using */ } finally { db?.close(); } }
+  return false;
+}
+async function wait(words, seconds) { for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(500)) if (words.every(saved)) return true; return false; }
+// The Codex programs that the hooks saw last. Codex runs a terminal conversation in a background server with its own copy of the program.
+function seen(folder = home, depth = 0, found = []) {
+  for (const entry of readdirSync(folder, { withFileTypes: true })) { const path = join(folder, entry.name);
+    if (entry.isDirectory()) { if (depth < 6 && !['packages', 'node_modules', 'engine', 'sessions', 'cutover'].includes(entry.name)) seen(path, depth + 1, found); }
+    else if (/^observed-.*\.json$/u.test(entry.name)) { try { const { binaryPath, kind, execSession, unclear } = JSON.parse(readFileSync(path, 'utf8')); found.push([kind, clean(binaryPath), execSession === true, unclear === true]); } catch { /* being written */ } } }
+  return found;
+}
+let serial = 0;
+const word = () => 'lantern' + 'abcdefghijklmnopqrstuvwxyz'[serial % 26] + 'x'.repeat(1 + Math.floor(serial / 26)) + 'word' + String(++serial).padStart(3, '0');
+async function check(label, expected, action) {
+  // Without an expectation the case only records what happened.
+  const measured = expected === null, row = { label, expected }; report.cases.push(row);
+  try { Object.assign(row, await action()); } catch (error) { row.error = clean(error.stack).slice(0, 1600); }
+  await wait((row.words ?? []).filter((_, i) => measured || expected[i]), 25); await sleep(1500);
+  row.actual = (row.words ?? []).map(saved); row.hosts = seen(); row.ok = !row.error && (measured || JSON.stringify(row.actual) === JSON.stringify(expected));
+  console.log(`CASE ${row.ok ? measured ? 'note' : 'ok  ' : 'DIFF'} ${mode} ${label} | wanted ${measured ? '-' : expected.map(Number).join('')} | saved ${row.actual.map(Number).join('')} ${row.note ?? ''}${row.error ? ' | ' + row.error.split('\n')[0] : ''}`);
+}
+const python = process.env.PROBE_PYTHON ?? 'python3';
+async function talk(count, options = [], { typed = false, between, program = join(bin, 'codex'), begin = 'The synthetic lantern is', ending = 'please exec nothing' } = {}) {
+  const words = Array.from({ length: count }, word), questions = words.map(value => `${begin} ${value}, ${ending}.`);
+  const { code, text } = await run(python, [join(here, 'talk.py'), JSON.stringify(questions), program, ...options, ...(typed ? [] : [questions[0]])], { extra: { ...(typed ? { TALK_TYPED: '1' } : {}), ...(between ? { TALK_BETWEEN: between } : {}) } });
+  const last = text.trim().split('\n').pop(); let told; try { told = JSON.parse(last); } catch { throw new Error('the terminal run ended early: ' + code + ' ' + text.slice(-600)); }
+  if (told.answered !== count) throw new Error('not every question was answered: ' + last.slice(0, 1200));
+  return { words };
+}
+async function single(options = [], command = 'exec', program = join(bin, 'codex'), more = []) {
+  const words = [word()], { code, text } = await run(program, [...options, command, '--skip-git-repo-check', ...more, `The synthetic lantern is ${words[0]}.`], { timeout: 120000 });
+  if (code !== 0) throw new Error('codex exec ended with ' + code + ' ' + text.slice(-600));
+  return { words };
+}
+const editor = (program, count) => server(program, async api => {
+  const { thread } = await api.call('thread/start', { cwd: work, approvalPolicy: 'never', sandbox: 'read-only', threadSource: 'user' }), words = Array.from({ length: count }, word);
+  for (const value of words) { const { turn } = await api.call('turn/start', { threadId: thread.id, input: [{ type: 'text', text: `The synthetic lantern is ${value}.`, text_elements: [] }] }); await api.wait('turn/completed', params => params.turn.id === turn.id); await sleep(4000); }
+  return { words };
+});
+
+const flags = mode === 'cloud' ? ['--cloud', '--endpoint', service.url, '--no-browser', '--client', 'codex'] : ['--local'];
+if (asked === 'upgrade' || (mode === 'cloud' && mac && process.env.PROBE_EARLIER)) {
+  // A released installer: with it, a Mac saves nothing from Codex.
+  const question = 'Turn on automatic memory for Codex?', folder = at('earlier'); mkdirSync(folder);
+  if (spawnSync('tar', ['-xzf', process.env.PROBE_EARLIER, '-C', folder]).status !== 0) throw new Error('the earlier installer does not unpack');
+  const earlier = await setup({ program: join(folder, 'package/bin/memory.mjs') }, 'setup', ...flags, '--lang', 'en');
+  console.log(`EARLIER exit ${earlier.code}, hooks ${await approve(launcher).catch(error => clean(error.message))}`);
+  if (earlier.code !== 0) console.log(earlier.text.slice(-1200));
+  await check('set up by an earlier installer', mac ? [false] : null, () => talk(1));
+  if (mode === 'cloud') {
+    // In cloud mode the new one asks before that changes, and a no keeps it.
+    const told = (await setup('status', '--lang', 'en')).text.includes('automatic memory now works on macOS, but it is not on here yet');
+    const refused = await setup({ no: question }, 'setup', ...flags, '--lang', 'en');
+    console.log(`ASKED ${told && refused.code === 0 && refused.text.includes(question) && refused.text.includes('nothing was changed') ? 'ok' : 'DIFF ' + refused.text.slice(-900)}`);
+    await check('the question answered with no', [false], () => talk(1));
+  }
+}
+// Local mode without --client: with it, a first install gets the former engine.
+const first = await setup('setup', ...flags, '--lang', 'en');
+report.setup = first.code; console.log(`SETUP ${mode} exit ${first.code}`); if (first.code !== 0) console.log(first.text.slice(-1800));
+if (mode === 'local') { report.engine = first.text.includes('ready on the current local engine') || (await setup('status', '--lang', 'en')).text.includes('Local cutover active') ? 'current' : 'former'; console.log('ENGINE', report.engine); if (report.engine === 'former') console.log(first.text.slice(-1500)); }
+report.hooks = await approve(launcher).catch(error => clean(error.message)); console.log('HOOKS', report.hooks);
+const status = async () => { const { text } = await setup('status', '--lang', 'en'); return text; };
+const unclear = text => Number(/Codex conversations not saved in the last 30 days: (\d+)/u.exec(text)?.[1] ?? 0);
+
+// The first conversation starts Codex's background server, whose program has to pass its check first.
+await check('the very first conversation', null, () => talk(2));
+for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+await check('terminal, two turns', [true, true], () => talk(2));
+await check('terminal, first question typed', [true], () => talk(1, [], { typed: true }));
+await check('codex exec', [false], () => single());
+await check('codex e', [false], () => single([], 'e'));
+await check('one-word setting', [true], () => talk(1, ['-c', 'model_reasoning_effort=high']));
+await check('resumed in the terminal', [true], () => talk(1, ['resume', '--last'], { typed: true }));
+// A program continues the conversation of a person. Its header still says that a person began it.
+let program;
+await check('codex exec resume', [false], async () => program = await single([], 'exec', join(bin, 'codex'), ['resume', '--last']));
+await check('the next turn of the person', [true], () => talk(1, ['resume', '--last'], { typed: true }));
+if (program) console.log(`LATER ${asked} the turn of the program is ${saved(program.words[0]) ? 'saved with the next turn of the person' : 'not saved'}`);
+await check('a folder with a space in its name', [true], () => talk(1, ['--no-daemon', '-C', spaced]));
+await check('a question that begins with exec', [true], () => talk(1, ['--no-daemon'], { begin: 'exec format error in the synthetic lantern' }));
+// Without the background server the hooks belong to the program that the person started, with its arguments.
+await check('without the background server, two turns', [true, true], () => talk(2, ['--no-daemon']));
+if (mac) await check('unclear arguments', [false], async () => {
+  const before = unclear(await status()), row = await talk(1, ['--no-daemon'], { ending: 'please exec nothing and resume nothing' }), after = unclear(await status());
+  if (after !== before + 1) throw new Error(`status counted ${before}, then ${after}`);
+  return row;
+});
+for (const [label, program] of others.map(value => [value.slice(0, value.indexOf('=')), value.slice(value.indexOf('=') + 1)])) {
+  if (!existsSync(program)) { console.log('SKIP', label); continue; }
+  await check(label + ' like the editor, two turns', [true, true], () => editor(program, 2));
+  await check(label + ' in the terminal', [true], () => talk(1, [], { program }));
+  await check(label + ' exec', [false], () => single([], 'exec', program));
+}
+if (mode === 'cloud') {
+  service.pause({ paused: true, generation: 1, enforced: true });
+  await check('paused on the website', [false], () => talk(1));
+  service.pause({ paused: false, generation: 1, enforced: true });
+  await check('resumed on the website', [true], () => talk(1));
+}
+if (process.env.PROBE_NATIVE) {
+  // Codex replaces its own program while a conversation is open. What was not saved then comes with the next start.
+  const native = process.env.PROBE_NATIVE, copy = native + '.new';
+  copyFileSync(native, copy); chmodSync(copy, 0o755);
+  let words;
+  await check('program replaced, background server', [true, true], () => talk(2, [], { between: `cp '${copy}' '${copy}2' && mv '${copy}2' '${native}'` }));
+  // The new program gets its check first, so that the next case is about the replacement alone.
+  await check('the new program, first conversation', null, () => talk(1, ['--no-daemon'])); await sleep(12000);
+  await check('program replaced during the conversation', process.platform === 'darwin' ? [true, false] : [true, true], async () => { const row = await talk(2, ['--no-daemon'], { between: `mv '${copy}' '${native}'` }); ({ words } = row); return row; });
+  await sleep(25000);
+  await check('the same conversation, opened again', [true], () => talk(1, ['resume', '--last'], { typed: true }));
+  if (words) console.log(`LATER ${mode} the turn after the replacement is ${saved(words[1]) ? 'saved now' : 'not saved'}`);
+}
+if (mode === 'local') {
+  await setup('config', '--local-capture', 'off', '--client', 'codex', '--lang', 'en');
+  await check('saving turned off', [false], () => talk(1));
+}
+report.status = await status();
+report.unclear = unclear(report.status); report.routes = service && [...new Set(service.routes)];
+console.log(`STATUS ${mode} ` + report.status.slice(0, 1800));
+console.log(`SEEN ${mode} ` + JSON.stringify(seen()));
+writeFileSync(out, JSON.stringify(report, null, 2));
+if (mode === 'local') await run(process.execPath, [memory, 'daemon', 'stop', '--local']);
+model.close(); service?.close();
+process.exit(report.cases.every(row => row.ok) ? 0 : 1);
