@@ -302,6 +302,7 @@ test('the answer is recognised by its hash only when it is the last thing said',
   assert.equal(ends([user('q'), said('one'), said('two')], 'one\ntwo'), true);
   assert.equal(ends([user('q'), said('one', 'a'), said('two', 'b')], 'one\ntwo'), false);
   assert.equal(ends([user('q'), said('Synthetic answer'), user('q2')]), false, 'the turn before');
+  assert.equal(ends([user('q'), said('Synthetic answer'), { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }]), false, 'a comment before a tool');
   assert.equal(ends([user('q'), said('Synthetic answer'), said('side', 's', { isSidechain: true })]), true);
   assert.equal(ends([]), false);
   const half = Buffer.from(jsonl([user('q'), said('Synthetic answer')]));

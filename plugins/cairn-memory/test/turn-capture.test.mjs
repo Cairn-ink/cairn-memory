@@ -248,6 +248,7 @@ test('a save before a compaction waits until the file is quiet', { timeout: 6000
   const saving = f.save(bytes(before), 'PreCompact');
   // The worker is up: it has just written what it knows about the token.
   for (let i = 0; i < 4000 && !(await readdir(f.dataDir)).some(name => name.startsWith('credential')); i++) await pause(5);
+  await pause(60);
   await f.write(records.slice(3, 4));
   await saving;
   assert.deepEqual(f.texts(), [['Synthetic words CASE one', 'Synthetic comment 8.', 'Synthetic question 1: which shelf?', 'Upper shelf']]);

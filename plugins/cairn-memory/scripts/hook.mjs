@@ -800,7 +800,7 @@ async function capture(hookInput, requestedGeneration) {
 
 // Claude Code calls its hooks first and writes the last lines of the turn up to a
 // quarter of a second later. A save waits for them, or the answer would be missing.
-const LAST_LINES_MS = 3_000, LAST_LINES_POLL_MS = 50, LAST_LINES_QUIET_MS = 300, ANSWER_BYTES = 1_048_576;
+const LAST_LINES_MS = 3_000, LAST_LINES_POLL_MS = 50, LAST_LINES_QUIET_MS = 500, ANSWER_BYTES = 1_048_576;
 
 // Where the turn ends that this save is for. The next one can begin while the
 // save is still starting, and its first lines belong to its own save. The
