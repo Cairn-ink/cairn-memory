@@ -225,8 +225,9 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   agree, `find_memory_candidates` and `read_memory_context` send the query only
   if the search can use stored memory or card vectors: at most once per search,
   and at most once more per further page of `find_memory_candidates` results.
-  Memory, card and query requests share one allowance per running Cairn server,
-  an estimated US$1 per day.
+  The query is usually your whole message, because the tools ask your assistant
+  to pass it on. Memory, card and query requests share one allowance per running
+  Cairn server, an estimated US$1 per day.
 
   With a key, interactive `setup --local` asks you to agree and asks again on
   later runs until you do. Press Enter to leave card embeddings off. In scripts,
