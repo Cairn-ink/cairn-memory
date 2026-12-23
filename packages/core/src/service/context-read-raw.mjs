@@ -174,6 +174,7 @@ function termHits(text, terms) {
 
 const TOKEN_STEP = 200;
 const MEASURED_WINDOWS = 4;
+const TRIES_FOR_ANOTHER_WORD = 16;
 // A character has at most three bytes for each unit, and a token has at least one byte.
 const ALWAYS_FITS = 66;
 /** @type {Set<string>} */
@@ -181,8 +182,8 @@ const NO_TERMS = new Set();
 
 /** A message that fits is given whole. Otherwise the same order of choice as `querySpan`: the most query terms, then the
  * most matches, then the earliest start. `querySpan` counts tokens about twelve times for each match, which takes seconds
- * for a question in Chinese or for long messages. Here the text is counted once in short steps to compare the windows,
- * and only the best few are measured.
+ * for a question in Chinese or for long messages. Here the text near the matches is counted once in short steps to
+ * compare the windows, and only a few are measured.
  * @param {string} text @param {Set<string>} terms @param {(text: string) => number} count @param {() => void} check */
 function quickSpan(text, terms, count, check) {
   if (text.length <= 1600 && count(text) <= 200) return measuredSpan(text, 0, terms, () => 0, check);
@@ -196,50 +197,73 @@ function quickSpan(text, terms, count, check) {
     if (fit === undefined) fits.set(word, fit = word.length <= 1600 && count(word) <= 200);
     return fit;
   });
-  const steps = [0];
-  for (let at = 0; at < text.length; at += TOKEN_STEP) {
-    check();
-    steps.push(steps[steps.length - 1] + count(text.slice(at, at + TOKEN_STEP)));
-  }
-  const tokensBefore = (/** @type {number} */ at) => {
-    const step = Math.min(Math.floor(at / TOKEN_STEP), steps.length - 1), from = steps[step];
-    return from + ((steps[step + 1] ?? from) - from) * (at % TOKEN_STEP) / TOKEN_STEP;
-  };
   const starts = [...new Set([0, ...hits.flatMap(({ at }) => [Math.max(0, at - 160), at])])].sort((a, b) => a - b);
-  /** @type {Map<string, number>} */
-  const inside = new Map();
-  /** @type {{ start: number, score: number }[]} */
-  const windows = [];
-  let first = 0, next = 0;
-  for (const start of starts) {
-    for (; first < next && hits[first].at < start; first++) {
-      const { term } = hits[first], left = /** @type {number} */ (inside.get(term)) - 1;
-      if (left) inside.set(term, left);
-      else inside.delete(term);
+  const edge = (/** @type {number} */ at) => /[\uDC00-\uDFFF]/u.test(text[at] ?? "") ? at + 1 : at;
+  /** @type {number[]} */
+  const density = [];
+  const estimate = (/** @type {number} */ from, /** @type {number} */ to) => {
+    let tokens = 0;
+    for (let i = Math.floor(from / TOKEN_STEP), at = i * TOKEN_STEP; at < to; at = ++i * TOKEN_STEP) {
+      if (density[i] === undefined) {
+        check();
+        density[i] = count(text.slice(edge(at), edge(at + TOKEN_STEP))) / Math.min(TOKEN_STEP, text.length - at);
+      }
+      tokens += density[i] * (Math.min(to, at + TOKEN_STEP) - Math.max(from, at));
     }
-    if (first === next) while (next < hits.length && hits[next].at < start) first = ++next;
-    for (; next < hits.length && hits[next].end - start <= 1600 && tokensBefore(hits[next].end) - tokensBefore(start) <= 200; next++) {
-      inside.set(hits[next].term, (inside.get(hits[next].term) ?? 0) + 1);
-    }
-    windows.push({ start, score: inside.size * 10000 + next - first });
+    return tokens;
+  };
+  /** The matches in a window from each start, as far as the next one is wanted.
+   * @param {(start: number, end: number, words: number) => boolean} wanted */
+  function slide(wanted) {
+    /** @type {Map<string, number>} */
+    const inside = new Map();
+    let first = 0, next = 0;
+    return starts.map(start => {
+      check();
+      for (; first < next && hits[first].at < start; first++) {
+        const { term } = hits[first], left = /** @type {number} */ (inside.get(term)) - 1;
+        if (left) inside.set(term, left);
+        else inside.delete(term);
+      }
+      if (first === next) while (next < hits.length && hits[next].at < start) first = ++next;
+      for (; next < hits.length && hits[next].end - start <= 1600 && wanted(start, hits[next].end, inside.size); next++) {
+        inside.set(hits[next].term, (inside.get(hits[next].term) ?? 0) + 1);
+      }
+      return { start, end: next > first ? hits[next - 1].end : start, words: inside.size, score: inside.size * 10000 + next - first };
+    });
   }
-  windows.sort((a, b) => b.score - a.score || a.start - b.start);
-  // An estimate can promise matches the exact window has no room for. A window that starts at a match holds that match,
-  // so the best one of those is always among the measured.
-  const matches = new Set(hits.map(({ at }) => at)), measured = windows.slice(0, MEASURED_WINDOWS);
-  if (matches.size && !measured.some(({ start }) => matches.has(start))) {
-    measured[MEASURED_WINDOWS - 1] = /** @type {typeof windows[number]} */ (windows.find(({ start }) => matches.has(start)));
-  }
+  /** @type {ReturnType<typeof measuredSpan>} */
   let best;
-  for (const { start, score } of measured) {
-    // Stop once none left promises more than an excerpt that holds a match.
-    if (best?.score && best.score >= score) break;
+  function measure(/** @type {number} */ start) {
     check();
     const span = measuredSpan(text, start, NO_TERMS, count, check);
-    if (!span) continue;
+    if (!span) return;
     const held = hits.filter(({ at, end }) => at >= span.start && end <= span.end);
     span.score = new Set(held.map(({ term }) => term)).size * 10000 + held.length;
-    if (!best || span.score > best.score) best = span;
+    if (!best || span.score > best.score || (span.score === best.score && span.start < best.start)) best = span;
+  }
+  const windows = slide((start, end) => estimate(start, end) <= 200);
+  for (let left = MEASURED_WINDOWS; left > 0; left--) {
+    const { start, score } = windows.reduce((a, b) => b.score > a.score ? b : a);
+    if (best && best.score >= score) break;
+    measure(start);
+    windows[windows.findIndex(window => window.start === start)].score = -1;
+  }
+  // The estimate can be wrong where dense text meets plain text. So look for the shortest window with one more word.
+  const words = new Set(hits.map(({ term }) => term)).size;
+  for (let tries = TRIES_FOR_ANOTHER_WORD; tries > 0;) {
+    const more = Math.floor((best?.score ?? 0) / 10000) + 1;
+    if (more > words) break;
+    /** @type {Map<number, {start: number, tokens: number}>} */
+    const shortest = new Map();
+    for (const { start, end, words } of slide((_start, _end, words) => words < more)) {
+      if (words === more) shortest.set(end, { start, tokens: estimate(start, end) });
+    }
+    const order = [...shortest].sort(([, a], [, b]) => a.tokens - b.tokens || a.start - b.start).slice(0, tries);
+    const found = order.find(([end, { start }]) => { tries--; check(); return count(text.slice(start, end)) <= 200; });
+    if (!found) break;
+    measure(found[1].start);
+    if (Math.floor((best?.score ?? 0) / 10000) < more) break;
   }
   return best;
 }

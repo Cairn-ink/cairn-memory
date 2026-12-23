@@ -5,15 +5,16 @@ import { createMemoryService } from "../src/service/index.mjs";
 import { format, input, readSet } from "./helpers/context-read-compact.mjs";
 import { hostedScope as scope, serviceFake } from "./helpers/service-fake.mjs";
 
-// One token for each Chinese character and for each other word, as a rough stand-in for a real tokenizer.
-const tokens = text => (text.match(/\p{Script=Han}|[^\p{Script=Han}\s]+/gu) ?? []).length;
+// A rough stand-in for a real tokenizer: one token for a Chinese character, a word, a digit or a mark, three for an emoji.
+const tokens = text => (text.match(/\p{Script=Han}|(?:(?!\p{Script=Han})\p{L})+|[^\s\p{L}]/gu) ?? []).length +
+  2 * (text.match(/\p{Extended_Pictographic}/gu) ?? []).length;
 
-/** Reads the dated format over the given messages. Each token count takes time on the clock, by its length. */
-async function read(query, messages) {
+/** Reads the dated format over the given messages. A token count can take time on the clock, by the length of its text. */
+async function read(query, messages, unitsPerMs = Infinity) {
   const { storage, deps } = serviceFake({ rows: [], recall: true, semantic: true });
   Object.assign(storage.capabilities, { contextRead: true, contextRawRead: true, inspect: true });
   storage.inspect = { identity() {}, item() {}, list() {} };
-  let time = 0;
+  let time = 0, counted = 0;
   storage.contextRead = {
     maintenanceAvailable: true,
     async identity() { return { storeId: "fixture", cursorKey: new TextEncoder().encode("fixture signing material") }; },
@@ -33,15 +34,15 @@ async function read(query, messages) {
     },
   };
   const service = createMemoryService({ ...deps, storage, clock: { ...deps.clock, nowMs: () => 1, monotonicMs: () => time },
-    contextReadCounter: { count(text) { time += text.length / 5000; return tokens(text); } }, contextReadFormat: format });
+    contextReadCounter: { count(text) { counted += text.length; time += text.length / unitsPerMs; return tokens(text); } }, contextReadFormat: format });
   const { assembly, diagnostics } = await service.readContext(readSet, { ...input, query, raw: true, semantic: false,
     representation: "representation-v2-dated" });
-  return { items: assembly.items, raw: diagnostics.coverage.raw, time };
+  return { items: assembly.items, raw: diagnostics.coverage.raw, time, counted };
 }
 
 test("long Chinese messages that repeat the words of a question are read within the time limit", async () => {
   const message = i => "第" + i + "段。" + "今天的天氣很好，適合出門走走。".repeat(300);
-  const { items, raw, time } = await read("今天的天氣好嗎？", Array.from({ length: 6 }, (_, i) => message(i)));
+  const { items, raw, time } = await read("今天的天氣好嗎？", Array.from({ length: 6 }, (_, i) => message(i)), 5000);
   assert.equal(raw, "included");
   assert.ok(items.length > 0);
   for (const { body } of items) assert.match(body, /天氣/u);
@@ -57,6 +58,30 @@ test("the excerpt of a long message is where most words of the question are", as
     assert.ok(text.includes(items[0].body));
     assert.ok(tokens(items[0].body) <= 200);
   }
+});
+
+test("with one word to find, the excerpt is where it comes most often", async () => {
+  const apart = ("The ferry left. " + "The harbor was quiet that day. ".repeat(12)).repeat(40), row = "ferry times: " + "ferry, ".repeat(30);
+  for (const text of [apart + row, row + apart, apart + row + apart]) {
+    const [item] = (await read("ferry", [text])).items;
+    assert.ok(item.body.split("ferry").length > 30, item.body);
+  }
+});
+
+test("a word is not lost where plain text meets a table, or behind a row of emoji", async () => {
+  // Both words fit in one excerpt only from the first character on.
+  const [table] = (await read("harbor ferry", ["Harbor. " + "The boat was late. ".repeat(39) + "Ferry 1: 09:15\n".repeat(30)])).items;
+  assert.match(table.body, /^Harbor.*Ferry 1/su);
+  assert.ok(tokens(table.body) <= 200);
+  // Every excerpt that starts before the first match ends before it too.
+  const [emoji] = (await read("ferry", [" ".repeat(45) + "🦉".repeat(90) + "ferry ".repeat(20) + "north ".repeat(150)])).items;
+  assert.match(emoji.body, /^ferry ferry/u);
+});
+
+test("matches at the end of a long message do not make Cairn count all of it", async () => {
+  const { items, counted } = await read("ferry", ["international ".repeat(1400) + "ferry ".repeat(20)]);
+  assert.match(items[0].body, /ferry $/u);
+  assert.ok(counted < 5000, String(counted));
 });
 
 test("a message with few matches is cut as before: the exact best of all windows", async () => {
