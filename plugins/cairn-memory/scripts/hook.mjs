@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 
-import { open, readFile, stat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
-import { createHash, randomUUID, scrypt } from "node:crypto";
+import { open, readdir, readFile, stat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
 import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
-import { promisify } from "node:util";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
-import { automaticMemoryEnabled, migrateAutomaticMemory } from "../lib/automatic-memory.mjs";
+import { accountFingerprint as fingerprintOf } from "../lib/account.mjs";
+import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine, noticeAction, startedByProgram } from "../lib/automatic-memory.mjs";
 
 const action = process.argv[2] ?? "status";
 // Automatic memory (capture, prompt recall and start telemetry) stays off until
@@ -17,8 +17,11 @@ const action = process.argv[2] ?? "status";
 // Installs from before 0.3.13 that already used automatic memory keep it on:
 // the session start saves the option once for them, and it applies from the
 // next session start (lib/automatic-memory.mjs).
+// A save or recall that ran here with a token left both of these.
+const usedWithToken = ["start", noticeAction(process.env)].includes(action) && isAbsolute(process.env.CLAUDE_PLUGIN_DATA ?? "") &&
+  ["project-key", "sessions"].every((name) => existsSync(join(process.env.CLAUDE_PLUGIN_DATA, name)));
 const automaticMemoryOn = action === "start"
-  ? migrateAutomaticMemory(process.env)
+  ? migrateAutomaticMemory(process.env, { usedWithToken })
   : automaticMemoryEnabled(process.env);
 const automaticOffMarker = (root) => root && isAbsolute(root) ? join(root, "automatic-memory-off") : undefined;
 if (action === "start") {
@@ -26,11 +29,17 @@ if (action === "start") {
   try {
     if (marker && !automaticMemoryOn) {
       mkdirSync(marker, { recursive: true, mode: 0o700 });
+      // Turning automatic memory off also drops what was still to be saved.
+      rmSync(join(process.env.CLAUDE_PLUGIN_DATA, "capture-due"), { recursive: true, force: true });
     } else if (marker) rmSync(marker, { recursive: true, force: true });
   } catch { /* Status wording only; never block a session. */ }
 }
-if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
 const captureDisabled = process.env.CAIRN_MEMORY_CAPTURE === "off";
+if (action === noticeAction(process.env) && !captureDisabled) {
+  const line = missingTokenLine(process.env, { usedWithToken });
+  if (line) await new Promise((resolve) => process.stdout.write(JSON.stringify({ systemMessage: line }) + "\n", resolve));
+}
+if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
 if (captureDisabled && ["capture", "capture-detached", "start-boundary"].includes(action)) process.exit(0);
 const statusDataArgument = process.argv[3] === "--plugin-data" ? process.argv[4] : undefined;
 const statusOffMarker = action === "status" ? automaticOffMarker(
@@ -44,6 +53,7 @@ const captureStatusNote = (statusOffMarker && existsSync(statusOffMarker)
 // Arm before loading the client graph or resolving a binding. performance.now()
 // counts Node startup too; an exhausted startup budget exits before local work.
 const START_BOUNDARY_BUDGET_MS = 1000;
+const START_WRITE_RESERVE_MS = 150;
 function checkStartBoundary() {
   if (action === 'start-boundary' && performance.now() >= START_BOUNDARY_BUDGET_MS) process.exit(0);
 }
@@ -66,15 +76,9 @@ const contextReadEnabled = !hasOneLibuvWorker(process.env.UV_THREADPOOL_SIZE) &&
 const prepareContextRead = action === "recall" && token && contextReadEnabled && endpoint.startsWith("http");
 const contextReadStateModule = prepareContextRead
   ? import("../lib/context-read-state.mjs").catch(() => undefined) : undefined;
+let fingerprint;
+const accountFingerprint = () => fingerprint ??= fingerprintOf(endpoint, token);
 const contextReadFingerprint = prepareContextRead ? accountFingerprint().catch(() => undefined) : undefined;
-
-async function accountFingerprint() {
-  // Use a KDF for this token-derived value. Keep it in the lookup and save
-  // closures, with persistence limited to the 0600 cache file.
-  const key = await promisify(scrypt)(JSON.stringify([endpoint, token]), "cairn-context-read-account-v1", 32,
-    { N: 4096, r: 8, p: 1 });
-  return key.toString("hex");
-}
 
 const { captureEvent } = await import("../lib/capture-event.mjs");
 const { readHookInput } = await import("../lib/hook-input.mjs");
@@ -84,6 +88,7 @@ const {
   writeCaptureCursor,
 } = await import("../lib/capture-cursor.mjs");
 const { captureEventId, transcriptWindow } = await import("../lib/transcript.mjs");
+const { dueAuthority, dueSaves, dueSession, markDue, missedSaves, settleDue } = await import("../lib/capture-due.mjs");
 const { installId } = await import("../lib/identity.mjs");
 const {
   readControlState,
@@ -433,6 +438,24 @@ async function recall(hookInput) {
   // Optional recall-success telemetry must not extend the synchronous host hook.
 }
 
+// Windows keeps no durable pause record. Each background save leaves the pause
+// generation it saw active, with the account it belongs to. A session start can
+// then name its pause state without a request: generations only go up, so the
+// same number at the first save means that no pause happened in between.
+const portableHosted = () => Boolean(hostedConfig) && !hostedPauseMode(hostedConfig).barrier;
+const seenPausePath = () => join(dataDir, "hosted-pause-seen.json");
+async function seenPauseGeneration(account) {
+  try {
+    const seen = JSON.parse(await readFile(seenPausePath(), "utf8"));
+    if (seen?.version === 1 && seen.account === account &&
+        Number.isSafeInteger(seen.generation) && seen.generation >= 0) return seen.generation;
+  } catch { /* Missing or unreadable means not known. */ }
+}
+async function rememberPauseGeneration(account, generation) {
+  if (await seenPauseGeneration(account) === generation) return;
+  await writeCaptureCursor(seenPausePath(), { version: 1, account, generation });
+}
+
 // Claude-only extensions stay outside the frozen shared cursor parser.
 async function captureMarkers(path, { strict = false } = {}) {
   try {
@@ -457,7 +480,10 @@ function markersFromState(state) {
       ...(state.startPending === true && typeof state.startGeneration === "string" &&
         state.startGeneration.length > 0 && typeof state.startedAt === "string" &&
         Number.isFinite(Date.parse(state.startedAt)) ?
-        { startPending: true, startGeneration: state.startGeneration } : {}),
+        { startPending: true, startGeneration: state.startGeneration,
+          ...(Number.isSafeInteger(state.startHostedGeneration) && state.startHostedGeneration >= 0 ?
+            { startHostedGeneration: state.startHostedGeneration } : {}) } : {}),
+      ...(/^[a-f0-9]{64}$/.test(state.hostedAccount) ? { hostedAccount: state.hostedAccount } : {}),
       ...(typeof state.firstPromptAt === "string" && Number.isFinite(Date.parse(state.firstPromptAt)) ?
         { firstPromptAt: state.firstPromptAt } : {}),
       ...(state.captureSeen === true ? { captureSeen: true } : {}),
@@ -500,7 +526,7 @@ async function writeLocalActiveStartBoundary(path, state, guard) {
 async function writeActiveStartBoundary(path, state) {
   const writeLocal = guard => writeLocalActiveStartBoundary(path, state, guard);
   if (!hostedConfig) return;
-  // Start never observes the network. Only existing durable POSIX authority
+  // This start never observes the network. Only existing durable POSIX authority
   // can authorize birth; diagnostics and portable in-process state cannot.
   if (!hostedPauseMode(hostedConfig).barrier) return;
   let published;
@@ -514,6 +540,37 @@ async function writeActiveStartBoundary(path, state) {
   // our local control check and guarded atomic rename. Unknown means skip.
   await withHostedPauseGate(hostedConfig, published.generation, writeLocal,
     { deadlineMs: START_BOUNDARY_BUDGET_MS });
+}
+
+// The Windows start of a new conversation. It names everything the first save
+// must find unchanged: the account, the website pause generation and the local
+// generation. Only startup and clear begin an empty conversation: a fork copies
+// old text into its new file, and every other or unknown source keeps today's
+// rule, where the first save begins at the end of the file. So does a run that
+// a program started: nobody typed its first question.
+async function writePortableStart(path, transcriptPath, source, markers) {
+  if (!token || !["startup", "clear"].includes(source) || startedByProgram(process.env)) return;
+  const hostedAccount = await accountFingerprint();
+  let startHostedGeneration = await seenPauseGeneration(hostedAccount);
+  if (startHostedGeneration === undefined) {
+    // First use of this account on this computer: ask once, inside the budget.
+    const deadlineMs = START_BOUNDARY_BUDGET_MS - START_WRITE_RESERVE_MS;
+    const remote = await observeHostedPause(hostedConfig, token,
+      AbortSignal.timeout(Math.max(1, Math.floor(deadlineMs - performance.now()))), { deadlineMs });
+    if (remote.paused) return;
+    startHostedGeneration = remote.generation;
+    await rememberPauseGeneration(hostedAccount, startHostedGeneration);
+  }
+  await writeLocalActiveStartBoundary(path, async ({ generation }) => {
+    // Checked last, so nothing in the file can be older than what is recorded.
+    const exists = await stat(transcriptPath).then(() => true, error => {
+      if (error.code === "ENOENT") return false;
+      throw error;
+    });
+    if (exists) return;
+    return { ...markers, startPending: true, startGeneration: generation, startedAt: observedAt,
+      startHostedGeneration, hostedAccount };
+  });
 }
 
 async function startCapture(hookInput) {
@@ -537,6 +594,10 @@ async function startCapture(hookInput) {
     try { size = (await stat(event.transcript_path)).size; }
     catch (error) {
       if (error.code !== "ENOENT") throw error;
+      if (portableHosted()) {
+        await writePortableStart(statePath, event.transcript_path, hookInput.source, markers);
+        return;
+      }
       await writeActiveStartBoundary(statePath, control => ({ ...markers,
         startPending: true, startGeneration: control.generation, startedAt: observedAt,
       }));
@@ -582,12 +643,16 @@ async function recordFirstPrompt(hookInput) {
         recallAuthority?.config === hostedConfig && recallAuthority.target === hostedTargetId(hostedConfig) &&
         Number.isSafeInteger(recallPromptOffset) && recallPromptOffset >= 0 &&
         !Object.hasOwn(current, 'hostedGeneration') && !Object.hasOwn(current, 'hostedTarget')) {
-      const tagged = await withHostedPauseGate(hostedConfig, recallAuthority.generation, async guard => {
+      const hostedAccount = await accountFingerprint();
+      // A recorded start that still holds covers the turn from its first byte.
+      const started = current.startPending === true && current.hostedAccount === hostedAccount &&
+        current.startHostedGeneration === recallAuthority.generation;
+      const tagged = !started && await withHostedPauseGate(hostedConfig, recallAuthority.generation, async guard => {
         // The byte fence replaces every old pending range. A partial record
         // after this offset is handled by the existing transcript parser.
         await writePortableFirstPrompt(path, { ...current, firstPromptAt: observedAt,
           offset: recallPromptOffset, discardUntilNewline: false, pendingEnd: undefined,
-          hostedGeneration: recallAuthority.generation, hostedTarget: recallAuthority.target,
+          hostedGeneration: recallAuthority.generation, hostedTarget: recallAuthority.target, hostedAccount,
         }, guard);
         return true;
       }, { signal: recallSignal, deadlineMs: recallEnd, observation: recallAuthority.observation }).catch(() => false);
@@ -651,6 +716,68 @@ async function capture(hookInput, requestedGeneration) {
   if (!token) return;
   const event = captureEvent(hookInput);
   if (!event) return;
+  if (requestedGeneration === undefined) { await captureSession(event); return; }
+  // The launcher may have measured the transcript before its last lines.
+  const end = await markDue(credentialDir, event,
+    dueAuthority(requestedGeneration, await accountFingerprint())).catch(() => undefined);
+  await makeUp(event, requestedGeneration);
+  if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end);
+}
+
+// Returning means that everything asked for was saved, or refused for good. A
+// failure throws, and the due record stays for the next turn or session start.
+async function makeUp(event, generation, dueEnd) {
+  // A retry repeats exactly the window that failed; what came after it follows.
+  if (await captureSession(event, generation, dueEnd)) await captureSession(event, generation, dueEnd);
+}
+
+// How long a normal save may still be on its way before status calls it owed.
+const SAVING_NOW_MS = 2 * 60 * 1000;
+
+// The folder a conversation was in when it wrote its last lines before `end`.
+// Folders with similar names share one transcript directory, and a repeated
+// save must name the same project as its first try.
+async function folderAt(path, end) {
+  const lines = (await readSlice(path, Math.max(0, end - 65_536), end)).toString("utf8").split("\n");
+  for (const line of lines.reverse()) {
+    try {
+      const { cwd } = JSON.parse(line);
+      if (typeof cwd === "string") return cwd;
+    } catch { /* Cut off by the slice, or no such line. */ }
+  }
+}
+
+// Makes up what earlier conversations in this project still owe, newest first.
+// Only the bytes that were due then are read, never what was typed after them.
+const MAKE_UP_CONVERSATIONS = 5;
+async function captureOwed(hookInput) {
+  const due = await dueSaves(credentialDir);
+  if (due.length === 0 || typeof hookInput.transcript_path !== "string") return;
+  const directory = dirname(hookInput.transcript_path), sessions = new Map();
+  for (const name of await readdir(directory)) {
+    const event = name.endsWith(".jsonl") && captureEvent({ session_id: name.slice(0, -".jsonl".length),
+      transcript_path: join(directory, name), cwd: hookInput.cwd });
+    if (event) sessions.set(dueSession(event.session_id), event);
+  }
+  const { generation } = await readControlState(dataDir);
+  const authority = dueAuthority(generation, await accountFingerprint());
+  let tried = 0;
+  for (const owed of due) {
+    const event = sessions.get(owed.session);
+    if (!event) continue; // Another project's conversation.
+    if (owed.authority === authority) {
+      if (++tried > MAKE_UP_CONVERSATIONS) return;
+      try {
+        const cwd = await folderAt(event.transcript_path, owed.end) ?? event.cwd;
+        await makeUp({ ...event, cwd }, generation, owed.end);
+      } catch { continue; } // Still owed.
+    } // Otherwise it was typed before a pause or under another account.
+    await settleDue(credentialDir, owed.session, owed.end);
+  }
+}
+
+// Returns true when it finished an earlier window and the transcript has more.
+async function captureSession(event, requestedGeneration, dueEnd) {
   let hosted;
   if (hostedConfig) {
     // Initial observation and rotation share the existing observation duration.
@@ -660,6 +787,7 @@ async function capture(hookInput, requestedGeneration) {
     const observe = () => observeHostedPause(hostedConfig, token, signal, { deadlineMs });
     const remote = await observe();
     if (remote.paused) return;
+    if (portableHosted()) await rememberPauseGeneration(await accountFingerprint(), remote.generation).catch(() => {});
     hosted = { generation: remote.generation, observe, signal, deadlineMs };
   }
   if (hosted) await completeHostedPauseRotation(hostedConfig, hosted);
@@ -670,9 +798,12 @@ async function capture(hookInput, requestedGeneration) {
   ) return;
 
   const statePath = captureCursorPath(dataDir, event.session_id);
-  await withFileLock(`${statePath}.lock`, () =>
-    captureLocked(event, statePath, control.generation, hosted),
-  );
+  let more;
+  const acquired = await withFileLock(`${statePath}.lock`, async () => {
+    more = await captureLocked(event, statePath, control.generation, hosted, dueEnd);
+  });
+  if (!acquired) throw new Error("capture_busy");
+  return more;
 }
 
 async function readSlice(path, offset, size) {
@@ -696,15 +827,16 @@ async function readSlice(path, offset, size) {
   return slice.subarray(0, position);
 }
 
-async function captureLocked(hookInput, statePath, generation, hosted) {
+async function captureLocked(hookInput, statePath, generation, hosted, dueEnd) {
   const transcriptPath = hookInput.transcript_path;
   let cursor = await readCaptureCursor(statePath);
-  const portableHosted = hosted && !hostedPauseMode(hostedConfig).barrier;
+  const portable = Boolean(hosted) && portableHosted();
+  const account = portable ? await accountFingerprint() : undefined;
   const writeCursor = (path, value) => {
     // A real cursor replaces pending-start authority, including EOF barriers.
-    const { startPending, startGeneration, ...cursorState } = value;
-    return writeCaptureCursor(path, portableHosted
-      ? { ...cursorState, hostedGeneration: hosted.generation, hostedTarget: hostedTargetId(hostedConfig) }
+    const { startPending, startGeneration, startHostedGeneration, ...cursorState } = value;
+    return writeCaptureCursor(path, portable
+      ? { ...cursorState, hostedGeneration: hosted.generation, hostedTarget: hostedTargetId(hostedConfig), hostedAccount: account }
       : cursorState);
   };
   // Read all Claude-only metadata together under the session capture lock.
@@ -715,35 +847,44 @@ async function captureLocked(hookInput, statePath, generation, hosted) {
   } catch { /* Missing/corrupt extensions carry no verified authority. */ }
   const { ownSkillTurn, windowInitial, hostedGeneration, hostedTarget, ...markers } = markersFromState(captureExtension);
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
-  if (cursor && portableHosted) Object.assign(cursor, { hostedGeneration, hostedTarget });
+  if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
   // This pre-decision marker must preserve authority, never refresh it.
   if (!markers.captureSeen) {
     markers.captureSeen = true;
-    await writeCaptureCursor(statePath, { ...cursor, ...markers,
+    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...markers,
       ...(Object.hasOwn(captureExtension, 'hostedGeneration') ? { hostedGeneration: captureExtension.hostedGeneration } : {}),
       ...(Object.hasOwn(captureExtension, 'hostedTarget') ? { hostedTarget: captureExtension.hostedTarget } : {}),
       ...(ownSkillTurn === true ? { ownSkillTurn: true } : {}),
       ...(typeof windowInitial === "boolean" ? { windowInitial } : {}),
     });
   }
+  // A made-up save ends where the turn ended, or where its frozen window did.
   const size = (await stat(transcriptPath)).size;
+  const end = dueEnd === undefined ? size : Math.min(size, Math.max(dueEnd, cursor?.pendingEnd ?? 0));
   const fallback = (!cursor && markers.startOffset === undefined) || markers.prefixCutoff !== undefined;
   const initial = cursor?.pendingEnd !== undefined ? windowInitial === true : fallback;
 
   // Only portable hosted cursors carry remote authority. Missing/invalid tags
   // cannot establish that an old range belongs to this active target, even at
   // generation zero. POSIX retains its durable local generation barrier.
-  const knownHostedAuthority = portableHosted && Number.isSafeInteger(cursor?.hostedGeneration) &&
-    cursor.hostedGeneration >= 0 && cursor.hostedTarget === hostedTargetId(hostedConfig);
+  // Text waiting under one account is never sent to another one.
+  const knownHostedAuthority = portable && Number.isSafeInteger(cursor?.hostedGeneration) &&
+    cursor.hostedGeneration >= 0 && cursor.hostedTarget === hostedTargetId(hostedConfig) &&
+    (markers.hostedAccount === undefined || markers.hostedAccount === account);
 
   // Only a validated SessionStart in this generation can establish birth
   // after the barrier without a cursor. Unknown and older starts still skip.
   // capture() already rejected paused control state; dispatch rechecks it.
   const pendingStart = !cursor && markers.startPending === true && markers.startGeneration === generation;
+  // On Windows the start must also match the account and the pause generation.
+  const portableStart = pendingStart && portable && markers.hostedAccount === account &&
+    markers.startHostedGeneration === hosted.generation;
   if (
     (generation !== "initial" && (!cursor || cursor.generation !== generation) && !pendingStart) ||
-    (portableHosted && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation))
+    (portable && !portableStart && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation))
   ) {
+    // Only the session's own save may move its position past unknown text.
+    if (dueEnd !== undefined) return;
     const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
     await writeCursor(statePath, {
       ...markers,
@@ -761,7 +902,8 @@ async function captureLocked(hookInput, statePath, generation, hosted) {
     discardUntilNewline: false,
     pendingEnd: undefined,
   };
-  if (cursor.offset > size || (cursor.pendingEnd ?? 0) > size) {
+  if (cursor.offset > end || (cursor.pendingEnd ?? 0) > end) {
+    if (dueEnd !== undefined) return;
     const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
     await writeCursor(statePath, {
       ...markers,
@@ -774,9 +916,9 @@ async function captureLocked(hookInput, statePath, generation, hosted) {
   }
   let offset = cursor.offset;
   const readEnd =
-    cursor.pendingEnd !== undefined && cursor.pendingEnd <= size
+    cursor.pendingEnd !== undefined && cursor.pendingEnd <= end
       ? cursor.pendingEnd
-      : size;
+      : end;
   if (offset === readEnd) return;
 
   let slice = await readSlice(transcriptPath, offset, readEnd);
@@ -915,6 +1057,7 @@ async function captureLocked(hookInput, statePath, generation, hosted) {
     ...(turnState.ownSkillTurn ? { ownSkillTurn: true } : {}),
   });
   await telemetry("capture_succeeded");
+  return cursor.pendingEnd !== undefined && pendingEnd < end;
 }
 
 async function control() {
@@ -968,8 +1111,14 @@ async function control() {
         "; Codex daily cap applies only to Codex; Claude honours shared hosted pause";
     }
   }
+  // A turn that is being saved right now is not reported.
+  const owed = (await dueSaves(credentialDir)).filter(({ at }) => Date.now() - at > SAVING_NOW_MS).length;
+  const missed = await missedSaves(credentialDir);
+  const owedNote = (owed ? `; conversations with a turn still to be saved: ${owed} ` +
+    "(saved by their next turn, or when you start a new conversation in the same folder)" : "") +
+    (missed ? `; saves that could not start in the last 7 days: ${missed}` : "");
   process.stdout.write(
-    `Cairn automatic memory: ${state.paused ? "paused" : "active"}${note}${quotaNote}${policyNote}` +
+    `Cairn automatic memory: ${state.paused ? "paused" : "active"}${note}${quotaNote}${policyNote}${owedNote}` +
     `${binding.detail ? "; " + binding.detail : ""}; ` +
     `telemetry: ${telemetryEnabled ? "on" : "off"}; endpoint: ${statusEndpoint}; ` +
     `credential: ${credentialDescription(statusCredential, { hasToken: Boolean(token) })}${captureStatusNote}.\n`,
@@ -1037,7 +1186,10 @@ try {
         checkRecall();
       }
       if (action === "start-boundary") await startCapture(hookInput);
-      else if (action === "start") await telemetry("plugin_started");
+      else if (action === "start") {
+        await telemetry("plugin_started");
+        if (token && !captureDisabled) await captureOwed(hookInput);
+      }
       else if (action === "recall") {
         recallMarkerInput = hookInput;
         if (!captureDisabled && hostedConfig && !hostedPauseMode(hostedConfig).barrier) {
