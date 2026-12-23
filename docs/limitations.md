@@ -1935,6 +1935,10 @@ not reuse of these six.
   terminal, or when a subagent makes the call. What Claude says after it is left out
   until you type your next message, for example when a background task ends or when you
   run a slash command.
+- **Several messages sent while Claude still answers** begin the next turn together. When
+  Claude forgets something in that turn, only the last of them is left out with the
+  answer. The ones before it are still sent, also when one of them was the request to
+  forget. The next version leaves out all of them.
 - **A pause between a question and its answer** leaves out both.
 - **The order** follows the transcript: a menu's question stands where you
   answered it, not where Claude asked.
