@@ -24,6 +24,8 @@ function mac(chain,{binary=chain.find(row=>/codex/u.test(row.name))?.binary,dev=
       return `p${ids[0]}\n${text??`ftxt\nD${dev}\ni${ino}\nn${binary}\n`}ftxt\nD0x1000004\ni1152921500312524246\nn/usr/lib/dyld\n`;
     }
     assert.equal(file,'/bin/ps');
+    // Without the start times nobody can tell that a number was taken by another program.
+    assert.match(args[args.indexOf('-o')+1],/^pid=,(?:ppid=,lstart=|lstart=,(?:comm|args)=)$/u);
     if(args.includes('-A'))return `    1     0 ${START}    \n${chain.map(value=>`${String(value.pid).padStart(5)} ${String(row(value.parent)?value.parent:1).padStart(5)} ${before[value.pid]??value.start??START}    \n`).join('')}`;
     if(args.some(value=>value.includes('comm=')))return listed(ids.filter(id=>before[id]!==null),value=>`${String(value.pid).padStart(5)} ${value.start??START}     ${value.name}\n`);
     return listed(ids.filter(id=>after[id]!==null),value=>`${String(value.pid).padStart(5)} ${after[value.pid]??value.start??START}     ${value.name}${value.args?' '+value.args:''}\n`);
@@ -56,7 +58,7 @@ test('a program started by its name alone, and the names of Homebrew and of a re
 });
 test('the closest Codex is the host, and a run by a program further up still counts',async()=>{
   const chain=args=>[hook,codex('app-server --listen stdio://'),{...launcher,parent:250},codex(args,{pid:250,parent:200,name:'codex'}),shell];
-  assert.deepEqual(await mac(chain('exec resume --last a question')).detect(),{identity:await identity(NPM),binaryPath:NPM,kind:'app-server',pid:400,execSession:true});
+  assert.deepEqual(await mac(chain('exec resume --last a question')).detect(),{identity:await identity(NPM),binaryPath:NPM,kind:'app-server',pid:400,execSession:true,unclear:true});
   assert.equal((await mac(chain('a question')).detect()).execSession,undefined);
 });
 test('a program that is not Codex, or no Codex at all, gives no host',async()=>{
@@ -89,10 +91,12 @@ test('only the first text entry names the program',async()=>{
 });
 test('how Codex was started is told from its joined arguments',()=>{
   for(const [kind,...lines] of [
-    // Only this continues a person's conversation from a program.
-    ['exec','exec resume --last a question','e resume --last','exec --json -m test resume 0199','exec --effort high resume --last'],
-    // A new run by codex exec, or a question that begins with the same word.
-    ['unclear','exec','exec a question','exec vs spawn in Node','exec -it into the container','e poi?','-m test exec a question','--model=test exec resume --last'],
+    // A program that continues a person's conversation, or a question that begins with these words.
+    ['unclear','exec resume --last a question','e resume --last','exec --json -m test resume 0199','exec --effort high resume --last',
+      '-m test exec resume --last','--model=test exec resume --last','exec resume --last fails in CI. Why?','exec format error, then resume'],
+    // A new run by codex exec, or a question that begins with this word. The conversation says which.
+    ['new','exec','exec a question','exec vs spawn in Node','exec format error, what is wrong?','exec -it into the container','e poi?',
+      '-m test exec a question','-m test exec -- a question'],
     // A value with a space in it hides the command. So does an option that is not known here.
     ['unclear','-C /Users/someone/Project -m exec resume --last a question','-p Work Mac e resume --last','--profile=Work Mac exec resume --last',
       '-C /Users/someone/Research e sviluppo resume --last','-c instructions=be brief exec resume --last','-c instructions=be -- brief exec resume',
@@ -104,17 +108,25 @@ test('how Codex was started is told from its joined arguments',()=>{
   ])for(const line of lines)assert.equal(launchKind(line&&' '+line),kind,line);
 });
 test('what cannot be told counts as a run by a program, and says so',async()=>{
-  const clear=await mac([hook,codex('exec resume --last a question'),shell]).detect();
-  assert.equal(clear.execSession,true);assert.equal(clear.unclear,undefined);
-  const unclear=await mac([hook,codex('-C /Users/some one/work exec resume --last'),shell]).detect();
-  assert.equal(unclear.execSession,true);assert.equal(unclear.unclear,true);assert.ok(validHost(unclear));
+  for(const args of ['exec resume --last a question','-C /Users/some one/work exec resume --last']) {
+    const host=await mac([hook,codex(args),shell]).detect();
+    assert.deepEqual([host.execSession,host.unclear,host.newRun],[true,true,undefined]);assert.ok(validHost(host));
+  }
+});
+test('a new run is told by its own conversation, unless it started another Codex',async()=>{
+  for(const args of ['exec a question','exec format error, what is wrong?']) {
+    const host=await mac([hook,codex(args),shell]).detect();
+    assert.deepEqual([host.execSession,host.unclear,host.newRun],[undefined,undefined,true]);assert.ok(validHost(host));
+    const below=await mac([hook,codex('app-server'),{...launcher,parent:250},codex(args,{pid:250,parent:200,name:'codex'}),shell]).detect();
+    assert.deepEqual([below.execSession,below.unclear,below.newRun],[true,true,undefined]);
+  }
 });
 test('nothing from the arguments is returned, also when a list fails',async()=>{
   const host=await mac([hook,codex('-c instructions=private words please exec this, then resume it'),shell]).detect();
   assert.deepEqual(Object.keys(host).sort(),['binaryPath','execSession','identity','kind','pid','unclear']);
   assert.doesNotMatch(JSON.stringify(host),/private|please|instructions/u);
   for(const line of ['private-first-word more','-c private exec resume','exec private','-m private'])
-    assert.ok(['exec','unclear','app-server','other'].includes(launchKind(' '+line)),line);
+    assert.ok(['unclear','new','app-server','other'].includes(launchKind(' '+line)),line);
   for(const fail of [1,2,3,4])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
 });
 test('a circle or a very long line of parents ends the search',async()=>{

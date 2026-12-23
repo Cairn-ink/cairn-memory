@@ -367,7 +367,7 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
-    const unclear = client === 'codex' && await countUnclearRuns(join(root, 'capture', client, 'core-' + journal.generation));
+    const unclear = client === 'codex' && await countUnclearRuns(join(root, 'capture', client));
     if (unclear) write(context.t('codex_unclear_runs', { count: unclear }));
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {

@@ -96,7 +96,8 @@ async function installedHook(t) {
 test('a Codex that a person or a program could have started saves nothing, and its conversation is counted once',
   { skip: process.platform !== 'linux', timeout: 240000 }, async t => {
     const f = await installedHook(t), unclear = { ...f.host, execSession: true, unclear: true };
-    const count = () => countUnclearRuns(f.directory);
+    // The former engine counts in the same place, so an upgrade keeps the number.
+    const count = () => countUnclearRuns(dirname(f.directory));
     const known = f.conversation('known'), other = f.conversation('other'), script = f.conversation('script', 'exec');
     for (const conversation of [known, other]) await conversation.hook('UserPromptSubmit', f.host);
     known.say('first');

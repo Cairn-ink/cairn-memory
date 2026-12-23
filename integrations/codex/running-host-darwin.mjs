@@ -25,26 +25,26 @@ const VALUES=new Set(['-c','--config','--enable','--disable','-m','--model','-p'
   '--service-tier','--web-search','--approvals-reviewer','--thread-source','--cyber-access-program','--output-schema','--color','-o','--output-last-message']);
 const isExec = word => word==='exec' || word==='e';
 // The position of the first word that is no option.
-const command = (words,from=0) => {
-  for(let index=from;index<words.length && words[index]!=='--';index++) {
+const command = words => {
+  for(let index=0;index<words.length && words[index]!=='--';index++) {
     if(!words[index].startsWith('-'))return index;
     if(VALUES.has(words[index]))index++;
   }
   return words.length;
 };
 /**
- * How this Codex was started: exec, app-server, other or unclear. Never a word of the text.
- * A new codex exec run says so in the conversation itself. What only the arguments show is
- * codex exec resume, which continues a person's conversation. ps joins the arguments with
- * spaces, so a prompt can look like a command, and a folder with a space in its name looks
- * like more words: behind an option, every later word can be the command.
+ * How this Codex was started: unclear, new, app-server or other. Never a word of the text.
+ * Only the arguments show codex exec resume, a program that continues a person's conversation.
+ * ps joins them with spaces, so it is never certain: a question can begin with the same words,
+ * and behind an option every later word can be the command, because a folder with a space in
+ * its name looks like more words. All that can be codex exec resume is unclear. new is codex
+ * exec without resume, or a question that begins with that word: the conversation says which.
  */
 export function launchKind(text) {
   const words=text.split(' ').filter(Boolean),at=command(words);
-  if(isExec(words[at]))return at===0 && words[command(words,1)]==='resume'?'exec':'unclear';
-  const hidden=words[0]?.startsWith('-') && words[0]!=='--'?words.findIndex(isExec):-1;
-  if(hidden!==-1 && words.includes('resume',hidden+1))return 'unclear';
-  return words[at]==='app-server'?'app-server':'other';
+  const first=words[0]?.startsWith('-') && words[0]!=='--'?words.findIndex(isExec):isExec(words[at])?at:-1;
+  if(first!==-1 && words.includes('resume',first+1))return 'unclear';
+  return isExec(words[at])?'new':words[at]==='app-server'?'app-server':'other';
 }
 
 export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
@@ -76,9 +76,11 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
       const {start,name}=names.get(id),now=after.get(id);
       return now?.start===start && (now.line===name || now.line.startsWith(name+' ')) ? launchKind(now.line.slice(name.length)) : undefined;
     });
-    if(!kinds[0])return undefined;
-    const execSession=kinds.some(kind=>!['app-server','other'].includes(kind));
-    return {identity:key,binaryPath,kind:kinds[0]==='app-server'?'app-server':'cli',pid,
-      ...(execSession?{execSession:true}:{}),...(execSession && !kinds.includes('exec')?{unclear:true}:{})};
+    const [closest,...above]=kinds;
+    if(!closest)return undefined;
+    // Further up, new means that a program started this Codex. So can one that has ended since.
+    const unclear=closest==='unclear' || above.some(kind=>!['app-server','other'].includes(kind));
+    return {identity:key,binaryPath,kind:closest==='app-server'?'app-server':'cli',pid,
+      ...(closest==='new'?{newRun:true}:{}),...(unclear?{execSession:true,unclear:true}:{})};
   } catch {return undefined;}
 }

@@ -13,7 +13,6 @@ import { detectRunningHost, cachedQualification, observeHost, qualifyBinary, val
   scheduleQualification, finishQualification, hasQualifiedCreator } from './qualification.mjs';
 import { readInstallation, readCredential, clientOptions, childEnvironment, promptRecallEnabled } from './installed-state.mjs';
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
-import { privateRead } from '../client/private-state.mjs';
 import { captureStopNotice, finishedQualification, markFailedCheck, noFailedCheck, pendingCaptureNotice,
   recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
@@ -196,9 +195,10 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     const control = await readControlState(config.root);
     if (control.paused || signal.aborted) return '';
     if (unclear) {
-      // A pause that was set on the website has its own record here.
-      const remote = await privateRead(join(config.root, 'hosted-pause', targetId + '.json'), { missing: true });
-      if (JSON.parse(remote ?? '{}').paused !== true) await recordUnclearRun(dirname(configPath), hook.sessionId);
+      // A pause can be set and ended on the website. This asks for that alone, without content.
+      const token = await readCredential(configPath, config.endpoint);
+      const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
+      if (!remote.paused && !signal.aborted) await recordUnclearRun(dirname(configPath), hook.sessionId);
       return '';
     }
     let handed;

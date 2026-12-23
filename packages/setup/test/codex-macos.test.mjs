@@ -26,10 +26,11 @@ async function onMacOS(f) {
   for (const name of ['errors.mjs', 'transport.mjs']) await writeFile(join(directory, name), `export * from ${load(name)};\n`);
   await writeFile(join(directory, 'setup.mjs'), `import { writeSync } from 'node:fs';
 import { messages } from ${load('messages.mjs')};
+import { setupCodex } from ${load('codex.mjs')};
 import { main as setup } from ${load('setup.mjs')};
 const choices = JSON.parse(process.env.TEST_CHOICES);
 export const main = (argv, options) => setup(argv, { ...options, platform: 'darwin',
-  ...(choices.unchecked ? { inspectCodex: async () => ({ qualified: false }) } : {}), prompt: async (question, ...more) => {
+  ...(choices.unchecked ? { inspectCodex: async context => ({ ...await setupCodex(context), qualified: false }) } : {}), prompt: async (question, ...more) => {
   if (!Object.values(messages.codex_macos_start).includes(question)) return options.prompt(question, ...more);
   writeSync(1, JSON.stringify({ prompt: question }) + '\\n');
   return choices.start ?? '';
@@ -136,16 +137,23 @@ for (const lang of ['en', 'zh']) {
       const { screen, prompts } = await run(setup, { unchecked: true });
       assert.ok(prompts.includes(t('connect_codex_mcp')));
       assert.ok(!prompts.includes(start));
-      never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'next_codex');
       return screen;
     };
-    shows(await toolsOnly(), 'codex_restart');
+    const nothingStarted = screen => never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'next_codex');
+    const fresh = await toolsOnly();
+    nothingStarted(fresh);
+    shows(fresh, 'codex_restart', 'codex_automatic');
     await assert.rejects(stat(f.installation), { code: 'ENOENT' });
     await rm(join(f.codexHome, 'config.toml'));
     await run(setup);
+    // It is on already: it stays on, and no screen says that it is off.
+    const on = await toolsOnly();
+    shows(on, 'codex_hooks_updated', 'next_codex');
+    never(on, 'codex_automatic', ...waiting);
+    shows((await run(['status', '--lang', lang])).screen, ...working);
     await fromBefore(f);
     const before = await files(f);
-    await toolsOnly();
+    nothingStarted(await toolsOnly());
     assert.deepEqual(await files(f), before);
     shows((await run(['status', '--lang', lang])).screen, 'codex_macos');
   });

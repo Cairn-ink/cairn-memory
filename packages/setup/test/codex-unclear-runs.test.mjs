@@ -71,8 +71,8 @@ test('local status says so too, for the engine in use', { ...linux, timeout: 300
   const before = status();
   assert.ok(before.includes('Local cutover active.'), before);
   assert.doesNotMatch(before, /Codex conversations not saved/u);
-  const capture = join(home, '.cairn-memory/capture/codex');
-  await recordUnclearRun(join(capture, readdirSync(capture).find(name => name.startsWith('core-'))), 'synthetic-session');
+  // Both local engines count in this folder, so an upgrade keeps the number.
+  await recordUnclearRun(join(home, '.cairn-memory/capture/codex'), 'synthetic-session');
   const after = status();
   assert.ok(after.includes(translator('en')('codex_unclear_runs', { count: 1 })), after);
   // The same screens on a Mac: an engine from before macOS was supported saves nothing from Codex there.

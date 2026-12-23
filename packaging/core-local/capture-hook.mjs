@@ -58,7 +58,8 @@ async function codexFormat(configPath, context, signal, { directory, event }) {
   });
   if (!selection?.interactive || !await boundBinary(host)) fault('capture_refused');
   if (host.unclear === true) {
-    if (event === 'Stop') await recordUnclearRun(directory, context.sessionId);
+    // Both local engines count in one place: an upgrade keeps the number.
+    if (event === 'Stop') await recordUnclearRun(dirname(directory), context.sessionId);
     fault('capture_refused');
   }
   return selection.formatAuthority;
@@ -73,7 +74,7 @@ async function savesNothing({ directory, event, payload, headless }) {
     const { authority, supportPath } = JSON.parse(await privateRead(join(directory, 'binding.json'))), legacy = dirname(directory);
     if (authority.client === 'claude-code') return headless === true;
     const context = hookSelection(payload, event, authority.client), host = await detectRunningHost();
-    if (host?.execSession === true) return context.source !== 'fork';
+    if (host?.execSession === true || host?.newRun === true) return context.source !== 'fork';
     // Another program needs its check, also when the conversation has a position.
     if (event !== 'UserPromptSubmit' || !await statusIsCurrent(supportPath, host)) return false;
     const identity = await loadIdentity({ authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') },

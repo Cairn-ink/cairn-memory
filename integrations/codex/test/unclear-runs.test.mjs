@@ -7,7 +7,6 @@ import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { policyPath } from '../../client/automatic-policy.mjs';
 import { setPaused } from '../../client/control-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
-import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { privateDirectory, privateWrite } from '../../client/private-state.mjs';
 import { withLockClock } from '../../client/testing/lock-contention.mjs';
 import { clientOptions, writeCredential, writePromptRecall } from '../installed-state.mjs';
@@ -74,7 +73,12 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   await qualifyBinary(installation,host,{collect:async()=>({version,evidence:await formatFixture(version),binarySha256:'a'.repeat(64)})});
   assert.equal((await resolveClient({...clientOptions(config),initialize:true})).enabled,true);
   await privateWrite(policyPath(root,config.endpoint),JSON.stringify({version:1,concurrency:2,dailyCap:100}));
-  const launched=[];
+  const launched=[],asked=[];
+  let website={paused:false,generation:0,enforced:true};
+  t.mock.method(globalThis,'fetch',async(url,options)=>{
+    asked.push([String(url),options.method??'GET',options.body]);
+    return website?Response.json(website):new Response('',{status:503});
+  });
   const conversation=async(name,source)=>{
     const id=name+session.slice(name.length),transcript=join(path,name+'.jsonl');
     await writeFile(transcript,(header({source,cli_version:version})+item('Synthetic question')).replaceAll(session,id));
@@ -91,6 +95,7 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   await second('Stop',{execSession:true});
   await script('Stop',unclear);
   assert.equal(await count(),'1','a run that is known to be a program is no unclear one');
+  assert.deepEqual([...new Set(asked.map(String))],[config.endpoint+'/api/memory/pause-state,GET,'],'it asks for the pause alone');
   await second('Stop',unclear);
   assert.equal(await count(),'2');
   assert.deepEqual(launched,[]);
@@ -99,18 +104,24 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   await (await conversation('eeeeeeee','cli'))('Stop',unclear);
   assert.equal(await count(),'2');
   await setPaused(root,false);
-  // The same for a pause that was set on the website, and for the turn of a helper that Codex started itself.
-  const website=join(root,'hosted-pause',hostedTargetId(config)+'.json'),another=await conversation('ffffffff','cli');
-  await privateWrite(website,JSON.stringify({paused:true,generation:1,enforced:true}));
+  // The same for a pause that was set on the website, for a website that does not answer, and
+  // for the turn of a helper that Codex started itself.
+  const another=await conversation('ffffffff','cli');
+  website={paused:true,generation:1,enforced:true};
   await another('Stop',unclear);
-  await privateWrite(website,JSON.stringify({paused:false,generation:1,enforced:true}));
+  website=undefined;
+  await another('Stop',unclear).catch(()=>{});
+  website={paused:false,generation:2,enforced:true};
   await another('Stop',unclear,{agent_id:'synthetic-helper'});
   assert.equal(await count(),'2');
+  // Nothing had asked since that pause ended.
+  await another('Stop',unclear);
+  assert.equal(await count(),'3');
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
   const fourth=await conversation('dddddddd','cli');
   await fourth('UserPromptSubmit',unclear);
   await appendFile(join(path,'dddddddd.jsonl'),item('Another synthetic question').replaceAll(session,'dddddddd'+session.slice(8)));
   await fourth('Stop',unclear);
-  assert.equal(launched.length,1);assert.equal(await count(),'2');
+  assert.equal(launched.length,1);assert.equal(await count(),'3');
 });

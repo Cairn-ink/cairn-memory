@@ -118,6 +118,9 @@ export async function setupDetected(argv, context) {
     if (!context.progress.handoffWindows) write(t('clients_declined'));
     return 0;
   }
+  // The check of Codex can pass a moment later. Automatic memory that is on then stays on;
+  // whoever did not have it agreed to the memory tools alone.
+  const toolsOnly = fallback && !(codexVerdict.installed?.enabled && !codexVerdict.startsOnMac);
   let shared = agreed.includes('claude') && agreed.includes('codex') && !fallback;
   let authOptions = context.authOptions;
   const reauthorize = flags.includes('--reauthorize');
@@ -195,7 +198,7 @@ export async function setupDetected(argv, context) {
       ...(shared || agreed.includes('claude') ? {} : { pairingConsent: 'standalone',
         claudeDeclined }), identityPlan,
       ...(endpointChoice && (forced || reauthorize) ? { endpointOverride: endpointChoice } : {}), endpointChoice,
-      forceReauthorize: forced, expectedCodex: codexVerdict?.before, hostsStopped: shared, toolsOnly: fallback });
+      forceReauthorize: forced, expectedCodex: codexVerdict?.before, hostsStopped: shared, toolsOnly });
     code = Math.max(code, result);
     if (result) break;
   }
@@ -205,7 +208,7 @@ export async function setupDetected(argv, context) {
     const next = shared ? (claudeReady && codexReady ? 'next_reopen' : 'next_both') :
       agreed.includes('claude') ? 'claude_restart' : 'next_codex';
     // The memory tools alone have no hooks to allow. Their own next step is on the screen already.
-    if (!fallback || agreed.includes('claude')) write(t(next));
+    if (!toolsOnly || agreed.includes('claude')) write(t(next));
     if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
   }
   return code;
