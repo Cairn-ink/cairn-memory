@@ -872,8 +872,7 @@ capture at EOF. Text waiting under one account is not sent to another one, from
 0.3.15 on every system: when the saved position names another account, the conversation
 goes on from the end of its transcript. The next session start does that, the next
 prompt when the start could not, or else the next save, before it asks the network for
-anything; the turn that is just ending is then left out as well, as far as the transcript
-holds it by then. This does not separate two
+anything; the turn that is just ending is then normally left out as well. This does not separate two
 windows that have the same conversation open under two accounts at the same time. The plugin sees only the token, so a new token of the
 same account counts as another account. On Linux and macOS a position from before 0.3.15,
 or one recorded while there was no token, names no account; it belongs to the account that

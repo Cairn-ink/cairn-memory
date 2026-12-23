@@ -199,16 +199,19 @@ async function reached(file, hook) {
   return { running };
 }
 // The second account comes right after a hook of the first one has looked whose position it is.
-// `.done` says that the hook then had its own turn at the position, from beginning to end.
+// `.done` says that the hook then read the position once more under its lock, and what was owed at that moment.
 const stall = `--import=data:text/javascript,${encodeURIComponent(`
   import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
-  const { access, readFile, unlink, writeFile } = fs, { STALL: position, MARK: mark } = process.env; let looked = false;
+  const { access, readFile, readdir, unlink, writeFile } = fs, { STALL: position, MARK: mark, DUE: due } = process.env;
+  const there = path => access(path).then(() => true, () => false); let looked = false, owed;
   fs.readFile = async (path, ...rest) => { const found = await readFile(path, ...rest);
-    if (path !== position || looked) return found;
+    if (path !== position) return found;
+    if (looked) { if (await there(position + '.lock')) owed ??= due ? await readdir(due) : []; return found; }
     looked = true; await writeFile(mark + '.seen', '');
-    while (!await access(mark + '.go').then(() => true, () => false)) await new Promise(done => setTimeout(done, 5));
+    while (!await there(mark + '.go')) await new Promise(done => setTimeout(done, 5));
     return found; };
-  fs.unlink = async path => { await unlink(path); if (path === position + '.lock') await writeFile(mark + '.done', ''); };
+  fs.unlink = async path => { await unlink(path);
+    if (owed && path === position + '.lock') await writeFile(mark + '.done', JSON.stringify(owed)); };
   syncBuiltinESMExports();`)}`;
 for (const portable of [false, true]) for (const hook of ['start', 'prompt', 'save', 'save without a size']) test(`a ${hook} that looked just before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 60000 }, async t => {
   const f = await computer(t, { portable }), path = captureCursorPath(f.dataDir, f.session);
@@ -299,18 +302,20 @@ test('making up for the first account leaves the position of the second one', { 
   await f.start('startup', first); await say(f, 'Saved', first);
   const { hostedAccount } = await f.state();
   f.offline = true; await say(f, 'Private', first);
+  const due = join(f.dataDir, 'capture-due'), owes = () => readdir(due), [ofFirst] = await owes();
   // The second account goes on in the same window, so no start drops what the first one owes.
   await until(f, () => f.ask(second), state => state.hostedAccount !== hostedAccount);
   await say(f, 'Next', second, { prompt: false }); f.offline = false;
-  const state = await f.state(), owed = async () => (await readdir(join(f.dataDir, 'capture-due'))).length;
-  assert.equal(await owed(), 2);
+  const state = await f.state();
+  assert.equal((await owes()).length, 2);
   const mark = join(f.workspace.path, 'made-up');
   await writeFile(`${mark}.go`, '');
   await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' },
-    { ...first, NODE_OPTIONS: stall, STALL: captureCursorPath(f.dataDir, f.session), MARK: mark });
-  assert.ok(await there(`${mark}.done`), 'the turn was not settled without a look at the position');
+    { ...first, NODE_OPTIONS: stall, STALL: captureCursorPath(f.dataDir, f.session), MARK: mark, DUE: due });
+  const atThatLook = JSON.parse(await readFile(`${mark}.done`, 'utf8').catch(() => '[]'));
+  assert.ok(atThatLook.includes(ofFirst), 'the turn was not settled before the look at the position');
   // Nothing is owed any more: the first account's turn was looked at, and a start drops what others owe.
-  assert.deepEqual([await f.state(), await owed()], [state, 0]);
+  assert.deepEqual([await f.state(), await owes()], [state, []]);
   await say(f, 'Later', second, { prompt: false });
   assert.deepEqual(wordsOf(f).slice(2), [...next, ...later]);
 });

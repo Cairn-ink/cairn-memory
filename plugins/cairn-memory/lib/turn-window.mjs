@@ -144,8 +144,8 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     const add = (...found) => {
       for (const message of found) {
         messages.push({ ...message, recordOffset, withheld: message.withheld || program || sent.has(message.id) });
-        // Left out with a program's turn, the same words can still open one of the person's own.
-        if (message.role === "user" && !program) sent.add(message.id);
+        // Left out only with a program's turn, the same words can still open one of the person's own.
+        if (message.role === "user" && (!program || message.withheld)) sent.add(message.id);
       }
     };
 

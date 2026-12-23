@@ -1920,7 +1920,7 @@ not reuse of these six.
   transcript ended when the second one took over. When the same conversation is open in
   two windows under two accounts, and the second one takes over while Claude still
   writes an answer in the first, the rest of that answer goes to the second account
-  with its next turn. A save of the first account that only begins after that saves
+  with its next turn. A save of the first account that comes only after that saves
   nothing, and can cost the second account the turn that is running. A turn stays with
   the first account when nothing could note the change: not the start, not the prompt,
   and the save could not read the length of the file.

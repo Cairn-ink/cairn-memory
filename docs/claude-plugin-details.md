@@ -261,8 +261,8 @@ by a hash of the endpoint and token (native Windows from 0.3.14, every system fr
 restart Claude Code under another account and resume a conversation, Cairn goes on from the end of its
 transcript, so your next turn is the first one that the new account gets. If the start hook could not
 record that, for example on a very busy computer, your next message does. If that fails too, the save
-does it, and the turn that is just ending is skipped as well, as far as it is in the transcript by
-then. A hook or save that the first account had already begun by then changes nothing any more.
+does it, and the turn that is just ending is normally skipped as well. A hook or save that the first
+account had already begun by then normally changes nothing any more.
 
 On Linux and macOS, two kinds of text can name no account, and they belong to the first account that
 uses the conversation: turns that a version before 0.3.15 could not save, and what you typed in a
