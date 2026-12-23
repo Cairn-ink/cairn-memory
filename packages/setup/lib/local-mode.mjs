@@ -604,12 +604,12 @@ async function continueLocal(options, selection, context) {
   for (const client of clientNames) if (states[client].changedHome) return refusal('local_client_home_changed', detection, context,
     { client, ...states[client].changedHome });
   if (descriptor?.operation && descriptor.operation.kind !== 'setup') return refusal('local_recovery_required', detection, context);
-  const cutoverPlatform = (context.platform ?? process.platform) === process.platform && ['linux', 'darwin'].includes(process.platform);
-  const legacyInstall = cutoverPlatform && descriptor?.state === 'installed' && descriptor.version === 'cairn-local-installation-v1';
+  const platform = context.platform ?? process.platform, supported = ['linux', 'darwin'].includes(platform);
+  const legacyInstall = supported && platform === process.platform && descriptor?.state === 'installed' && descriptor.version === 'cairn-local-installation-v1';
   const cutoverEligible = legacyInstall && !context.reinstallCapture &&
     (isLegacyCutoverInstaller(descriptor.installerVersion) || await hasDeferredCutover(detection.root, descriptor));
   const database = descriptor?.database.path ?? options.db ?? join(detection.root, 'data/memory.sqlite');
-  const explicit = cutoverPlatform && options.local && !selection.client && context.localFreshRoute !== 'legacy';
+  const explicit = supported && options.local && !selection.client && context.localFreshRoute !== 'legacy';
   const pendingOptOut = descriptor?.operation?.currentOnly === true;
   const reinstall = descriptor?.state === 'uninstalled';
   const unopened = (!descriptor || cutoverEligible || pendingOptOut || reinstall) && await absentCutoverStore(database);
@@ -644,7 +644,7 @@ async function continueLocal(options, selection, context) {
       fresh = { root: detection.root };
     } catch { /* Leave retirement of pre-existing artifacts to explicit confirmation. */ }
   }
-  const finishUpgrade = cutoverPlatform && (!descriptor || optIn || (legacyInstall && !cutoverEligible));
+  const finishUpgrade = (supported && (!descriptor || optIn)) || (legacyInstall && !cutoverEligible);
   if (cutoverEligible) {
     if (unopened || optIn) {
       const result = await setupLocal(options, selection, detection, context,
