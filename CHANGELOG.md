@@ -2,12 +2,15 @@
 
 ## 0.8.0 — 2026-12-26
 
+- **A new Codex version no longer stops automatic saving just because it is new.** Cairn now checks only the parts of Codex that it reads, and saving goes on during the check. Before, any difference in the format of a new Codex version stopped saving until Cairn was updated. If a message contains something that Cairn does not know, that message is left out and the rest of the conversation is still saved. `status` says when a version has not been checked yet.
+- If Codex changes something that Cairn reads, saving stops, and Codex tells you to update Cairn. After the update, conversations that were saved before catch up on the time in between, including what you typed and the replies. If you do not want that, start a new conversation after the update. `status` says how many conversations stopped, and why.
+
+### Local mode
+
 - **A new local installation now starts on the new local engine, in one run of `npx @cairn-ink/memory@latest setup --local`.** Before, setup installed the previous engine first, and you had to run it again and confirm an upgrade. With `--no-capture` or `--client`, a new installation still starts on the previous engine.
 - **If you already use local storage, run `npx @cairn-ink/memory@latest setup --local` once.** If it prints a `local-cutover --confirm` command, run that command too. If you just used Codex, its background program stays open for a short time, so wait a minute or two first. If you try too early, setup now says so.
 - **On the new local engine, the tools now tell your assistant to read your memory before it answers a question about you or an earlier conversation, and before it gives you advice.** Before, Codex in particular often answered without looking, or used a form of reading that leaves out your past conversations. The tools also say how to read, and when no read is needed, such as for writing code. When a read finds nothing, your assistant is asked to read once more, this time in your original conversations, too. Claude Code has the reading tool ready from the start of a conversation.
 - **If you use an OpenAI key and agreed to cards: the text that is sent for a search is now usually your whole message.** If you agreed before this version, setup does not ask you again. Turning off saving does not stop these searches. To stop them, remove `OPENAI_API_KEY` from your tools' environment and restart them.
-- **A new Codex version no longer stops automatic saving just because it is new.** Cairn now checks only the parts of Codex that it reads, and saving goes on during the check. Before, any difference in the format of a new Codex version stopped saving until Cairn was updated. If a message contains something that Cairn does not know, that message is left out and the rest of the conversation is still saved. `status` says when a version has not been checked yet.
-- If Codex changes something that Cairn reads, saving stops, and Codex tells you to update Cairn. After the update, conversations that were saved before catch up on the time in between, including what you typed and the replies. If you do not want that, start a new conversation after the update. `status` says how many conversations stopped, and why.
 - **Fixed: on the new local engine, saving could stop for good in a long conversation, without any message.** It happened after a record with very many small parts, such as the list of tool calls that Claude Code keeps, or a large result of a tool, and after a slash command with a very long text (more than about 32,000 characters). The rest of the conversation is now saved, also in a conversation where saving had already stopped.
 - **On the new local engine, the turn in which your assistant forgets or corrects a memory for you is no longer saved.** Before, your request and the answer were saved, so a search of earlier conversations could still find what you had just forgotten.
 - Fixed: on the new local engine, what a script did in one of your conversations (`claude -p --resume`, `codex exec resume`) was saved when you went on in that conversation. It is now left out, also when the script was stopped half way. Older versions of Codex do not record who started a turn, so there it is still saved.
@@ -19,20 +22,25 @@
 - Fixed: on the new local engine, a lookup right after a save could run out of time and come back without its linked cards, on slower computers and in large stores.
 - Fixed: on the new local engine, `status` called a Codex that was installed with `sudo` unsafe until its first conversation started, and running setup again did not help.
 - Fixed: on the new local engine, when Codex updated itself while a message was waiting to be saved again, that conversation was never saved any further.
+- The new local engine can now include mid-size linked document cards in full instead of showing an excerpt. This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
+
+### Cloud mode
+
 - Fixed: in cloud mode, the first turn of a new Codex conversation was often not saved right after setup, or after Codex updated itself, because Cairn was still checking the Codex program. It is now saved without waiting for the check. And after you run setup, the first conversation no longer says that memory is paused because of an earlier check.
 - Fixed: in cloud mode, a Codex turn could be missed when the disk was slow at the moment the turn ended, or when the turn before it was still being sent. It was saved only if you went on in the same conversation. Saving now finishes in the background.
 - In cloud mode, running setup again to update Cairn now keeps the place where saving stopped. Before, what you said since the last save was skipped. A new sign-in still starts from the present.
 - Fixed: in cloud mode, the first turn after Codex moved a conversation to another file was not saved.
 - On macOS, setup in cloud mode now says how to sign in to the memory tools in Codex.
-- **The new local engine can now include mid-size linked document cards in full instead of showing an excerpt.** This is off by default. To turn it on, add `"--context-read-document-cards", "whole"` yourself at the end of the `args` list of `cairn-local`, then restart the tool. Remove these two entries before you run `setup --local` again or upgrade, and add them back afterwards. If you leave them in place, setup stops before replacing the entry. Your memories are unaffected.
-- Known limits:
-  - Codex still has automatic memory only on Linux and WSL. On macOS and Windows, only the memory tools work in Codex. Claude Code is not affected.
-  - New local engine: once you turn saving off, you cannot turn it back on in this version. The command says so.
-  - New local engine: forgetting with a command in the terminal, or by a subagent, is not recognized, so that turn is still saved. An earlier turn that mentions the memory stays saved, too, for example the one in which your assistant asks whether it should forget it.
-  - New local engine: if a conversation is compacted while your assistant is still working and you close it before the answer is finished, that turn is saved only when you open the conversation again and go on.
-  - After you forget or correct a memory, looking something up in your original conversations often finds nothing once many messages are saved (about 400 or more). Your assistant may then say that memory holds no answer, although the lookup did not finish.
-  - With several thousand items saved, forgetting one can take half a minute to a minute. Your AI may say that Cairn did not respond while it is still working. After that, Cairn needs a little longer before it can search again. Wait two minutes, then ask your AI to search.
-  - If you forgot or corrected a memory before the upgrade, conversations that began before that memory was saved are hidden after the upgrade, and what you say in them later is not saved. New conversations are saved as usual.
+
+### Known limits
+
+- Codex still has automatic memory only on Linux and WSL. On macOS and Windows, only the memory tools work in Codex. Claude Code is not affected.
+- New local engine: once you turn saving off, you cannot turn it back on in this version. The command says so.
+- New local engine: forgetting with a command in the terminal, or by a subagent, is not recognized, so that turn is still saved. An earlier turn that mentions the memory stays saved, too, for example the one in which your assistant asks whether it should forget it.
+- New local engine: if a conversation is compacted while your assistant is still working and you close it before the answer is finished, that turn is saved only when you open the conversation again and go on.
+- After you forget or correct a memory, looking something up in your original conversations often finds nothing once many messages are saved (about 400 or more). Your assistant may then say that memory holds no answer, although the lookup did not finish.
+- With several thousand items saved, forgetting one can take half a minute to a minute. Your AI may say that Cairn did not respond while it is still working. After that, Cairn needs a little longer before it can search again. Wait two minutes, then ask your AI to search.
+- If you forgot or corrected a memory before the upgrade: a conversation that began before that memory was saved, or within half an hour after, can be hidden after the upgrade, and what you say in it later is not saved. Conversations that begin later are saved as usual, so start a new one.
 
 ## 0.3.14 — 2026-12-23: Windows saves the first turn, and saving no longer stops without a word
 
