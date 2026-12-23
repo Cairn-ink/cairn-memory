@@ -131,7 +131,7 @@ function copyCandidates(candidates) {
   });
   const evidence = field(candidates, "passages");
   const passages = evidence === undefined ? undefined : copyList(evidence, copyPassage, 4096);
-  return { client, sessionId, occurredAtMs, passages };
+  return { client, sessionId, occurredAtMs, passages, edit: field(candidates, "edit") === true };
 }
 
 /** @param {Tx} tx @param {Scope} scope @param {boolean} allowNonNullNamespace @param {boolean} [snapshot] */
@@ -197,7 +197,7 @@ export function createSuppressionReads({ textMarks = false, hashSessionKey, allo
     } catch {
       ineligible();
     }
-    const { client, sessionId, occurredAtMs, passages } = copy;
+    const { client, sessionId, occurredAtMs, passages, edit } = copy;
     let digestValues = null;
     if (passages?.length && passages.every(({ digests }) =>
       digests.some(({ alg, label }) => alg === "sha256" && label === undefined))) {
@@ -225,7 +225,7 @@ export function createSuppressionReads({ textMarks = false, hashSessionKey, allo
         if (windows.length * occurredAtMs.length + texts.length * (passages?.length ?? 0) > MAX_COMPARISONS) return null;
         const matchesSession = prepareTrustedIncomingMatcher({ scope: scoped, passages: [], session }, capture);
         const blockedSession = session !== undefined && facts.some(({ stored, prepared }) =>
-          stored.fact.kind === "session" && matchesSession(prepared) !== false);
+          stored.fact.kind === "session" && !(edit && stored.rawOnly) && matchesSession(prepared) !== false);
         const blockedMessages = [];
         for (const [position, time] of occurredAtMs.entries()) {
           const matchesTime = prepareTrustedIncomingMatcher(

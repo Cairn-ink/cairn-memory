@@ -229,11 +229,13 @@ export async function retainedReceipts(query, scope, ids, visibility, options) {
   /** @type {Map<string, Receipt[]>} */
   const receipts = new Map();
   const personal = scope.namespace === null;
-  const facts = visibility.selectedFacts([null]);
-  const texts = facts.filter(({ fact }) => fact.kind === "text");
   const spans = personal ? await readReceiptSpanFacts(query, scope.owner, ids) : [];
-  const rawFacts = [...facts, ...spans];
+  /** @type {StoredFact[] | undefined} */
+  let facts;
   for await (const entries of receiptPages(query, scope.owner, ids)) {
+    facts ??= await visibility.wholeFacts([null]);
+    const texts = facts.filter(({ fact }) => fact.kind === "text");
+    const rawFacts = [...facts, ...spans];
     const page = [...entries].flatMap(([memoryId, list]) => list.map(receipt => ({ memoryId, receipt })));
     const aliases = await conversationSessionBatch(query, scope, page.map(entry => entry.receipt));
     const addresses = page.map(({ receipt: { client, sessionId, messageId } }, position) => ({

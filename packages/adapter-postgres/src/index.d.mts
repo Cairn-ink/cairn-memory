@@ -67,19 +67,21 @@ export type LegacySuppressionRow = {
 } & (
   | { kind: "text"; text_hash: string; text_hmac: string | null; key_id: string | null;
       redaction_version: number; embedding: string; shingles: string[] | null }
-  | { kind: "session"; client: string; session_id: string }
+  | { kind: "session"; client: string; session_id: string; subject_kind?: string | null }
   | { kind: "window"; client: string | null; start_ms: number | string; end_ms: number | string }
 );
 /** Convert a legacy suppression projection into the same fact used by the live read union. */
 export function legacySuppressionToFact(row: LegacySuppressionRow, owner: string): SuppressionFact;
-/** Merge identical evidence at the latest cutoff and return the legacy row IDs for conflicting slots. */
+/** Merge identical evidence at the latest cutoff. Return the legacy row IDs for conflicting slots
+ * and for session rows that one forgotten memory wrote, which have no core fact form. */
 export function legacySuppressionsToFacts(
   rows: readonly (LegacySuppressionRow & { id: string })[], owner: string,
 ): { facts: SuppressionFact[]; uncopyable: string[] };
 type SessionHashOptions = Pick<FactMatchPolicy, "hashSessionKey">;
 export function createPostgresSuppressionStore(
   options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression"> &
-    Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
+    Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> &
+    Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories"> & {
       textMarks?: boolean;
       sessionRefs?: "plain" | "hashed";
       allowNonNullNamespace?: boolean;

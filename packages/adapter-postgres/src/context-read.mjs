@@ -3,7 +3,7 @@ import { copyReadScope, copyRefs, guardOwner, inputText, invalid, pgText } from 
 import { createCaptureProofs } from "./capture-source.mjs";
 import { retainedReceipts } from "./receipt-source.mjs";
 import { visibleRefs, visibleSelection } from "./memory-read.mjs";
-import { visibilityFactReader } from "./memory-visibility.mjs";
+import { rowChecks, visibilityFactReader } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { query, requireLiveRun, runIndexOperation, runOperation } from "./uow.mjs";
 
@@ -133,7 +133,7 @@ export function createPostgresContextReadStore(config) {
       const limit = Math.min(maxPool, depth * poolOverfetch);
       return readWithinDeadline(tx, options, monotonicMs, async (query, run, limitStatement) => {
         if (!tokenizeT1(text).length) return { rows: [], matched: 0 };
-        const readFact = visibilityFactReader(tx, run);
+        const readFact = visibilityFactReader(tx, run, rowChecks(tx));
         const admitted = [];
         /** @type {{ id: string, score: number } | undefined} */
         let after;
@@ -177,7 +177,7 @@ export function createPostgresContextReadStore(config) {
         readSet.namespaces.includes(scope.namespace) ? { type, id, namespace: scope.namespace } : null);
       const references = copyRefs(requested.filter(ref => ref !== null));
       return runOperation(tx, async (query, run) => {
-        const readFact = visibilityFactReader(tx, run);
+        const readFact = visibilityFactReader(tx, run, rowChecks(tx));
         const { rows: visible, visibility } = await visibleSelection(query, selection, references, intent === "history", hashSessionKey, undefined, readFact, textMarks);
         const memories = new Map(visible.map(({ memory }) => [memory.id, memory]));
         const receiptCounts = new Map();

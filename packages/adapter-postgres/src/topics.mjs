@@ -3,10 +3,12 @@ import {
   isErrorCode, memoryGuards, placementOfferState, placementProposal, placementTopic, parseTitleCardSources, planTopicRegroup, uniqueTitleCardSources, titleKey, topicRegroupSnapshot, validHostedTopicId,
 } from "../../core/src/index.mjs";
 import { decodeCursor, encodeCursor, readUnfiledCursor, unfiledPage } from "../../core/src/retrieval/hosted-paging.mjs";
+import { SUPPRESSION_DISTANCE } from "../../core/src/privacy/fact-match.mjs";
 import { MAX_ISLANDS } from "../../core/src/topics/regroup-plan.mjs";
 import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
 import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
+import { factVectorsJson } from "./memory-candidates.mjs";
 import { readVisibility } from "./memory-visibility.mjs";
 import { createRegroupMaskReads, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
@@ -25,6 +27,13 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 const BATCH_LIMIT = 5;
 const TITLE_SOURCE_BATCH = 200;
 const TITLE_RECEIPT_PAGE = 512;
+const PAGE_ROWS = 128;
+// For rows without vectors, which take about a kilobyte each.
+const ACCOUNT_ROWS = 2048;
+// One statement's share of the forgotten vectors, about a megabyte of text.
+const FORGOTTEN_VECTORS = 64;
+// A margin over the matcher's distance, because PostgreSQL adds up single-precision numbers.
+const NEAR_FORGOTTEN_DISTANCE = SUPPRESSION_DISTANCE + 0.001;
 
 const currentPlacementJoin = `
   LEFT JOIN memory_placements p ON p.user_id = m.user_id AND p.memory_id = m.id
@@ -137,32 +146,92 @@ const titleReceiptClients = sourceAddressClientPredicates("r.client", "receipt.c
 
 /** @typedef {Awaited<ReturnType<typeof readVisibility>>} Visibility */
 
-/** @param {Visibility} visibility @param {string} owner @param {any[]} rows */
-async function visibleRows(visibility, owner, rows) {
+/** @param {Visibility} visibility @param {string} owner @param {any[]} rows @param {ReadonlySet<string>} [vectorHidden] */
+async function visibleRows(visibility, owner, rows, vectorHidden) {
   const checked = await visibility.check(rows.map((row) => readCandidate(row, owner)));
-  return rows.filter((_, index) => !checked[index].hidden);
+  return rows.filter((row, index) => !checked[index].hidden && !vectorHidden?.has(row.id));
 }
 
-/** @param {Query} query @param {string} owner @param {Pick<Visibility, "candidateColumns" | "check">} visibility
- * @param {boolean} unfiledOnly @param {boolean} textMarks */
-async function hiddenPersonalMemories(query, owner, visibility, unfiledOnly, textMarks) {
-  const columns = visibility.candidateColumns([null], { textMarks });
+/** Prepare a read that checks many memories. Their vectors do not fit in a small host's memory, so the database picks
+ * the memories whose vectors could match a forgotten one, and the matcher decides on those. The other rows then need
+ * no vector. The memories' own vectors are loaded instead when they are few, or fewer than the forgotten ones.
+ * @param {Query} query @param {string} owner @param {Visibility} visibility @param {boolean} textMarks
+ * @param {string} [filter] @param {readonly unknown[]} [params] What the filter reads, from $2 on. */
+async function accountEvidence(query, owner, visibility, textMarks, filter = "true", params = []) {
+  /** @type {Set<string>} */
+  const vectorHidden = new Set();
+  const withVectors = visibility.candidateColumns([null], { textMarks });
+  const columns = visibility.candidateColumns([null], { textMarks, skipEmbedding: true });
+  if (columns === withVectors) return { columns, vectorHidden };
+  const forgotten = visibility.selectedFacts([null]).filter(({ fact }) =>
+    fact.kind === "text" && fact.mode === "full" && fact.text.embedding != null);
+  const few = Math.max(PAGE_ROWS, forgotten.length);
+  const memories = `m.user_id = $1 AND ${currentMemory("m")} AND ${filter}`;
+  const { rows: [{ many }] } = await query(`SELECT count(*) > ${few} AS many FROM (
+    SELECT 1 FROM memories m WHERE ${memories} LIMIT ${few + 1}) found`, [owner, ...params]);
+  if (!many) return { columns: withVectors, vectorHidden };
+  /** @type {Set<string>} */
+  const near = new Set();
+  for (let start = 0; start < forgotten.length; start += FORGOTTEN_VECTORS) {
+    // The cast reads each stored vector once. The operator alone would read it again for every forgotten one.
+    const { rows } = await query(`WITH forgotten AS MATERIALIZED (
+        SELECT embedding FROM jsonb_to_recordset($${params.length + 2}::jsonb) AS f(embedding vector(1536))
+      )
+      SELECT m.id FROM memories m CROSS JOIN LATERAL (SELECT m.embedding::real[]::vector AS embedding OFFSET 0) v
+      WHERE ${memories} AND m.embedding IS NOT NULL
+        AND EXISTS (SELECT 1 FROM forgotten f WHERE f.embedding IS NULL
+          OR (NULLIF(v.embedding <=> f.embedding, 'NaN'::float8) > ${NEAR_FORGOTTEN_DISTANCE}) IS NOT TRUE)`,
+    [owner, ...params, factVectorsJson(forgotten.slice(start, start + FORGOTTEN_VECTORS))]);
+    for (const { id } of rows) near.add(id);
+  }
+  const ids = [...near];
+  for (let start = 0; start < ids.length; start += PAGE_ROWS) {
+    const { rows } = await query(`SELECT ${withVectors} FROM memories m WHERE m.user_id = $1 AND m.id = ANY($2::text[])`,
+      [owner, ids.slice(start, start + PAGE_ROWS)]);
+    const visible = new Set((await visibleRows(visibility, owner, rows)).map(({ id }) => id));
+    for (const { id } of rows) if (!visible.has(id)) vectorHidden.add(id);
+  }
+  return { columns, vectorHidden };
+}
+
+/** @param {Query} query @param {string} owner @param {Pick<Visibility, "check">} visibility
+ * @param {Awaited<ReturnType<typeof accountEvidence>>} evidence @param {string} filter */
+async function hiddenPersonalMemories(query, owner, visibility, { columns, vectorHidden }, filter) {
   const hidden = [];
-  const batchSize = 2048;
-  const outcomeFilter = unfiledOnly ? "AND " + unfiledMemory : "";
   let after = null;
-  // The shared matcher handles keyed digests, vectors and host session hash policies.
+  // The shared matcher handles keyed digests and host session hash policies.
   // Only evidence required by the live facts leaves SQL, with receipt reads batched too.
   while (true) {
     const { rows } = await query(`SELECT ${columns} FROM memories m
-      WHERE m.user_id = $1 AND ${currentMemory("m")} ${outcomeFilter}
+      WHERE m.user_id = $1 AND ${currentMemory("m")} AND ${filter}
         AND ($2::text IS NULL OR m.id COLLATE "C" > $2)
-      ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after, batchSize]);
+      ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after, ACCOUNT_ROWS]);
     const checked = await visibility.check(rows.map(row => readCandidate(row, owner)));
     for (const [i, entry] of checked.entries()) {
-      if (entry.hidden) hidden.push(rows[i].id);
+      if (entry.hidden || vectorHidden.has(rows[i].id)) hidden.push(rows[i].id);
     }
-    if (rows.length < batchSize) return hidden;
+    if (rows.length < ACCOUNT_ROWS) return hidden;
+    after = rows.at(-1).id;
+  }
+}
+
+/** The IDs of every visible filed memory.
+ * @param {Query} query @param {string} owner @param {Visibility} visibility @param {boolean} textMarks */
+async function visibleFiledMemories(query, owner, visibility, textMarks) {
+  const { columns, vectorHidden } = await accountEvidence(query, owner, visibility, textMarks);
+  /** @type {string[]} */
+  const ids = [];
+  let after = null;
+  while (true) {
+    const { rows } = await query(`
+      SELECT ${columns} FROM memories m ${currentPlacementJoin}
+      WHERE m.user_id = $1 AND ${currentMemory("m")} AND p.status = 'filed'
+        AND ($2::text IS NULL OR m.id COLLATE "C" > $2)
+        AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
+          AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
+      ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after, ACCOUNT_ROWS]);
+    for (const { id } of await visibleRows(visibility, owner, rows, vectorHidden)) ids.push(id);
+    if (rows.length < ACCOUNT_ROWS) return ids;
     after = rows.at(-1).id;
   }
 }
@@ -179,12 +248,14 @@ async function hostedTopicFactParams(query, owner, visibility, unfiledOnly, text
     if (fact.kind === "identity") {
       identities.push({ id: fact.memoryId, through_revision: fact.throughRevision ?? null });
     } else if (fact.kind === "session" && "sessionId" in fact.session) {
-      sessions.push({ client: fact.session.client, session_id: fact.session.sessionId });
+      if (!stored.rawOnly) sessions.push({ client: fact.session.client, session_id: fact.session.sessionId });
     } else {
       residual.add(stored);
     }
   }
-  const hidden = residual.size ? await hiddenPersonalMemories(query, owner, visibility.restrictTo(residual), unfiledOnly, textMarks) : [];
+  const filter = unfiledOnly ? unfiledMemory : "true";
+  const hidden = residual.size ? await hiddenPersonalMemories(query, owner, visibility.restrictTo(residual),
+    await accountEvidence(query, owner, visibility, textMarks, filter), filter) : [];
   return [owner, hidden, JSON.stringify(identities), JSON.stringify(sessions)];
 }
 
@@ -198,7 +269,7 @@ async function hostedTopicFactParams(query, owner, visibility, unfiledOnly, text
 async function filteredPage(load, filter, limit = Infinity, skip = 0, after = null) {
   const items = [];
   while (items.length < limit) {
-    const size = Math.min(128, Math.max(16, skip + limit - items.length));
+    const size = Math.min(PAGE_ROWS, Math.max(16, skip + limit - items.length));
     const { rows } = await load(after, size);
     const visible = await filter(rows);
     items.push(...visible.slice(skip, skip + limit - items.length));
@@ -215,16 +286,18 @@ function visiblePage(visibility, owner, load, limit, skip, after) {
   return filteredPage(load, rows => visibleRows(visibility, owner, rows), limit, skip, after);
 }
 
+const titleSource = `EXISTS (SELECT 1 FROM topic_title_sources s
+        WHERE s.user_id = m.user_id AND s.memory_id = m.id AND s.memory_revision = m.revision
+          AND ($2::text[] IS NULL OR s.topic_id = ANY($2)))`;
+
 /** @param {Query} query @param {string} owner @param {Visibility} visibility @param {boolean} textMarks @param {string[] | null} [topicIds] */
 async function visibleTitleSources(query, owner, visibility, textMarks, topicIds = null) {
-  const columns = visibility.candidateColumns([null], { textMarks });
+  const { columns, vectorHidden } = await accountEvidence(query, owner, visibility, textMarks, titleSource, [topicIds]);
   const { rows } = await query(`
     SELECT ${columns} FROM memories m
     WHERE m.user_id = $1 AND ${currentMemory("m")}
-      AND EXISTS (SELECT 1 FROM topic_title_sources s
-        WHERE s.user_id = m.user_id AND s.memory_id = m.id AND s.memory_revision = m.revision
-          AND ($2::text[] IS NULL OR s.topic_id = ANY($2)))`, [owner, topicIds]);
-  return (await visibleRows(visibility, owner, rows)).map(({ id }) => id);
+      AND ${titleSource}`, [owner, topicIds]);
+  return (await visibleRows(visibility, owner, rows, vectorHidden)).map(({ id }) => id);
 }
 
 /** The read-only transaction can reuse the same title-source proof for every catalog page.
@@ -239,7 +312,7 @@ async function visibleTitleTopics(query, owner, visibility, maskSources, textMar
       WHERE s.user_id = $1 GROUP BY s.topic_id HAVING bool_and(m.id IS NOT NULL)`, [owner]);
     return rows.map(({ topic_id }) => topic_id);
   }
-  const columns = visibility.candidateColumns([null], { textMarks });
+  const { columns, vectorHidden } = await accountEvidence(query, owner, visibility, textMarks, titleSource, [null]);
   const { rows } = await query(`SELECT s.topic_id, candidate.* FROM topic_title_sources s
     LEFT JOIN (
       SELECT ${columns} FROM memories m WHERE m.user_id = $1 AND ${currentMemory("m")}
@@ -249,7 +322,7 @@ async function visibleTitleTopics(query, owner, visibility, maskSources, textMar
   const entries = new Map();
   for (const row of rows) if (row.id !== null && !entries.has(row.id)) entries.set(row.id, readCandidate(row, owner));
   const hidden = new Set((await visibility.check([...entries.values()], false, new Set()))
-    .filter(entry => entry.hidden).map(({ memory }) => memory.id));
+    .filter(({ hidden, memory }) => hidden || vectorHidden.has(memory.id)).map(({ memory }) => memory.id));
   const visible = new Set(await maskSources([...entries.keys()].filter(id => !hidden.has(id))));
   const approved = new Set(), blocked = new Set();
   for (const { topic_id, id } of rows) {
@@ -794,18 +867,11 @@ export function createPostgresTopicStore({
       return { snapshot: topicRegroupSnapshot(indexRevision, [], new Map(), new Map()), delivered, frozen, protectedTopics, storedKeys: new Map() };
     }
 
-    const columns = visibility.candidateColumns([null], { textMarks });
-    const members = await visiblePage(visibility, owner, (after, size) => query(`
-      SELECT ${columns} FROM memories m ${currentPlacementJoin}
-      WHERE m.user_id = $1 AND ${currentMemory("m")} AND p.status = 'filed'
-        AND ($2::text IS NULL OR m.id COLLATE "C" > $2)
-        AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
-          AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
-      ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
+    const members = await visibleFiledMemories(query, owner, visibility, textMarks);
     const sourceSet = new Set(check ? originalIds : []);
     const extraHidden = check && await hiddenReceiptMemories(query, owner,
-      members.flatMap(({ id }) => sourceSet.has(id) ? [] : [id]), check, true);
-    const hiddenMembers = new Set(check ? members.flatMap(({ id }) =>
+      members.flatMap(id => sourceSet.has(id) ? [] : [id]), check, true);
+    const hiddenMembers = new Set(check ? members.flatMap(id =>
       hiddenSources?.has(id) || extraHidden?.has(id) ? [id] : []) : []);
     /** @type {Set<string>} */
     const skipped = new Set();
@@ -826,7 +892,7 @@ export function createPostgresTopicStore({
         UNION ALL
         SELECT ct.topic_id, count(*) FROM card_topics ct ${currentCardMemberJoin}
         WHERE ct.user_id = $1 AND ct.card_id = ANY($3::text[]) GROUP BY ct.topic_id
-      ) AS counts GROUP BY topic_id`, [owner, members.flatMap(({ id }) => hiddenMembers.has(id) ? [] : [id]), cards.map(row => row.id)]);
+      ) AS counts GROUP BY topic_id`, [owner, members.filter(id => !hiddenMembers.has(id)), cards.map(row => row.id)]);
     const counts = new Map(memberCounts.map(({ topic_id, count }) => [topic_id, Number(count)]));
     const originalCounts = skipped.size || hiddenMembers.size ? new Map(counts) : counts;
     if (hiddenMembers.size) {
@@ -1293,20 +1359,12 @@ export function createPostgresTopicStore({
           : await readPage(query, owner, "list", level ?? null, limit, cursor, run);
         const after = "after" in page ? page.after : null;
         const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
-        const columns = visibility.candidateColumns([null], { textMarks });
-        const members = await visiblePage(visibility, owner, (after, size) => query(`
-          SELECT ${columns} FROM memories m ${currentPlacementJoin}
-          WHERE m.user_id = $1 AND ${currentMemory("m")} AND p.status = 'filed'
-            AND ($2::text IS NULL OR m.id COLLATE "C" > $2)
-            AND EXISTS (SELECT 1 FROM memory_topics mt WHERE mt.user_id = m.user_id
-              AND mt.memory_id = m.id AND mt.memory_revision = m.revision)
-          ORDER BY m.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]));
-        const memberIds = members.map(({ id }) => id);
+        const memberIds = await visibleFiledMemories(query, owner, visibility, textMarks);
         const hidden = await topicReceiptMask(query, owner, visibility)?.(memberIds);
         const hiddenIds = hidden ? [...hidden] : [];
         // Regular lists retain the topic shell. Hosted lists require a positive visible member count.
         if ("finish" in page || !readFileableCards) {
-          if (!members.length) return { items: [], nextCursor: null };
+          if (!memberIds.length) return { items: [], nextCursor: null };
           const byTopic = hosted && tx.readOnly;
           const sources = byTopic ? await deliveredTitleTopics(query, owner, visibility) :
             await deliveredTitleSources(query, owner, visibility);
@@ -1362,7 +1420,7 @@ export function createPostgresTopicStore({
               WHERE (ct.user_id, ct.card_id, ct.content_hash) = (c.user_id, c.id, c.content_hash) AND p.status = 'filed')
           ORDER BY c.id COLLATE "C" LIMIT $3`, [owner, after?.id ?? null, size]),
         rows => visibleCardRows(query, owner, rows));
-        if (!members.length && !cards.length) return { items: [], nextCursor: null };
+        if (!memberIds.length && !cards.length) return { items: [], nextCursor: null };
         const sources = await deliveredTitleSources(query, owner, visibility);
         const cardProofs = await visibleCardProofs(query, owner);
         const { rows } = await query(`
