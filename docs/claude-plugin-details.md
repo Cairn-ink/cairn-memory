@@ -87,10 +87,11 @@ items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`
   development.
 - Content-free telemetry can be disabled in plugin configuration. Its schema accepts only event
   name, plugin version, platform, and a random installation id.
-- Context-read asks the service for a compact set of memories first when the service supports it
-  and falls back to plain recall when needed. It is on by default. Set `context_read` to `false`
-  in the plugin configuration and the plugin will skip all reads and writes of its context-read
-  state file. Recall then behaves as in earlier versions.
+- Context-read asks the service for a compact set of memories first when the service supports it,
+  and falls back to plain recall when needed. Where the service offers them, short excerpts from
+  your saved conversations come with the memories. It is on by default. Set `context_read` to
+  `false` in the plugin configuration and the plugin will skip all reads and writes of its
+  context-read state file. Recall then behaves as in earlier versions.
 
 The optional context-read state file introduces a new way for the hook to stall. A read of that
 file can block on a network home directory when another client holds a lock, or in a files-on-demand

@@ -47,7 +47,7 @@
     "context_read": {
       "type": "boolean",
       "title": "Compact memory recall",
-      "description": "Ask the service for compact memories before falling back to plain recall.",
+      "description": "Ask the service for compact memories and, where it offers them, short excerpts from your saved conversations. Falls back to plain recall.",
       "default": true
     },
     "pairing_record": {
