@@ -57,6 +57,7 @@ jobs:
         run: bash probe/checks/run-list.sh source probe/checks/${{ matrix.list }}.txt 1 1
   qualifications:
     name: ${{ matrix.check }} (${{ matrix.node }})
+    if: github.ref_name == 'ci/mac-codex-more'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:
