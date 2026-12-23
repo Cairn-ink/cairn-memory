@@ -18,7 +18,7 @@ writeFileSync(join(codexHome, 'hooks.json'), JSON.stringify({ hooks }, null, 2),
 const env = { ...Object.fromEntries(['SHELL', 'TMPDIR', 'PROBE_BETWEEN'].filter(name => process.env[name]).map(name => [name, process.env[name]])), HOME: home, CODEX_HOME: codexHome, PATH: [process.env.PROBE_FIRST, dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter), LANG: 'en_US.UTF-8', TERM: 'xterm-256color', PROBE_ROOT: root };
 const facts = () => existsSync(out) ? readFileSync(out, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
 const prompt = (extra.find(value => value.startsWith('prompt=')) ?? 'prompt=Synthetic question one.').slice(7), options = extra.filter(value => !value.startsWith('prompt='));
-const command = mode === 'exec' ? [codex, ...options, 'exec', '--dangerously-bypass-hook-trust', '--skip-git-repo-check', prompt] :
+const command = mode === 'exec' || mode === 'e' ? [codex, ...options, mode, '--dangerously-bypass-hook-trust', '--skip-git-repo-check', prompt] :
   mode === 'resume' ? [codex, ...options, 'exec', '--dangerously-bypass-hook-trust', '--skip-git-repo-check', 'resume', '--last', prompt] :
   [process.env.PROBE_PYTHON ?? 'python3', join(here, 'screen.py'), out, codex, ...options, '--dangerously-bypass-hook-trust', prompt];
 const t = performance.now(), child = spawn(command[0], command.slice(1), { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });

@@ -11,18 +11,22 @@ const PS='/bin/ps', LSOF='/usr/sbin/lsof';
 // npm, the editor extension and Codex's own server name the file codex. A
 // Homebrew install keeps the name of the release.
 const program = path => /^codex(?:-(?:aarch64|x86_64)-apple-darwin)?$/u.test(basename(path));
+// File names in any language, dates in one format.
 const run = (file,args) => new Promise((resolve,reject)=>{
-  execFile(file,args,{cwd:'/',env:{LC_ALL:'C'},timeout:2000,killSignal:'SIGKILL',maxBuffer:4194304,encoding:'utf8'},
+  execFile(file,args,{cwd:'/',env:{LC_CTYPE:'en_US.UTF-8',LC_TIME:'C'},timeout:2000,killSignal:'SIGKILL',maxBuffer:4194304,encoding:'utf8'},
     (error,output)=>error?reject(new Error('process_list_unavailable')):resolve(output));
 });
 const START=String.raw`(\w{3} +\w{3} +\d+ +[\d:]{8} +\d{4})`;
 const rows = (output,pattern) => output.split('\n').map(line=>pattern.exec(line)).filter(Boolean);
 
 // ps joins the arguments with spaces, so a value with a space in it looks like
-// more words. Only these options take such a value.
+// more words. Only a path or a setting can hold such a value, and of the
+// settings those with one word, a number or a switch cannot.
 const VALUES=new Set(['-c','--config','--enable','--disable','-m','--model','-p','--profile','-C','--cd','-i','--image',
-  '-a','--ask-for-approval','-s','--sandbox','--local-provider','--add-dir']);
+  '-a','--ask-for-approval','-s','--sandbox','--local-provider','--add-dir','--remote','--remote-auth-token-env','--env']);
 const LOOSE=/^(?:-[cCi]|--config|--cd|--add-dir|--image)(?:=|$)|^-[cCi]./u;
+const SETTING=/^(?:-c|--config)=?/u;
+const ONE_WORD=/^(?:(?:model|model_provider|model_reasoning_effort|model_reasoning_summary|model_verbosity|approval_policy|sandbox_mode|service_tier|web_search)=(?:"[^"]*"|'[^']*'|[^"'\s]+)|[\w.-]+=(?:true|false|\d+))$/u;
 const automation = word => word==='exec' || word==='e';
 /** The first word that is no option, and whether a run by a program can hide behind an unclear value. */
 export function joinedCommand(text) {
@@ -33,7 +37,8 @@ export function joinedCommand(text) {
     const unclear = () => loose && words.slice(index).some(automation);
     if(word==='--')return {command:undefined,unclear:unclear()};
     if(!word.startsWith('-'))return {command:word,unclear:!automation(word) && unclear()};
-    loose ||= LOOSE.test(word);
+    const setting=SETTING.exec(word);
+    loose ||= LOOSE.test(word) && !(setting && ONE_WORD.test(word.slice(setting[0].length) || (words[index+1] ?? '')));
     if(VALUES.has(word))index++;
   }
   return {command:undefined,unclear:false};
