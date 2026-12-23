@@ -21,7 +21,7 @@ const action = process.argv[2] ?? "status";
 const usedWithToken = ["start", "start-boundary"].includes(action) && isAbsolute(process.env.CLAUDE_PLUGIN_DATA ?? "") &&
   ["project-key", "sessions"].every((name) => existsSync(join(process.env.CLAUDE_PLUGIN_DATA, name)));
 const automaticMemoryOn = action === "start"
-  ? migrateAutomaticMemory(process.env)
+  ? migrateAutomaticMemory(process.env, { usedWithToken })
   : automaticMemoryEnabled(process.env);
 const automaticOffMarker = (root) => root && isAbsolute(root) ? join(root, "automatic-memory-off") : undefined;
 if (action === "start") {

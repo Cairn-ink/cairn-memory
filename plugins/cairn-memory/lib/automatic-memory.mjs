@@ -10,14 +10,18 @@
 // off.
 //
 // The records are empty directories under the plugin data directory, so no
-// file is opened. "automatic-memory-migrated" says the one-time step is done.
+// file is opened. "automatic-memory-migrated" says the one-time step is done,
+// or was never needed because the option was already on at a session start.
 // "automatic-memory-pending" says a save failed and the next start retries it.
 // An install that first started at 0.3.13 already has the
 // "automatic-memory-off" marker that the start hook leaves while the option is
-// off, and is never moved.
+// off, and is never moved. The marker alone does not say so: an update that
+// found no token leaves it too, because signing out of Claude Code removes the
+// token. The caller tells them apart: usedWithToken says that a save or recall
+// ran here with a token.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 const ON = /^(?:1|true|yes|on)$/i;
@@ -37,10 +41,35 @@ export function automaticMemoryEnabled(env = process.env) {
   return ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false");
 }
 
+// The path of the program that runs this session. Claude Code gives its hooks
+// only its process number.
+let ownProgram;
+function sessionProgram(env, timeout) {
+  if (ownProgram !== undefined) return ownProgram;
+  ownProgram = "";
+  const pid = env.CLAUDE_PID ?? "";
+  if (!/^[1-9]\d{0,9}$/.test(pid)) return ownProgram;
+  if (process.platform === "linux") {
+    try { ownProgram = readlinkSync(`/proc/${pid}/exe`); } catch { /* It has no such program. */ }
+    return ownProgram;
+  }
+  const windows = process.platform === "win32";
+  const asked = windows ? spawnSync(join(env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+    // Base64, because a console garbles a folder name in another script.
+    ["-NoProfile", "-NonInteractive", "-Command",
+      `[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((Get-Process -Id ${pid}).Path))`],
+    { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout, windowsHide: true }) :
+    spawnSync("/bin/ps", ["-ww", "-o", "comm=", "-p", pid],
+      { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout });
+  const said = asked.status === 0 ? asked.stdout.trim() : "";
+  ownProgram = windows ? Buffer.from(said, "base64").toString("utf8") : said;
+  return ownProgram;
+}
+
 function runClaude(env, args, input, timeout) {
   const childEnv = { ...env };
   delete childEnv.CLAUDE_PLUGIN_OPTION_API_TOKEN;
-  return spawnSync("claude", args, {
+  const options = {
     input,
     env: childEnv,
     stdio: ["pipe", "pipe", "ignore"],
@@ -48,8 +77,15 @@ function runClaude(env, args, input, timeout) {
     maxBuffer: 1024 * 1024,
     timeout,
     windowsHide: true,
-    shell: process.platform === "win32",
-  });
+  };
+  const result = spawnSync("claude", args, { ...options, shell: process.platform === "win32" });
+  if (!result.error && result.status === 0) return result;
+  // The editor extension and the desktop app bring their own Claude Code and
+  // put no claude command on the search path. The session's own program can do
+  // it. It runs in the plugin's data folder: a program that is not Claude Code
+  // but Node would otherwise look for a script of that name in the project.
+  const program = sessionProgram(childEnv, timeout);
+  return isAbsolute(program) ? spawnSync(program, args, { ...options, cwd: dataRoot(env) }) : result;
 }
 
 const samePath = (a, b) => {
@@ -90,14 +126,20 @@ function saveOptionOn(env, timeout) {
 // Runs at session start. Returns whether automatic memory is on for this
 // session, which is the option Claude Code passed in: a value saved here
 // applies from the next start.
-export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn, timeout = 30_000 } = {}) {
+export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn, timeout = 30_000, usedWithToken = false } = {}) {
   const optionOn = automaticMemoryEnabled(env);
   const root = dataRoot(env);
   if (!root) return optionOn;
   try {
-    if (optionOn || existsSync(migratedRecord(root))) return optionOn;
+    if (existsSync(migratedRecord(root))) return optionOn;
+    if (optionOn) {
+      // Whoever has it on has chosen. Turning it off later is final, however
+      // Claude Code stores that.
+      mkdirSync(migratedRecord(root), { recursive: true, mode: 0o700 });
+      return true;
+    }
     if (!env.CLAUDE_PLUGIN_OPTION_API_TOKEN) return false;
-    if (existsSync(offMarker(root)) && !existsSync(pendingRecord(root))) return false;
+    if (existsSync(offMarker(root)) && !existsSync(pendingRecord(root)) && !usedWithToken) return false;
     const outcome = save(env, timeout);
     if (outcome === "failed") {
       mkdirSync(pendingRecord(root), { recursive: true, mode: 0o700 });
@@ -107,7 +149,7 @@ export function migrateAutomaticMemory(env = process.env, { save = saveOptionOn,
     rmSync(pendingRecord(root), { recursive: true, force: true });
     return false;
   } catch {
-    return false;
+    return optionOn;
   }
 }
 
