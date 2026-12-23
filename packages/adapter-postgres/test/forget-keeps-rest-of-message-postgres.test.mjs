@@ -38,8 +38,8 @@ before(async () => {
 after(async () => { for (const cleanup of cleanups.reverse()) await cleanup(); });
 
 /** An owner whose conversations became `memories`: [text, the ids of the messages it cites]. */
-async function open({ keyed = true, near = [] } = {}) {
-  const { owner, storage } = await raceFixture(pool, uow, keyed, { keepSiblingMemories: true });
+async function open({ keyed = true, near = [], siblings = true } = {}) {
+  const { owner, storage } = await raceFixture(pool, uow, keyed, siblings ? { keepSiblingMemories: true } : {});
   const scope = { owner, namespace: null };
   let extracted = [], events = 0;
   const service = createMemoryService({
@@ -92,6 +92,10 @@ async function open({ keyed = true, near = [] } = {}) {
       WHERE r.user_id = $1 AND m.text = $2 AND r.forgotten_at IS NULL`, text),
     denied: () => texts("SELECT message_id AS text FROM core_forgotten_sources WHERE user_id = $1"),
     raw: () => texts("SELECT message_id AS text FROM raw_messages WHERE user_id = $1"),
+    /** The messages of which the ledger of captured parts still has the text. */
+    copies: () => texts(`SELECT message ->> 'id' AS text FROM capture_events, jsonb_array_elements(raw_request -> 'messages') message
+      WHERE user_id = $1 AND message ->> 'content' <> ''`),
+    withdrawn: () => texts("SELECT message_id AS text FROM core_memory_receipts WHERE user_id = $1 AND forgotten_at IS NOT NULL"),
   };
   return f;
 }
@@ -163,6 +167,54 @@ for (const [name, ask, answer, next, other] of [
     assert.deepEqual(await f.sources(other), ["q2", "q3", "r2"]);
   });
 }
+
+// A memory tells in other words what the person said. Only the message itself shows that they said it again elsewhere.
+const allergic = "I am allergic to peanuts.", avoids = "The user avoids peanuts.", menu = "The menu changes in May.";
+for (const [name, { said = allergic, again = said, memory = avoids, times = 1, role = "user", siblings, change }, gone] of [
+  ["word for word", {}, true],
+  ["in capitals and with other spaces", { again: "I am  ALLERGIC to peanuts. " }, true],
+  ["word for word, in Chinese", { said: "我對花生過敏。", memory: "使用者不能吃花生。" }, true],
+  ["and the memory has another form of the word", { said: "I'm allergic to them.", memory: "The user has an allergy." }, true],
+  ["and the memory is in another language", { said: "我對花生過敏。" }, true],
+  ["in eight conversations", { times: 8 }, true],
+  ["in a message that was corrected to it", { again: "I am allergic to pea nuts.", change: `INSERT INTO core_raw_applied_text (user_id, raw_id, client, session_id,
+    message_id, applied_text, applied_hash, version) SELECT user_id, id, client, session_id, message_id, '${allergic}', 'x', 1 FROM raw_messages` }, true],
+  ["in a message of which only the capture copy is left", { change: "DELETE FROM raw_messages" }, true],
+  ["in other words", { again: "I am allergic to peanuts, as I said." }, false],
+  ["and it answers anything", { said: "Yes, please go ahead and do it the way you said.", memory: "The user wants it done the way they said." }, false],
+  ["and it answers anything, in Chinese", { said: "好，就照你說的做，請繼續。", memory: "使用者決定繼續照醫生說的做。" }, false],
+  ["and it answers anything, and the memory is in another language", { said: "好，就照你說的做。" }, false],
+  ["and the assistant said it, both times", { role: "assistant" }, false],
+  ["and the host has not asked for this", { siblings: false }, false],
+]) for (const keyed of gone ? [true, false] : [true]) {
+  test(`what the forgotten memory was made from, said again ${name}, ${keyed ? "keyed" : "keyless"}: that text ${gone ? "goes" : "stays"}`, dbTest, async () => {
+    const f = await open({ keyed, siblings }), ids = Array.from({ length: times }, (_, at) => `b${at}`);
+    const part = (id, content) => [{ id, content, role }];
+    assert.equal(await f.say("first", part("a0", said), [memory, ["a0"]]), "done");
+    for (const id of ids) assert.equal(await f.say(`later-${id}`, part(id, again), ...(id === "b0" ? [[menu, ["b0"]]] : [])), "done");
+    assert.deepEqual(await f.raw(), ["a0", ...ids].sort());
+    if (change) await pool.query(`${change} WHERE user_id = $1 AND message_id = 'b0'`, [f.owner]);
+    assert.equal(await f.forget(memory), "forgotten");
+    // A repeat counts as forgotten with the memory. It is not denied, so a memory that cites it stays.
+    const left = gone ? [] : ids;
+    assert.deepEqual([await f.raw(), await f.copies(), await f.denied(), await f.shown()], [left, left, [], [menu]]);
+    assert.deepEqual(await f.withdrawn(), ["a0", ...(gone ? ids : [])]);
+
+    // The client sends the same part again. Neither the text nor a memory of it comes back.
+    if (gone) await f.say("later-b0", part("b0", again), [memory, ["b0"]]);
+    assert.deepEqual([await f.raw(), await f.copies(), await f.shown()], [left, left, [menu]]);
+  });
+}
+
+test("three decisions that were agreed to in the same words: the other two keep their memories and texts", dbTest, async () => {
+  const f = await open(), decisions = ["店名叫小日子。", "電子報改用 Resend 寄。", "開幕派對訂在三月。"];
+  for (const [at, memory] of decisions.entries()) {
+    assert.equal(await f.say(`talk-${at}`, [ai(`r${at}`, `要不要這樣決定：${memory}`), you(`q${at}`, "好，就照你說的做。")], [memory, [`r${at}`, `q${at}`]]), "done");
+  }
+  assert.equal(await f.forget(decisions[1]), "forgotten");
+  assert.deepEqual(await f.shown(), [decisions[0], decisions[2]].sort());
+  assert.deepEqual(await f.raw(), ["q0", "q2", "r0", "r2"]);
+});
 
 // An explicit save can be stored under "mcp" and cited through the client it came from, or the other way round.
 // Two other clients with the same address are not the same save.
