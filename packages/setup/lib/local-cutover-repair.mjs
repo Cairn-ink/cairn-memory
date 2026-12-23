@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { AuthError, SetupError } from './errors.mjs';
+import { SetupError } from './errors.mjs';
 import { observedVector, registerClaude } from './local-claude.mjs';
 import { registerCodex } from './local-codex.mjs';
 import { clientReceipt, readDescriptor, sameVector, withLocalLock, writeDescriptor } from './local-descriptor.mjs';
@@ -74,8 +74,6 @@ export async function repairActiveLocal(options, selection, detection, context, 
     // Only existing registrations must move together behind the repair fence.
     const repairing = switchGeneration ? clients.filter(client => current.clients[client]) : selected;
     const additions = switchGeneration ? selected.filter(client => !current.clients[client]) : [];
-    // Until here, Ctrl-C leaves everything as it was.
-    if (context.signal?.aborted) throw new AuthError('interrupted');
     if (switchGeneration) {
       for (const client of repairing) {
         if (!states[client].available || states[client].localUnknown) throw recovery();

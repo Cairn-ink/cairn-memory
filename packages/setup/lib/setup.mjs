@@ -552,10 +552,11 @@ export async function main(argv, {
       if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
         if (!progress.localCutover) write(t('local_data_kept'));
         write.literal(progress.localUninstallCommand);
-      } else if (signal.aborted) {
-        // The same command: without its options it could turn saving on.
+      } else if (error.code === 130 && progress.localAction === 'setup') {
+        // Without these options, setup could turn saving on. The others are recorded already.
+        const kept = argv.filter((word, index) => ['--no-capture', '--client'].includes(word) || argv[index - 1] === '--client');
         write(t('recovery_local_setup'));
-        write.literal(['npx @cairn-ink/memory', ...argv.map(word => /^[\w./=-]+$/u.test(word) ? word : shellArgument(word))].join(' '));
+        write.literal(['npx @cairn-ink/memory setup --local', ...kept].join(' '));
       } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {
         write(t('phase_details', { phase: 'local engine', code: params.exitCode ?? params.spawnError ?? 'unknown' }));

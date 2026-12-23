@@ -105,10 +105,11 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
     { privateRead, privateWrite }] = await Promise.all(['lock', 'settings', 'files', 'binding', 'state'].map(cutoverImport));
   // A hook keeps this lock while it saves, and other hooks can wait for it first.
   const turn = async work => {
+    // Ctrl-C ends only this wait. With a free lock, setup finishes the change that it has begun.
+    const wait = context.signal?.aborted ? {} : { timeoutMs: 45000, signal: context.signal };
     const notice = setTimeout(() => context.write(context.t('local_saving_wait', { client: caption(client) })), 2000);
     try {
-      return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); },
-        { timeoutMs: 45000, signal: context.signal });
+      return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); }, wait);
     } catch (error) {
       if (context.signal?.aborted) throw new AuthError('interrupted');
       throw error.message === 'state_busy' ? new SetupError('local_saving_busy', 2, { client: caption(client) }) : error;

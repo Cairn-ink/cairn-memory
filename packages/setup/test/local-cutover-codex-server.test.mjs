@@ -32,14 +32,14 @@ const run = (f, args, entry = installer) => {
   return { status, output: stdout + stderr };
 };
 // Presses Ctrl-C when the command says that it waits.
-const interrupted = async (f, args) => {
+const interrupted = async (f, args, when = 'to finish saving the current message') => {
   assertFixtureClients(f.env, f.parent);
   const child = spawn(process.execPath, ['--import', f.preload, installer, ...args, '--lang', 'en'],
     { env: f.env, cwd: f.parent, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000, killSignal: 'SIGKILL' });
   let output = '', pressed;
   for (const stream of [child.stdout, child.stderr]) stream.on('data', text => {
     output += text;
-    if (pressed || !output.includes('to finish saving the current message')) return;
+    if (pressed || !output.includes(when)) return;
     pressed = performance.now();
     child.kill('SIGINT');
   });
@@ -313,7 +313,7 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     assert.ok(seconds < 20, `setup went on for ${seconds} seconds`);
     assert.match(output, /^Cancelled\.$/mu);
     assert.match(output, unsaved('Claude Code and Codex'));
-    assert.ok(output.includes(`\nnpx @cairn-ink/memory ${args.join(' ')} --lang en\n`), output);
+    assert.ok(output.includes(`\nnpx @cairn-ink/memory ${args.join(' ')}\n`), output);
     assert.equal(existsSync(join(f.root, '.setup.lock')), false);
   }
   // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
@@ -334,6 +334,12 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   assert.match(ok(f, setup), /Claude Code local capture: on[^]*Codex local capture: on/u);
   assert.equal(existsSync(change), false);
   ok(f, ['uninstall', '--local', '--client', 'claude', '--yes']);
+  // Ctrl-C before the wait does not leave a change half done when nobody saves.
+  writeFileSync(change, JSON.stringify({ version: 1, from: migration.targetEngineId, to: migration.targetEngineId }), { mode: 0o600 });
+  const early = await interrupted(f, [...setup, '--client', 'codex'], 'connected to local memory');
+  assert.equal(early.status, 0, early.output);
+  assert.match(early.output, /Codex local capture: on/u);
+  assert.equal(existsSync(change), false);
   writeFileSync(settingsLock, '', { mode: 0o600 });
   const locked = run(f, setup);
   unlinkSync(settingsLock);
