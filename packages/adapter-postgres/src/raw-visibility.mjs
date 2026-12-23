@@ -250,6 +250,8 @@ function rawFactVerdict(scope, facts, { hashSessionKey, fingerprintKeys, throwOn
                 passageShingles(text, key, HOSTED_FINGERPRINT_LABELS);
               return recover ? sign.catch(() => null) : sign;
             }))).filter(value => value !== null);
+            // Core checks a list that cannot change once, not again for every fact.
+            values.forEach(Object.freeze);
             shingles.set(key.id, values);
           }
           for (const shingles of values) {

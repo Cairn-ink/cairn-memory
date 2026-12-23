@@ -185,9 +185,19 @@ const isHex = (value) => typeof value === "string" && /^[0-9a-f]+$/u.test(value)
 /** @param {unknown} value */
 const isKeyId = (value) => typeof value === "string" && value.length > 0;
 
+/** The set of each frozen list, or null for a list with something else in it. One text is compared with every forgotten
+ * fact, so the same lists come back again and again. Only a frozen list is sure to hold the same the next time.
+ * @type {WeakMap<object, Set<string> | null>} */
+const frozenShingles = new WeakMap();
+
 /** @param {unknown} shingles @returns {Set<string> | null} */
 function shingleSet(shingles) {
-  return Array.isArray(shingles) && shingles.every(isHex) ? new Set(shingles) : null;
+  if (!Array.isArray(shingles)) return null;
+  const known = frozenShingles.get(shingles);
+  if (known !== undefined) return known;
+  const set = shingles.every(isHex) ? new Set(shingles) : null;
+  if (Object.isFrozen(shingles)) frozenShingles.set(shingles, set);
+  return set;
 }
 
 /** @typedef {{ reference: Set<string> | null; candidate: (shingles: unknown) => Set<string> | null }} PreparedShingles */
@@ -313,18 +323,16 @@ function compareShingles(passage, reference, threshold, checkContainment, contai
     passage.retainedShingles.find(evidence => evidence.keyId === reference.keyId);
   const candidate = retained || passage;
   if (!Array.isArray(candidate.shingles) || !Array.isArray(reference.shingles)) return "ineligible";
-  const candidateSet = prepared?.candidate(candidate.shingles);
-  const referenceSet = prepared?.reference;
-  if (prepared ? !candidateSet || !referenceSet :
-    !candidate.shingles.every(isHex) || !reference.shingles.every(isHex)) return "ineligible";
+  const shingles = prepared ? prepared.candidate(candidate.shingles) : shingleSet(candidate.shingles);
+  const referenceSet = prepared ? prepared.reference : shingleSet(reference.shingles);
+  if (!shingles || !referenceSet) return "ineligible";
   if (!isKeyId(candidate.keyId) || !isKeyId(reference.keyId)) return "ineligible";
   if (!checkContainment) return false;
   if ((!retained && containmentKeyUnavailable) || reference.keyId !== candidate.keyId) return "ineligible";
   if (candidate.shingles.length === 0 || reference.shingles.length === 0) return false;
 
-  const shingles = candidateSet ?? new Set(candidate.shingles);
   let shared = 0;
-  if (referenceSet && referenceSet.size === reference.shingles.length && shingles.size < referenceSet.size) {
+  if (referenceSet.size === reference.shingles.length && shingles.size < referenceSet.size) {
     for (const shingle of shingles) if (referenceSet.has(shingle)) shared++;
   } else {
     // Historical facts can repeat a shingle. Each occurrence counts toward containment.
