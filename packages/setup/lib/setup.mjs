@@ -556,7 +556,10 @@ export async function main(argv, {
       } else if (error.code === 130 && progress.localAction === 'repair') {
         // A shorter command could connect another tool or turn its saving on.
         write(t('local_setup_repeat'));
-      } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
+      } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) {
+        if (argv.includes('--no-capture')) write(t('local_setup_repeat'));
+        else writeLocalResume(write, t);
+      }
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {
         write(t('phase_details', { phase: 'local engine', code: params.exitCode ?? params.spawnError ?? 'unknown' }));
         for (const stream of ['stdout', 'stderr']) if (params[stream]) write.literal(params[stream].trimEnd());

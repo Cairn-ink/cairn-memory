@@ -389,6 +389,15 @@ test('a tool that waits for its own command does not stop the upgrade', slow, as
   assert.doesNotMatch(confirmed, /Codex local capture: on/u);
 });
 
+test('after a failed setup without saving, the command to repeat is the same one', slow, t => {
+  const f = fixture(t, { claude: true });
+  writeFileSync(join(f.parent, 'stage-previous-engine.mjs'), 'process.exit(1);\n');
+  const { status, output } = run(f, [...setup, '--no-capture']);
+  assert.notEqual(status, 0, output);
+  assert.match(output, /^Setup is incomplete\. Run the same command again to continue\.$/mu);
+  assert.doesNotMatch(output, /^npx @cairn-ink\/memory setup --local$/mu);
+});
+
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {
   const f = fixture(t, { claude: true });
   startServer(f, 'first', '0.162.0');
