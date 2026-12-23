@@ -1,8 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { detectDarwinHost, joinedCommand } from '../running-host-darwin.mjs';
-import { validHost } from '../qualification.mjs';
+import { binaryIdentity, resolveCLI, validHost } from '../qualification.mjs';
 
 const NPM='/Users/someone/.nvm/versions/node/v24.24.0/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex';
 const START='Wed Dec 23 00:56:07 2026',LATER='Wed Dec 23 00:56:09 2026';
@@ -106,4 +109,42 @@ test('a circle or a very long line of parents ends the search',async()=>{
   const many=Array.from({length:40},(_,index)=>({pid:1000+index,parent:1001+index,name:'/bin/sh'}));
   const chain=[...many,codex('a question',{pid:1040,parent:1})];
   assert.equal(await mac(chain).detect(),undefined);
+});
+
+for(const [arch,suffix,triple] of [['arm64','arm64','aarch64-apple-darwin'],['x64','x64','x86_64-apple-darwin']])
+test(`on a Mac with ${arch}, setup finds the program behind npm's launcher and behind Homebrew's link`,async t=>{
+  const root=await realpath(createTestWorkspace(t,{prefix:'cx-mac-cli-'}).path);
+  for(const [name,value] of [['platform','darwin'],['arch',arch]]) {
+    const descriptor=Object.getOwnPropertyDescriptor(process,name);
+    Object.defineProperty(process,name,{...descriptor,value});
+    t.after(()=>Object.defineProperty(process,name,descriptor));
+  }
+  const place=async(...parts)=>{
+    const path=join(root,...parts);
+    await mkdir(dirname(path),{recursive:true});await writeFile(path,'synthetic',{mode:0o755});
+    return path;
+  };
+  const linked=async(name,target)=>{
+    const directory=join(root,'bin '+name);
+    await mkdir(directory);await symlink(target,join(directory,'codex'));
+    return directory;
+  };
+  const found=async PATH=>{
+    const host=await resolveCLI({PATH});
+    if(host){assert.equal(host.kind,'cli');assert.equal(host.identity,await binaryIdentity(host.binaryPath));}
+    return host?.binaryPath;
+  };
+  // npm puts the platform's package below the launcher's or beside it.
+  for(const [name,below] of [['below',['codex','node_modules','@openai']],['beside',[]]]) {
+    const scope=[name,'node_modules','@openai'],packaged=[...scope,...below,'codex-darwin-'+suffix];
+    const launcher=await place(...scope,'codex','bin','codex.js');
+    await writeFile(await place(...packaged,'package.json'),'{}');
+    const binary=await place(...packaged,'vendor',triple,'bin','codex');
+    assert.equal(await found(await linked(name,launcher)),binary);
+  }
+  const cask=await place('Caskroom','codex','0.179.0','codex-'+triple);
+  assert.equal(await found(await linked('homebrew',cask)),cask);
+  // An npm install without this computer's package has no program to name.
+  const empty=await place('empty','node_modules','@openai','codex','bin','codex.js');
+  assert.equal(await found(await linked('empty',empty)),undefined);
 });
