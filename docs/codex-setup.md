@@ -33,8 +33,8 @@ npx @cairn-ink/memory uninstall --local
 移除需加 `--yes`。兩個工具同時使用資料庫時，`storage_busy` 請重試，不能
 當成沒有記憶。遇到雲端衝突，請依畫面順序先解除 Codex hooks、移除 `cairn`
 MCP，再移除 Claude 外掛與舊 MCP，最後重跑本機安裝；切回雲端則先解除
-本機連接，再跑 `setup --cloud`，不會搬移資料。Linux／WSL 已測試，macOS
-尚未測試，Windows 原生環境會拒絕本機安裝。完整步驟見
+本機連接，再跑 `setup --cloud`，不會搬移資料。Linux、WSL 與 macOS
+都實際測過，Windows 原生環境會拒絕本機安裝。完整步驟見
 [安裝器 README](../packages/setup/README.md#local-mode--本機模式)。以下說明雲端模式。
 
 ## 版本與格式證據

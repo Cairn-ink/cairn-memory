@@ -54,7 +54,7 @@ Setup first asks: where should your memory live?
 | --- | --- | --- |
 | Account | None | A [cairn.ink](https://cairn.ink) account, one browser sign-in |
 | Where memory lives | A SQLite database on this computer | cairn.ink |
-| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux and WSL; on macOS, Claude Code only for now) | Your conversations, which cairn.ink turns into memories (Codex on Linux and WSL only for now) |
+| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux, WSL and macOS) | Your conversations, which cairn.ink turns into memories (Codex on Linux, WSL and macOS) |
 | Saving a memory | Your agent saves one when you ask | Automatic, or ask your agent |
 | Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt (Codex on Linux and WSL only for now) |
 | Other computers | Not synced | The same memory wherever you sign in |
@@ -90,7 +90,7 @@ If your agent does not reach for the memory tools, name them: “use the
 cairn-local memory tools”.
 
 Local mode also saves your conversations as you work, so you can ask about them
-later (on Linux and WSL, and for Claude Code on macOS; see [Status](#status)):
+later (on Linux, WSL and macOS; see [Status](#status)):
 
 ```text
 What did we decide about the database migration last week?
@@ -122,7 +122,7 @@ stones of a cairn.
 
 | Layer | What it holds | Local mode | Cloud mode |
 | --- | --- | --- | --- |
-| **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux and WSL; Claude Code on macOS) | Sent to cairn.ink |
+| **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux, WSL and macOS) | Sent to cairn.ink |
 | **Memories** | The preferences, decisions and facts worth keeping, each with its Source Receipt | Saved when you or your agent ask | Extracted from your conversations automatically, or saved on request |
 | **Cards** | Searchable pages built from what you saved | Built on your computer from selected saved messages by the current local engine | Topic pages that pull related memories together into the map you browse on cairn.ink |
 
@@ -356,10 +356,10 @@ This is a developer preview. Know these limits before you rely on it:
   Histories of about 50,000 messages or more may never finish indexing.
 - **Local recall is on request.** Local mode does not add memories to your
   prompts by itself. Your agent searches when you ask.
-- **Platforms.** Automatic saving runs on Linux and WSL, and for Claude Code
-  on macOS (since installer 0.6.7). Codex automatic saving on macOS isn't
-  supported yet; the memory tools work there. To set up only Claude Code, run
-  `npx @cairn-ink/memory setup --local --client claude`. On native Windows
+- **Platforms.** Automatic saving runs on Linux, WSL and macOS, for Claude Code
+  and Codex. Codex inside the ChatGPT desktop app isn't supported yet. On macOS,
+  a Codex conversation isn't saved while Cairn can't tell whether you or a
+  program started Codex; `status --local` says how many there were. On native Windows
   `setup --local` refuses to run, so use WSL or the
   [source-checkout guide for PowerShell](docs/windows-install.md).
 - **Homebrew Node on macOS.** Setup records Node's versioned path, so rerun
