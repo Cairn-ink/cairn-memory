@@ -89,7 +89,8 @@ async function firstInstall(t) {
     try {
       assert.deepEqual(db.prepare('SELECT * FROM cairn_memories').all(), []);
       const rows = db.prepare('SELECT content FROM cairn_raw_messages').all();
-      assert.deepEqual(rows.map(row => JSON.parse(row.content)), expected);
+      // The table keeps the messages of one conversation together, not the order in time.
+      assert.deepEqual(rows.map(row => JSON.parse(row.content)).sort(), [...expected].sort());
     } finally { db.close(); }
   }
 

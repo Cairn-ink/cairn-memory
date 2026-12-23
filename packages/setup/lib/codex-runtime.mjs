@@ -379,7 +379,8 @@ async function restoreClaude(config, neutral) {
 const unpairReceipt = (userHome, installation) => join(userHome,'.cairn-memory-clients',
   'codex-uninstall-'+createHash('sha256').update(installation).digest('hex')+'.json');
 
-export async function controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress={}}) {
+export async function controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress={},platform=process.platform}) {
+  const macos = platform === 'darwin';
   const directory = join(home,'cairn');
   const path = join(directory,'installation.json');
   let config;
@@ -425,7 +426,7 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
     const enabled = action==='prompt-recall-on';
     await writePromptRecall(path,enabled);
     if (await promptRecallEnabled(path)!==enabled) throw new Error('prompt_recall_unverified');
-    write(t('codex_prompt_recall_status',{state:t(enabled?'on':'off')}));return 0;
+    write(macos && enabled ? t('codex_macos_setting') : t('codex_prompt_recall_status',{state:t(enabled?'on':'off')}));return 0;
   }
   if (action==='resume') {
     const {policy} = await inspectAutomaticPolicy(config.root,config.endpoint);
@@ -435,7 +436,8 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
     // Resuming an active control would only delete Codex's marker tripwire, which
     // starts every Codex session again at its next hook.
     if ((await readControlState(config.root)).paused) await setPaused(config.root, false);
-    write(t('resume_done', { clients: config.usesClaude ? t('shared_clients') : 'Codex' }));
+    write(macos && !config.usesClaude ? t('codex_macos_setting') :
+      t('resume_done', { clients: !config.usesClaude ? 'Codex' : macos ? 'Claude Code' : t('shared_clients') }));
     if(['quota_reached','busy','repaired'].includes(quota.status))write(t('resume_'+quota.status));return 0;
   }
   const lockPath = join(home,'.cairn-setup.lock');
@@ -463,7 +465,7 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
         throw new SetupError('cap_policy_conflict',2);
       await privateWrite(path,JSON.stringify({...config,dailyCap:nextCap,...(captureExec===undefined?{}:{captureExec})}));
       if(dailyCap!==undefined)write(t('cap_configured',{cap:dailyCap}));
-      if(captureExec!==undefined)write(t(captureExec?'codex_exec_enabled':'codex_exec_skipped'));return 0;
+      if(captureExec!==undefined)write(t(macos?'codex_macos_setting':captureExec?'codex_exec_enabled':'codex_exec_skipped'));return 0;
     }
     // Revoke launch and every frozen generation before detaching handlers.
     await privateWrite(path,JSON.stringify({...config,enabled:false}));
@@ -517,7 +519,7 @@ export async function setupInstalledCodex(context) {
   if (!interactive) throw new SetupError('tty_required',2);
   if (existing && (!usable || !existing.enabled)) throw new SetupError('codex_repair');
   // All consent/identity questions precede runtime copies and authorization.
-  if(!context.coordinated)write(t('privacy_codex',{privacy:PRIVACY_URL}));
+  if(!context.coordinated)write(t(context.platform==='darwin'?'codex_macos_privacy':'privacy_codex',{privacy:PRIVACY_URL}));
   let identityPlan=context.identityPlan;
   if(!context.hostsStopped && context.pairingConsent!=='standalone' && await compatibleClaude(neutral)){
     await confirmStopped({write,prompt,t});context.hostsStopped=true;
@@ -661,7 +663,8 @@ export async function setupInstalledCodex(context) {
       write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));
     }
     reportBackups(identityPlan,write,t);
-    if(!context.coordinated){if(macos)write(t('codex_macos_next'));else {write(t('next_codex'));write(t('optional_mcp'));}}
+    progress.codexToolsSignedIn=Boolean(hasMCPAuth || flags.includes('--manual-token'));
+    if(!context.coordinated){if(macos)write(t(progress.codexToolsSignedIn?'codex_restart':'codex_macos_next'));else {write(t('next_codex'));write(t('optional_mcp'));}}
     if(context.verbose && !macos)write(t('codex_startup_gate'));return 0;
   } catch(error) {
     if(identityPlan?.backups.length){

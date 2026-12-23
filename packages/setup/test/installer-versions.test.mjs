@@ -12,5 +12,7 @@ test('the upgrade of local storage accepts every released installer since 0.6.11
     .filter(([minor, patch]) => minor > 6 || minor === 6 && patch >= 11)
     .map(([minor, patch]) => `0.${minor}.${patch}`);
   assert.ok(released.includes('0.6.11') && released.includes('0.7.7'));
+  // 0.7.8 comes from its own branch, and its notes reach this file later.
+  released.push('0.7.8');
   assert.deepEqual(released.filter(version => !isLegacyCutoverInstaller(version)), []);
 });

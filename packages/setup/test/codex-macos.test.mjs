@@ -34,6 +34,7 @@ export const main = (argv, options) => setup(argv, { ...options, platform: 'darw
 for (const lang of ['en', 'zh']) {
   const t = translator(lang);
   const says = (screen, key) => assert.ok(flat(screen).includes(flat(t(key))), `${key} is missing:\n${screen}`);
+  const shows = (screen, key) => assert.ok(flat(screen).includes(fixed(key, lang)), `${key} is missing:\n${screen}`);
   const never = (screen, ...keys) => {
     for (const key of keys) assert.ok(!flat(screen).includes(fixed(key, lang)), `${key} is shown:\n${screen}`);
   };
@@ -52,8 +53,16 @@ for (const lang of ['en', 'zh']) {
       never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'codex_exec_skipped', 'codex_exec_enabled', 'registered',
         'codex_prompt_recall_status', 'codex_last_capture_none', 'codex_automatic', 'codex_startup_gate');
     }
-    for (const settings of [['prompt-recall-on', ...codex], ['resume', ...codex], ['config', '--codex-capture-exec', 'on', ...codex]])
-      says(await run(settings), 'codex_macos');
+    // The text before the consent is about Claude Code.
+    shows(setups[0], 'privacy_both');
+    for (const settings of [['prompt-recall-on', ...codex], ['config', '--codex-capture-exec', 'on', ...codex], ['config', '--codex-capture-exec', 'off', ...codex]]) {
+      const screen = await run(settings);
+      for (const key of ['codex_macos', 'codex_macos_setting']) says(screen, key);
+      never(screen, 'codex_prompt_recall_status', 'codex_exec_enabled', 'codex_exec_skipped');
+    }
+    const resumed = await run(['resume', ...codex]);
+    says(resumed, 'codex_macos');
+    assert.ok(resumed.includes(t('resume_done', { clients: 'Claude Code' })), resumed);
     // Claude Code does save on macOS, and it shares the pause switch and the memory ID.
     never(await run(['status', '--lang', lang]), 'pause_done', 'identity_reappeared');
     await run(['pause', ...codex]);
@@ -64,6 +73,25 @@ for (const lang of ['en', 'zh']) {
     for (const key of ['codex_macos', 'pause_done', 'identity_reappeared']) says(status, key);
     // The memory tools are connected as before.
     assert.match(await readFile(join(f.codexHome, 'config.toml'), 'utf8'), /^\[mcp_servers\.cairn\]\nurl = "[^"]+\/api\/mcp"$/mu);
+  });
+
+  test(`on macOS, connecting only Codex does not promise that conversations are saved (${lang})`, async c => {
+    const f = await fixture(c), run = await onMacOS(f), codex = ['--client', 'codex', '--lang', lang];
+    const setup = await run(['setup', ...codex]);
+    for (const key of ['codex_macos_privacy', 'codex_macos_next']) shows(setup, key);
+    never(setup, 'privacy_codex', 'privacy_both');
+    const resumed = await run(['resume', ...codex]);
+    for (const key of ['codex_macos', 'codex_macos_setting']) says(resumed, key);
+    never(resumed, 'resume_done');
+  });
+
+  test(`on macOS, tools that have a key need no other sign-in (${lang})`, async c => {
+    const f = await fixture(c), run = await onMacOS(f), codex = ['--client', 'codex', '--lang', lang];
+    for (const args of [['setup', '--manual-token', '--endpoint', f.server.endpoint, ...codex], ['setup', ...codex]]) {
+      const screen = await run(args);
+      says(screen, 'codex_restart');
+      never(screen, 'codex_macos_next');
+    }
   });
 
   test(`on macOS, a Codex that cannot be verified is not blamed on its version (${lang})`, async c => {

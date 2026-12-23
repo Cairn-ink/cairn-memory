@@ -179,7 +179,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
   if (['disable','uninstall','pause','resume','prompt-recall-off','prompt-recall-on','config'].includes(action)) {
     if (platform === 'darwin' && ['resume','prompt-recall-on','config'].includes(action)) write(t('codex_macos'));
     const neutral = await realpath(await mkdtemp(join(tmpdir(), 'cairn-codex-control-')));
-    try {return await controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress});}
+    try {return await controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress,platform});}
     finally {await rm(neutral,{recursive:true,force:true});}
   }
   const configPath = join(home, 'config.toml');

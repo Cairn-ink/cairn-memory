@@ -690,6 +690,16 @@ export const messages = {
     "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。",
     "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools."
   },
+  "codex_macos_privacy": {
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。\n" +
+      "  Codex 用到這些工具時，才會送出內容。完整說明：{privacy}",
+    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
+      "  Nothing is sent until Codex uses one of these tools. Details: {privacy}"
+  },
+  "codex_macos_setting": {
+    "zh": "設定已存好，目前在 macOS 上還不會生效。",
+    "en": "The setting is saved. It has no effect on macOS yet."
+  },
   "codex_macos_skipped": {
     "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次不會改到 Codex。\n" +
       "  要在 Codex 加入記憶工具：\n" +
