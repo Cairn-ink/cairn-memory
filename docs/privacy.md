@@ -154,8 +154,9 @@ After you agree, `find_memory_candidates` and `read_memory_context` send the
 query to OpenAI for embeddings only if the search can use stored memory or card
 vectors. They send it at most once per search, with at most one more request per
 further page of `find_memory_candidates` results. The query is usually your whole
-message, because the tools ask your assistant to pass it on. Turning off
-conversation saving does not stop these queries.
+message, because the tools ask your assistant to pass it on. Your assistant also
+searches before it starts work in a project, so the message in which you give it
+work is sent too. Turning off conversation saving does not stop these queries.
 
 With a key, interactive `setup --local` asks you to agree and asks again on
 later runs until you do. Press Enter to leave card embeddings off. In scripts,
