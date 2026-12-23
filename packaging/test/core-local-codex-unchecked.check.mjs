@@ -297,6 +297,11 @@ test('unchecked local capture', linux, async t => {
     assert.equal(await statusIsCurrent(f.config, host), true);
     writeFileSync(attempt, JSON.stringify({ ...readJSON(attempt), at: 1, retryAfter: 2 }));
     assert.equal(await statusIsCurrent(f.config, host), false);
+    // Status says already that this program changed its format.
+    const own = join(cache, host.identity + '.json');
+    writeFileSync(own, JSON.stringify({ ...other, identity: host.identity, status: 'changed' }), { mode: 0o600 });
+    assert.equal(await statusIsCurrent(f.config, host), true);
+    rmSync(own);
   });
 
   await t.test('an unread message is remembered at every step of a long turn', async () => {

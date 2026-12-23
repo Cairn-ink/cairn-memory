@@ -271,8 +271,13 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     const cliHost=await resolveCLI();
     const installation=join(home,'cairn','installation.json');
     const installed=await readInstallation(installation).then(()=>true,()=>false);
-    const hostVerdict=cliHost ? action==='status' && !installed ? await cachedQualification(installation,cliHost) :
-      await qualifyBinary(installation,cliHost,{cache:!inspectOnly && !flags.includes('--dry-run')}) : {status:'pending'};
+    let hostVerdict={status:'pending'};
+    if (cliHost) {
+      // What a check said before counts in a dry run too, which only writes nothing.
+      hostVerdict=await cachedQualification(installation,cliHost);
+      if (!['qualified','changed'].includes(hostVerdict.status) && (action!=='status' || installed))
+        hostVerdict=await qualifyBinary(installation,cliHost,{cache:!inspectOnly && !flags.includes('--dry-run')});
+    }
     if (inspectOnly) {
       const installedConfig=await readInstallation(installation).catch(error=>{if(error.code!=='ENOENT')throw error;});
       const hasAuth=Boolean(transport?.bearer_token_env_var || transport?.http_headers_helper ||

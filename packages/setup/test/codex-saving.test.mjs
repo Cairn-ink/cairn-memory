@@ -182,6 +182,22 @@ test('text from while automatic memory was off stays out after setup turns it on
   assert.deepEqual(f.sent,['Earlier','First after it','Second after it']);
 });
 
+test('turning automatic memory off also ends what a worker was about to send',async t => {
+  const f = await unchecked(t), hostVerdict = await f.verdict('qualified');
+  await f.hook('UserPromptSubmit');
+  await f.append(item('Waiting'));
+  const worker = await f.stop();
+  let asked = 0;
+  // The worker has read that it is on, and asks the server whether it may go on.
+  f.onPauseState = async () => { if (!asked++) await turnOff(f); };
+  await worker();
+  assert.ok(asked);
+  assert.deepEqual(f.sent,[]);
+  await setup(f,hostVerdict,{fresh:false});
+  await f.turn('Later');
+  assert.deepEqual(f.sent,['Later']);
+});
+
 for (const kind of ['a new sign-in','turning automatic memory off and on'])
 test('an unknown question and an earlier stop leave nothing behind for '+kind,async t => {
   const again = async f => {

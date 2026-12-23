@@ -33,10 +33,13 @@ export async function unchecked(t) {
   await writeCredential(installation,endpoint,'synthetic');
   await resolveClient({...clientOptions(config),initialize:true});
   await privateWrite(policyPath(root,endpoint),JSON.stringify({version:1,dailyCap:100,concurrency:2}));
-  const sent = [], tokens = [], requests = [], probes = [];
+  const f = {}, sent = [], tokens = [], requests = [], probes = [];
   t.mock.method(globalThis,'fetch',async (url,options) => {
     requests.push(url);
-    if (url.endsWith('/pause-state')) return Response.json({paused:false,generation:0,enforced:true});
+    if (url.endsWith('/pause-state')) {
+      await f.onPauseState?.();
+      return Response.json({paused:false,generation:0,enforced:true});
+    }
     if (url.endsWith('/recall')) return Response.json({memories:[]});
     assert.ok(url.endsWith('/capture'));
     const contents = JSON.parse(options.body).messages.map(message => message.content);
@@ -49,7 +52,7 @@ export async function unchecked(t) {
   const start = header({source:'cli',cli_version:hostVersion});
   await writeFile(transcript,start);
   const cp = cursorPath(root,hostedTargetId(config),session);
-  const f = {path,home,root,installation,cache,transcript,host,config,sent,tokens,requests,probes,start,cp,
+  Object.assign(f,{path,home,root,installation,cache,transcript,host,config,sent,tokens,requests,probes,start,cp,
     cursor: () => readCursor(cp), append: text => appendFile(transcript,text),
     verdict: async (status,other = false) => {
       const value = await qualifyBinary(installation,host,{cache:false,collect:async () => {
@@ -76,7 +79,7 @@ export async function unchecked(t) {
       await f.append(item(text));
       await (await f.stop())?.();
     },
-  };
+  });
   function invoke(event,input,options) {
     return withLockClock(t,() => runInstalled(installation,event,Readable.from([Buffer.from(JSON.stringify(input))]),{
       signal:AbortSignal.timeout(60000),detectHost:async () => host,launchProbe:async () => probes.push(host),

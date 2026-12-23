@@ -111,9 +111,10 @@ export async function codexCheckStatus(config) {
 // True when status is already right about this program and no check is due. A prompt then
 // adds nothing.
 export async function statusIsCurrent(config, host) {
-  return validHost(host) && (await lastMet(config))?.host.identity === host.identity &&
-    ((await codexCheckStatus(config)).status === 'qualified' ||
-      !settled(await cachedQualification(config, host)) && waits(await lastAttempt(config, host)));
+  if (!validHost(host) || (await lastMet(config))?.host.identity !== host.identity) return false;
+  const verdict = await cachedQualification(config, host);
+  if (!settled(verdict)) return waits(await lastAttempt(config, host));
+  return verdict.status === 'changed' || (await codexCheckStatus(config)).status === 'qualified';
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

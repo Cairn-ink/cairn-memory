@@ -17,7 +17,7 @@ for (const name of await readdir(fixtures)) {
 const version = '0.180.0-alpha.28', base = await formatFixture(version), readable = evidence => readableBy(evidence, version);
 // `other` tells what becomes of a value that can also have another form: false for what we
 // read, true for what we write ourselves and for a list that has more kinds than ours.
-function exercise(label, document, parent, key, { optional = false, other = false } = {}) {
+function exercise(label, document, parent, key, { optional = false, other = false, nullable = true } = {}) {
   test(label + '.' + key, () => {
     const defs = document === base.appServer ? document : document.definitions ??= {};
     const prefix = document === base.appServer ? '#/definitions/v2/' : '#/definitions/';
@@ -37,10 +37,13 @@ function exercise(label, document, parent, key, { optional = false, other = fals
       const tag = ['hook_event_name', 'hookEventName', 'type', 'ThreadHistoryMode'].includes(key);
       const note = { description: 'Synthetic note.', minLength: 1 };
       for (const wrapper of [{ allOf: [original] }, { allOf: [note, { allOf: [original] }] }, { allOf: [original, original] },
-        { anyOf: [{ anyOf: [original] }] }, { oneOf: [original, false] }, { allOf: [ref, true] },
-        ...(tag && key !== 'ThreadHistoryMode' ? [] : [{ anyOf: [{ type: 'null' }, original] }, { oneOf: [original, { type: 'null' }] }])]) {
+        { anyOf: [{ anyOf: [original] }] }, { oneOf: [original, false] }, { allOf: [ref, true] }]) {
         parent[key] = wrapper;
         assert.equal(readable(base), true, JSON.stringify(wrapper));
+      }
+      if (!tag || key === 'ThreadHistoryMode') for (const wrapper of [{ anyOf: [{ type: 'null' }, original] }, { oneOf: [original, { type: 'null' }] }]) {
+        parent[key] = wrapper;
+        assert.equal(readable(base), nullable, JSON.stringify(wrapper));
       }
       for (const wrapper of [{ anyOf: [original, { type: 'integer' }] }, { oneOf: [{ allOf: [strange] }, ref] },
         { anyOf: [original, { $ref: prefix + 'Missing' }] }]) {
@@ -58,7 +61,7 @@ function exercise(label, document, parent, key, { optional = false, other = fals
       }
       if (original.type && !original.enum && original.const === undefined) {
         parent[key] = { ...original, type: [original.type, 'null'].flat() };
-        assert.equal(readable(base), true, 'nullable');
+        assert.equal(readable(base), nullable, 'nullable');
         parent[key] = { ...original, type: [original.type, 'null', 'integer'].flat() };
         assert.equal(readable(base), other, 'type list');
       }
@@ -110,7 +113,7 @@ for (const [name, tag, keys] of [['ThreadItem', 'userMessage', ['type', 'id', 'c
   for (const key of keys) exercise(tag, app, props, key, { optional: ['phase', 'delivery'].includes(key) });
   if (tag === 'userMessage') exercise('content', app, props.content, 'items', { other: true });
 }
-exercise('moderation', app, app.AgentMessageModeration.properties, 'moderated');
+exercise('moderation', app, app.AgentMessageModeration.properties, 'moderated', { nullable: false });
 for (const name of ['ThreadItem', 'UserInput', 'ThreadHistoryMode']) exercise('app', app, app, name, { other: true });
 
 test('unrelated schema changes leave the contract intact', () => {
@@ -149,14 +152,16 @@ test('each variant must provide its own fields and content must admit text', () 
   assert.equal(readable(e), false);
 });
 
+// The mark that hides a reply, in forms in which the reader would hide ordinary replies as well.
+const flag = (moderated, required = ['moderated']) => ({ type: 'object', required, properties: { moderated } }), simple = flag({ type: 'boolean' });
+const others = [{ type: 'boolean' }, { ...simple, type: ['object', 'boolean', 'null'] }, { type: 'object' }, {}, { $ref: '#/definitions/v2/Missing' },
+  flag({ type: 'boolean' }, []), ...[{ type: ['boolean', 'null'] }, { anyOf: [{ type: 'boolean' }, { type: 'null' }] }, { type: 'string' }, { type: 'null' }, {}]
+    .map(moderated => flag(moderated))];
 test('a reply says itself that it is hidden', () => {
   const reply = variant(app.ThreadItem, 'agentMessage'), original = reply.moderation, [mark] = original.anyOf;
   try {
-    for (const [schema, expected] of [[mark, true], [{ allOf: [mark] }, true], [{ ...original, default: null }, true],
-      // The reader hides a reply with a mark of another kind.
-      [{ anyOf: [original, { type: 'boolean' }] }, true],
-      [{ type: 'boolean' }, false], [{ type: 'object' }, false], [{ type: 'null' }, false], [{}, false],
-      [{ anyOf: [original, { $ref: '#/definitions/v2/Missing' }] }, false]]) {
+    for (const [schema, expected] of [[mark, true], [simple, true], [{ allOf: [mark] }, true], [{ ...original, default: null }, true],
+      ...[...others, original.anyOf[1]].map(schema => [schema, false]), ...others.map(schema => [{ anyOf: [original, schema] }, false])]) {
       reply.moderation = schema;
       assert.equal(readable(base), expected, JSON.stringify(schema));
     }
@@ -179,6 +184,8 @@ test('only a Codex from before the mark for hidden replies may lack it', async (
     assert.equal(readableBy(base, name), true, name);
   }
   // Where it has one, we have to be able to read it.
-  reply.moderation = { type: 'object', properties: { moderated: { type: 'string' } } };
-  assert.equal(readableBy(older, '0.168.0'), false);
+  for (const [schema, expected] of [[simple, true], [{ type: 'null' }, true], ...others.map(other => [other, false])]) {
+    reply.moderation = schema;
+    assert.equal(readableBy(older, '0.168.0'), expected, JSON.stringify(schema));
+  }
 });

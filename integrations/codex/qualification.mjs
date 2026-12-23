@@ -105,7 +105,8 @@ function neededFields() {
   const input = { session_id: 'string', cwd: 'string', transcript_path: 'string' };
   const agent = { agent_id: 'string', agent_type: 'string' };
   const textPart = { properties: { type: { literal: 'text' }, text: 'string' } };
-  const moderation = { properties: { moderated: 'boolean' } };
+  // With a mark in any other form, the reader would hide ordinary replies too.
+  const moderation = { only: ['null', 'object'], properties: { moderated: { only: ['boolean'] } } };
   return freezeTable({
     hooks: {
       'session-start.command.input': { properties: { ...input, hook_event_name: { literal: 'SessionStart' }, source: 'string' },
@@ -192,6 +193,7 @@ function matches(schema, need, lookup, writes = false) {
 }
 function readableCase(conditions, need, lookup, writes) {
   const open = values(conditions), type = need.properties ? 'object' : need.items ? 'array' : need;
+  if (need.only && !open?.every(value => need.only.includes(value.type))) return false;
   if (open?.length === 0 || open?.every(value => value.type === 'null')) return undefined;
   const together = key => conditions.filter(schema => Object.hasOwn(schema, key)).map(schema => schema[key]);
   if (need.properties) {
@@ -202,10 +204,12 @@ function readableCase(conditions, need, lookup, writes) {
     };
     const required = Object.entries(need.properties).map(entry => [entry[1], property(entry)]);
     if (required.some(([child, verdict]) => child.literal && verdict == null)) return undefined;
+    const always = together('required').flat();
     return required.every(([, verdict]) => verdict === true) &&
+      (!need.only || Object.keys(need.properties).every(key => always.includes(key))) &&
       Object.entries(need.optional ?? {}).every(entry => property(entry) !== false);
   }
-  if (!open || !(writes ? open.some(value => value.type === type) :
+  if (!open || !need.only && !(writes ? open.some(value => value.type === type) :
     open.every(value => ['null', type].includes(value.type)))) return false;
   return need.items ? matches({ allOf: together('items') }, need.items, lookup, writes) === true : true;
 }
