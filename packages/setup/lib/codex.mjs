@@ -7,8 +7,8 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve, dirname, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveCLI, qualifyBinary, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
-import { markFailedCheck, readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
-import { setupInstalledCodex, installedStatus, controlCodex } from './codex-runtime.mjs';
+import { readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
+import { setupInstalledCodex, installedStatus, savesNow, controlCodex } from './codex-runtime.mjs';
 
 // Keep routing and all Codex behavior here; browser authorization can supply
 // credentials at the prompt seam without changing the config transaction.
@@ -271,17 +271,21 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     const cliHost=await resolveCLI();
     const installation=join(home,'cairn','installation.json');
     const installed=await readInstallation(installation).then(()=>true,()=>false);
-    const hostVerdict=cliHost ? action==='status' && !installed ? await cachedQualification(installation,cliHost) :
-      await qualifyBinary(installation,cliHost,{cache:!inspectOnly && !flags.includes('--dry-run')}) : {status:'pending'};
+    let hostVerdict={status:'pending'};
+    if (cliHost) {
+      // What a check said about this version counts in a dry run too, which only writes nothing.
+      hostVerdict=await cachedQualification(installation,cliHost);
+      const known=['qualified','changed'].includes(hostVerdict.status) && hostVerdict.version===hostVersion;
+      if (!known && (action!=='status' || installed))
+        hostVerdict=await qualifyBinary(installation,cliHost,{cache:!inspectOnly && !flags.includes('--dry-run')});
+    }
     if (inspectOnly) {
       const installedConfig=await readInstallation(installation).catch(error=>{if(error.code!=='ENOENT')throw error;});
       const hasAuth=Boolean(transport?.bearer_token_env_var || transport?.http_headers_helper ||
         Object.keys(transport?.http_headers??{}).length || Object.keys(transport?.env_http_headers??{}).length ||
         /(?:bearer_token_env_var|http_headers|env_http_headers|oauth|headers_helper)\s*(?:=|\])/u.test(before.text));
-      const qualified=hostVerdict.status==='qualified' && hostVerdict.version===hostVersion;
-      // Setup then says that this Codex has no automatic memory, although its hooks stay.
-      if(!qualified && installedConfig && !flags.includes('--dry-run'))await markFailedCheck(installation,cliHost);
-      return {qualified,
+      return {qualified:hostVerdict.status==='qualified' && hostVerdict.version===hostVersion,
+        saves:platform!=='darwin' && await savesNow(installation,snapshot,hostVerdict),
         endpoint:usable?new URL(transport.url).origin:undefined,installed:installedConfig,before,hostVersion,
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};
@@ -292,16 +296,18 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         neutral,get,snapshot,unchanged,cliHost,hostVerdict,pairingConsent,claudeDeclined,dailyCap,captureExec,verbose,identityPlan,
         endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform,credential});
     }
-    // Changed or unavailable format evidence keeps automatic paths closed.
+    // Setup changes the hooks only for a program that passed its check. Hooks that are there
+    // stop when the format changed, and go on saving with a program that was not checked.
     // Status reports the actual observed app-server separately from this CLI.
-    await installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose,platform,dryRun:flags.includes('--dry-run')});
+    const saves=await installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose,platform,dryRun:flags.includes('--dry-run')});
+    const automatic=() => { if (!saves) automaticStatus(write, t, platform); };
     if (action === 'status' || flags.includes('--dry-run')) {
       if (flags.includes('--dry-run')) {
         write(t('dry_run'));
         write(t('codex_dry_token'));
         write(t('codex_preserve'));
       }
-      automaticStatus(write, t, platform);
+      automatic();
       write(t('dry_unverified'));
       return 0;
     }
@@ -309,11 +315,11 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         (envName || transport.http_headers_helper || Object.keys(transport.http_headers || {}).length ||
           Object.keys(transport.env_http_headers || {}).length)))) {
       write(t('codex_repair'));
-      automaticStatus(write, t, platform); return 0;
+      automatic(); return 0;
     }
     if (credential && usable) {
       write(t('codex_credential_kept'));
-      automaticStatus(write, t, platform); return 0;
+      automatic(); return 0;
     }
     if (existing) {
       write(t('codex_oauth'));
@@ -321,12 +327,12 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       write(t('codex_login_command'));
       if (!interactive || !flags.includes('--manual-token')) {
         write(t('codex_login_kept'));
-        automaticStatus(write, t, platform); return 0;
+        automatic(); return 0;
       }
     }
     if (!interactive) {
       write(t('codex_pending'));
-      fallback(write, t); automaticStatus(write, t, platform); return 0;
+      fallback(write, t); automatic(); return 0;
     }
     await mkdir(home, { recursive: true, mode: 0o700 });
     const homeStat = await lstat(home);
@@ -396,7 +402,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       if (lock) { await lock.close(); await rm(lockPath); }
       await rm(validationHome, { recursive: true, force: true });
     }
-    automaticStatus(write, t, platform);
+    automatic();
     write(t('codex_restart'));
     return 0;
   };

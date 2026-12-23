@@ -80,7 +80,8 @@ const child = `
   };
   let handoff;
   const invoke = (event, value) => runInstalled(config, event, Readable.from([Buffer.from(JSON.stringify(value))]), {
-    signal: AbortSignal.timeout(60000), detectHost: async () => host,
+    // Like the real entry: when the disk is slow, the worker gets the turn from the hook in time.
+    signal: AbortSignal.timeout(60000), slowAt: 500, detectHost: async () => host,
     launch: async (_path, _config, content) => { handoff = JSON.parse(content); },
   });
   const output = await invoke(input.hook_event_name, input);

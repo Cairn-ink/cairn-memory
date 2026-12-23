@@ -11,7 +11,7 @@ and 62.5 s for a detached worker. Prompt recall has a 2.5 s fetch deadline insid
 a 4 s host timeout; startup and imports count against its process-clock cap.
 It dynamically imports the runtime so missing/corrupt modules also fail quietly.
 Only vetted context JSON (including a fixed SessionStart `systemMessage`
-when automatic memory has stopped) or capture `{}` may reach stdout. The bounded output
+for a saving problem) or capture `{}` may reach stdout. The bounded output
 write has its own 50 ms flush deadline; worker stdout/stderr are discarded.
 
 A Stop or PreCompact hook writes how far its worker may read. When it cannot do so within
@@ -33,7 +33,7 @@ hosted pause, preserving generation/EOF barriers and rechecking before dispatch.
 children receive a closed environment without Node preloads, proxies or plugin
 tokens. Npx cache paths are never installed as commands.
 
-The frozen creator qualification accepts 0.157.1, 0.160.1, 0.161.0 and 0.162.0 flat paginated
+The installed reader accepts Codex transcripts from 0.157.1 onward in flat paginated
 `cli`, `vscode` and `exec` JSONL. `vscode` is the source the app-server records for every thread
 it starts; since 0.160 the interactive TUI runs on the shared app-server daemon, so TUI sessions
 carry it. The app-server writes each client's self-declared name as `originator`, so automation
@@ -41,7 +41,7 @@ also records `vscode`. Capture and recall treat a `vscode` thread as interactive
 originators `codex-tui` (TUI), `codex_vscode` (VS Code extension) and `Codex Desktop` (desktop
 app); any other or missing originator is gated like `exec` and needs the exec opt-in. The 0.160.1 fixture is derived from the installed binary’s schemas, embedded hook
 wire schemas, native synthetic UserMessage transcript and serde/type evidence;
-no successful model assistant response was observed. 0.161.0 has schema-only synthetic evidence. Unqualified versions/layouts,
+no successful model assistant response was observed. 0.161.0 has schema-only synthetic evidence. Unsupported layouts,
 fork/subagent metadata and other sources fail closed. Binary and fixture hashes are frozen
 in `test/fixtures/format-evidence-0.160.1.json`. Reproduce schema evidence with
 `scripts/qualify-codex.mjs <native-binary> <new-private-dir>`.
@@ -122,7 +122,7 @@ retains its reservation until confirmed termination. Local uncertainty has a
 
 Corrupt cursors fail closed during automatic work. With workers stopped, restore
 a trusted private backup or use the explicit EOF reset below. Reset also recovers
-a changed binding, unsupported format or corrupt JSON, with an authorized readable
+a changed binding, a retryable format stop or corrupt JSON, with an authorized readable
 source; unsafe ownership/permissions still refuse. For a stopped cursor,
 `resetCapture(binding,{hostsStopped:true,confirm:true})` deliberately establishes
 EOF and records `state_reset`. This
@@ -184,60 +184,31 @@ and skipped; cleanup never follows their symlinks. Claude status reports only an
 observed endpoint problem, with its timestamp, rather than treating a fresh or
 stale healthy observation as unavailable. Capture's strict H5 guard is unchanged.
 
-## Format re-qualification
+## Checking a Codex update
 
-`qualification.mjs` compares eight embedded command schemas and the relevant
-app-server definitions, including transitive `$ref` content/phase/delivery/trust
-types and serde marker presence. Native 0.161.0 matches 0.160.1. Native 0.162.0
-adds `MessagePhase.partial_answer`, supported as stable independent text. Offline
-binary thread/searchOccurrences SQL UNION ALLs partial items and the turn final
-item as separate indexed content; seeded history readback validates serialization
-only, not whether model text repeats. capture sends each once from item_completed, excluding starts/deltas and
-mirrors. An interrupted turn can retain completed partials, but never unfinished
-text. Unknown phases fail closed. Both capture and recall are format qualified;
-the eight hook schemas are unchanged. The seeded assistant records are not model
-outputs or a new A7 campaign. Frozen fixtures, native readback and hashes record
-the evidence; `scripts/probe-codex-phases.mjs` reproduces seeded readback without
-turn/start. The SQL excerpt is pinned to its native ELF byte offset and hash.
-Unknown versions with identical evidence are accepted and cached by binary
-identity; changed evidence stays closed with an explicit status message.
+Cairn finds the running copy of Codex among the hook’s parent processes and
+checks the fields it uses. A background check can run while Cairn saves
+readable user and assistant messages. Saving also continues if the check cannot
+run. Prompt recall waits for a successful check. The worker looks at the same
+program and its result again when it starts and before each request.
 
-Hooks detect the closest native Codex ancestor through `/proc` and distinguish
-`app-server` from CLI. They only stat identity/read a private verdict; no schema
-subprocess or binary hashing blocks a hook. Pending qualification schedules one
-background probe and withholds automatic work. The first turn after setup or after an
-update of Codex does not wait for this first probe: `UserPromptSubmit` records the
-content-free boundary of its session, and the hook at the end of the turn starts a worker,
-which waits up to 30 seconds for the verdict before it opens the conversation. The boundary
-carries a token for that binary alone (`armWhileChecked` in `worker.mjs`). It is void when
-the first probe ends without a pass, when a hook finds it abandoned after ten minutes, when
-another binary passes, and after a pause or a new generation; the next hook then sets a new
-one. By default, exec runs get neither. A probe without a pass leaves an empty `<identity>.failed` next
-to the verdicts, also when `status` or setup ran it (not in a dry run), because the screen
-then says that memory is paused; it makes every such boundary of that binary void. Setup
-removes these files. Setup/status also qualify outside
-the hook hot path, in disposable HOME/CODEX_HOME with no model calls. Detached workers
-re-check the originating binary’s identity/verdict before capture. Unknown rollout
-creators require trusted current-host or current-policy cached creator format
-evidence; arbitrary version strings cannot open the parser.
+If any copy showed a changed format under the current rules, unchecked copies
+also stop saving until each passes its own check. Unsafe or broken results
+also block unchecked copies; `setup` and `status` remove broken ones, so that the
+check runs again. After a Cairn update that can read the new format, a
+conversation with a recorded position catches up from there when used again. A
+conversation started during the block begins at the first hook after the update.
+A pause, a new sign-in, and a change of project or transcript file still move
+that starting point.
 
-Recall’s safety comes from filtering, untrusted framing, quoting and the model.
-A7 must run again if additionalContext delivery/placement changes. Evidence
-comparison follows delivery references where exposed; native placement hidden
-from schemas still requires separate verification when a change is discovered.
-The prompt-recall kill switch remains unchanged.
-
-Unseeded rollout creators can use any private cached qualified verdict under the
-current known-format policy, even after the creator binary is updated or removed.
-A version-only refusal returns retryable `creator_unqualified` without latching
-`unsupported_format`. Existing unsupported_format cursors lack a recorded cause, so they stay latched
-until an explicit stopped-worker reset. Genuine format latches survive pause,
-resume and SessionStart; later Stop hooks return before reopening the transcript. Host verdicts continue to bind to the running binary identity.
-Status reports pending or failed probes with a retry hint, and changed formats
-with a plugin-update requirement; wording is neutral about version age. Status without a valid
-installation only reads cache and does not generate schema or create cache state.
-The A7 installer primes the actual native verdict in its disposable home before
-the first prompt, without modifying runtime qualification gates.
+Cairn skips unfamiliar messages and withholds replies to an unreadable user
+message until the next readable user input. Three affected runs make `status`,
+and the next conversation that starts, show a warning. A run with messages that
+gets through to the end without skipping anything clears the count. It also
+expires after seven days or a reader change. `status` counts conversations that
+stopped in the last 30 days: those that need a reader update, those that Codex
+marked in its hook input as not to be kept, and permanent stops from older
+versions. A mark in the conversation's header is a stop of the first kind.
 
 ## Native format evidence
 
@@ -247,7 +218,7 @@ from 0.171.0-alpha.13 to 0.180.0-alpha.5 that the VS Code extension carried.
 Frozen historical fixtures are unchanged. Test
 loaders replace only their marker arrays. The registry change invalidates
 both old qualified and old changed verdicts. An observing hook schedules
-qualification and stays closed; later eligible hooks run after success.
+a background check. Prompt recall waits for success.
 The seeded creators include the [29 tested versions](test/fixtures/answer-fields.json)
 from 0.167.1 through 0.179.0 and those test builds.
 Replies that the service hid, blocked or replaced are not saved.

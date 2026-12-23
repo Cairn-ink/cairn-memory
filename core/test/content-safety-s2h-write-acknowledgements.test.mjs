@@ -323,6 +323,11 @@ test('r4 every literal identity-shaped acknowledgement field and projection occu
   // content identities still pass its canonical fail-closed walker unchanged.
   // One budget dispatcher now serves scoped and unbound callers; its single
   // `id: port.id` is provider metadata, never a writer/content identity.
+  // Codex reader: one table in parser.mjs names the hook fields and record keys that
+  // it knows (agent_id, session_id and a second turn_id are new). raw/codex.mjs hands
+  // the ids of a record to that table as keys. qualification.mjs lists the fields that
+  // a Codex version has to offer. All of them are names in Codex's own input that the
+  // reader compares: no canonical content identity, no writer acknowledgement field.
   const expected=JSON.parse(readFileSync(new URL('./fixtures/content-safety-write-fields.json',import.meta.url),'utf8'));
   const files=JSON.parse(readFileSync(new URL('../../packaging/artifact-files.json',import.meta.url),'utf8'));
   const actual={};

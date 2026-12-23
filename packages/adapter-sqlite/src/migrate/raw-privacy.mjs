@@ -135,6 +135,13 @@ export function createMigratedRawPolicy(key, hashSession, localPrivacy, eraseWit
         WHERE owner_id=? AND namespace_key=? AND client_key=? AND kind='span' AND selector=? AND json_extract(body, '$[0]')=?`)
         .get(...scopeKey(scope), JSON.stringify(client), hashSession(scope, client, sessionId), id));
     },
+    /** Whether the session has a recorded time, or a message without one.
+     * @param {Connection} db @param {Scope} scope @param {Session} session */
+    hasRange(db, scope, session) {
+      const { min, unknown } = range(db, scope, session, []);
+      return unknown || min !== Infinity || db.prepare(`SELECT 1 FROM cairn_raw_messages WHERE ${rawSessionWhere} LIMIT 1`)
+        .get(...rawSessionKey(scope, storageSession(db, scope, session))) !== undefined;
+    },
     /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly Position[]} positions */
     recordRange(db, scope, session, positions) {
       if (!localPrivacy || !positions.length) return;

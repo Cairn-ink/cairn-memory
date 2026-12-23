@@ -66,6 +66,10 @@ const rpcError = (code, message) => ({ code, message });
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const supportedProtocols = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05']);
 const memoryWrites = new Set(['remember_memory', 'correct_memory', 'forget_memory']);
+const contextReads = new Set(['find_memory_candidates', 'read_memory_context']);
+// The core stops a read after one second. A slow computer needs longer to bring the linked cards along,
+// and a search in another conversation may have to wait for such a read.
+const READ_LIMIT_MS = 3000;
 
 export async function serveStdio(input, output, options, { shared, closed = () => false, signal, onNewerStore } = {}) {
   const lines = createInterface({ input, crlfDelay: Infinity, terminal: false, signal });
@@ -149,7 +153,8 @@ export async function serveStdio(input, output, options, { shared, closed = () =
                 }
                 if (runtime.sweep) await runtime.sweep.waitForWarmup();
                 if (closed()) break;
-                result = await callTool(runtime.service, scope, handles, tool.name, args, shared?.checkpointForget, runtime.recall, linkedCards);
+                const limited = contextReads.has(tool.name) ? { deadlineMs: READ_LIMIT_MS, ...args } : args;
+                result = await callTool(runtime.service, scope, handles, tool.name, limited, shared?.checkpointForget, runtime.recall, linkedCards);
               } finally {
                 await release?.(result !== undefined && tool.name === 'forget_memory');
               }

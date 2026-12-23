@@ -1,0 +1,63 @@
+name: Local qualifications
+# These checks compare the local engine with published versions. They need the
+# whole history and old packages, and some take long, so they do not run for
+# every pull request. Start them by hand, or push a branch ci/qualifications-*.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["ci/qualifications-*"]
+permissions:
+  contents: read
+jobs:
+  qualification:
+    name: ${{ matrix.check }} (${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        node: ["22.16.0", "24.22.1"]
+        check:
+          - local-host-wire
+          - local-cutover-0612
+          - local-cutover-keyed
+          - local-cutover-active-controls
+          - local-cutover-upgrade
+          - local-capture-wire --baseline
+          - local-capture-wire --candidate
+          - local-capture-wire --installed-upgrade
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --prefix adapters/mcp --ignore-scripts
+      - run: npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev
+      - run: npm ci --prefix adapters/openai --ignore-scripts
+      - name: Fetch the packages that the checks install later without a network
+        env:
+          CAIRN_SETUP_TEST_NETWORK: '1'
+        # npm's own default folder: some checks install a published engine without passing a cache on.
+        run: |
+          node packages/setup/test/engine-cache.mjs "$HOME/.npm"
+          for package in @modelcontextprotocol/server@2.3.1 @modelcontextprotocol/core@2.3.1 zod@4.6.7 tiktoken@1.0.22; do
+            npm view "$package" version
+            npm cache add "$package"
+          done
+      - name: Run the check in a clean environment
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          CACHE="$HOME/.npm"
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/scratch"
+          : > "$RUNNER_TEMP/empty-npmrc"
+          read -r script mode <<< "$CHECK"
+          env -i HOME="$RUNNER_TEMP/home" TMPDIR="$RUNNER_TEMP/scratch" PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
+            LANG=C.UTF-8 NODE_DISABLE_COMPILE_CACHE=1 \
+            npm_config_userconfig=/dev/null npm_config_globalconfig="$RUNNER_TEMP/empty-npmrc" npm_config_cache="$CACHE" \
+            npm_config_audit=false npm_config_fund=false \
+            CAIRN_SETUP_NPM_CACHE="$CACHE" CAIRN_SETUP_NPM_OFFLINE=1 CAIRN_SETUP_REQUIRE_CACHE=1 \
+            node "tools/testing/$script.qualification.mjs" ${mode:-}

@@ -2225,6 +2225,16 @@
     "reason": "Capture checks canonical path and file identity using filesystem metadata."
   },
   {
+    "path": "packaging/core-local/capture-codex-qualification.mjs",
+    "source": "import { readFile, readlink, stat, lstat, readdir } from 'node:fs/promises'",
+    "reason": "Bounded explicit transcript/source input, not the engine SQLite path."
+  },
+  {
+    "path": "packaging/core-local/capture-codex-qualification.mjs",
+    "source": "export async function detectRunningHost({pid=process.ppid,proc='/proc',read=readFile,link=readlink,identity=binaryIdentity}={}) {",
+    "reason": "Bounded explicit transcript/source input, not the engine SQLite path."
+  },
+  {
     "path": "packaging/core-local/capture-lock.mjs",
     "source": "import { readFile, readlink } from 'node:fs/promises'",
     "reason": "Linux capture lock liveness reads kernel boot identity and the PID namespace link from procfs."

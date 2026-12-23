@@ -104,7 +104,8 @@ export async function setupDetected(argv, context) {
     } else write(t('codex_windows_skipped'));
   } else if (codexVerdict) {
     if (!codexVerdict.qualified) {
-      if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t(macos ? 'codex_macos_skipped' : 'codex_setup_skipped'));
+      if (codexVerdict.saves) write(t('codex_format_unchecked', { version: codexVerdict.hostVersion }));
+      else if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t(macos ? 'codex_macos_skipped' : 'codex_setup_skipped'));
       else {
         if (!macosSaid) write(t(macos ? 'codex_macos' : 'codex_fallback_disclosure'));
         if (affirmative(await prompt(t('connect_codex_mcp')))) {

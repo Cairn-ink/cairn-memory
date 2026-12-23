@@ -1,62 +1,62 @@
-import { FORMAT, verifyHeader } from '../../codex/parser.mjs';
+import { FORMAT, verifyHeader, classify, moderated, unknownKey, partVerdict, combineParts, unfamiliar } from '../../codex/parser.mjs';
 import { hash, PROFILE } from '../common-profile.mjs';
 import { refuse } from './bounds.mjs';
 
-const tops = new Set(['session_meta','response_item','inter_agent_communication','inter_agent_communication_metadata','compacted',
-  'turn_context','token_usage_record','world_state','retained_context','security_risk_score','event_msg','realtime_item','dynamic_tools_updated']);
-const events = new Set(['item_completed','task_started','turn_started','task_complete','turn_complete','token_count','thread_settings_applied',
-  'thread_goal_updated','thread_rolled_back','turn_aborted','user_message','agent_message','agent_reasoning','agent_reasoning_raw_content',
-  'context_compacted','item_started','agent_message_content_delta','hook_started','hook_completed','error','warning','turn_moderation_metadata','raw_response_completed']);
-const items = new Set(['UserMessage','FunctionCallOutput','HookPrompt','AgentMessage','Plan','Reasoning','CommandExecution','DynamicToolCall',
-  'CollabAgentToolCall','SubAgentActivity','WebSearch','ImageView','Extension','ImageGeneration','EnteredReviewMode','ExitedReviewMode',
-  'FileChange','McpToolCall','ContextCompaction']);
-const phases = new Set(['commentary','partial_answer','final_answer']);
-const attachments = new Set(['image','local_image','audio','local_audio','skill','mention']);
-
-export function codexPolicy() {
+// `frozen`: see classify. Readers that cannot leave a record out keep the released rule too.
+export function codexPolicy({ allowUnread = false, frozen = !allowUnread } = {}) {
   const mark = 'payload.item.moderation';
-  function omitText({ fields, kinds, unknown, present }) {
-    return present.has(mark) && kinds.get(mark)!=='null' &&
-      (kinds.get(mark)!=='object' || unknown.has(mark) || fields.get(mark+'.moderated')!==false ||
-       present.has(mark+'.display') && kinds.get(mark+'.display')!=='null');
+  const parts = { user: null, assistant: null }, unknown = new Set();
+  let textPart = false;
+  function omitText({ fields, kinds }) {
+    if (!kinds.has(mark) || kinds.get(mark) === 'null') return false;
+    return moderated({ moderated: fields.get(mark+'.moderated'), display: fields.get(mark+'.display') },
+      kinds.get(mark) !== 'object' || unknown.has('moderation'));
   }
-  let userBad = false, assistantBad = false;
-  return { paths:new Set(['type','timestamp','payload','payload.type','payload.thread_id','payload.turn_id','payload.item',
-    'payload.item.type','payload.item.id','payload.item.phase','payload.item.content',
-    mark,mark+'.moderated',mark+'.display']),
-    closed:new Map([
-      ['', ['timestamp','ordinal','type','payload','metadata']],
-      ['payload',['type','thread_id','turn_id','item','started_at_ms','completed_at_ms','content_token_count']],
-      ['payload.item',['type','id','client_id','content','phase','memory_citation','delivery','questions','moderation','file_environment']],
-      [mark,['moderated','display','promptWellbeingResults']],
-    ]),
+  return {
+    paths: new Set(['type','timestamp','payload','payload.type','payload.thread_id','payload.turn_id','payload.item',
+      'payload.item.type','payload.item.id','payload.item.phase','payload.item.delivery','payload.item.content',
+      mark,mark+'.moderated',mark+'.display']),
+    field(path, kind) {
+      const key = path.at(-1);
+      if (typeof key !== 'string') return;
+      const check = scope => { if (unknownKey(scope, key, kind)) unknown.add(scope); };
+      if (path.length === 1) check('row');
+      else if (path[0] === 'payload') {
+        if (path.length === 2) check('payload');
+        else if (path[1] === 'item') {
+          if (path.length === 3) { check('user'); check('assistant'); }
+          else if (path.length === 4 && path[2] === 'moderation') check('moderation');
+        }
+      }
+    },
     omitText,
     block(block) {
-      const keys = [...block.keys];
-      if (block.type==='text') userBad ||= block.kind!=='object' || !block.hasText || block.invalidText || block.invalidRich || keys.some(key => !['type','text','text_elements'].includes(key));
-      else if (!attachments.has(block.type)) userBad = true;
-      if (block.type==='Text') assistantBad ||= block.kind!=='object' || !block.hasText || block.invalidText || keys.some(key => !['type','text'].includes(key));
-      else assistantBad = true;
+      textPart ||= block.type === 'text';
+      parts.user = combineParts(parts.user, partVerdict(true, block));
+      parts.assistant = combineParts(parts.assistant, partVerdict(false, block));
     },
-    select(view,input) {
+    select(view, input) {
       const get = key => view.fields.get(key), kind = key => view.kinds.get(key);
-      const result = (reason,role) => ({ reason,role,nextSelectionState:{} });
-      if (kind('')!=='object' || view.unknown.has('') || !tops.has(get('type')) || kind('payload')!=='object') refuse('unsupported_format');
-      if (get('type')!=='event_msg') return result('non_conversation');
-      if (!events.has(get('payload.type'))) refuse('unsupported_format');
-      const invalidPhase = () => get('payload.item.phase')!=null && !phases.has(get('payload.item.phase'));
-      if (get('payload.type')==='item_started' && get('payload.item.type')==='AgentMessage' && invalidPhase()) refuse('unsupported_format');
-      if (get('payload.type')!=='item_completed') return result('non_conversation');
-      if (view.unknown.has('payload') || get('payload.thread_id')!==input.sessionId || kind('payload.turn_id')!=='string' || !items.has(get('payload.item.type'))) refuse('unsupported_format');
-      const type = get('payload.item.type'), user = type==='UserMessage';
-      if (!user && type!=='AgentMessage') return result('non_conversation');
-      const forbidden = user ? ['phase','memory_citation','delivery','questions','moderation','file_environment']:['client_id'];
-      if (view.unknown.has('payload.item') || forbidden.some(key => view.present.has('payload.item.'+key))) refuse('unsupported_format');
-      if (omitText(view)) return result('non_conversation');
-      if (kind('payload.item.id')!=='string' || kind('payload.item.content')!=='array' ||
-        user && userBad || !user && (assistantBad || invalidPhase())) refuse('unsupported_format');
-      if (user && view.rich) return result('rich_input');
-      return result(view.file.units ? null:'empty_text',user ? 'user':'assistant');
+      const optional = key => ['object','array'].includes(kind(key)) ? {} : get(key);
+      const item = kind('payload.item') === 'object' && {
+        type: get('payload.item.type'), id: get('payload.item.id'), phase: optional('payload.item.phase'),
+        delivery: optional('payload.item.delivery'), content: kind('payload.item.content') === 'array' && [],
+      };
+      const payload = kind('payload') === 'object' && { item, type: get('payload.type'),
+        thread_id: get('payload.thread_id'), turn_id: get('payload.turn_id') };
+      let result;
+      try {
+        result = classify(kind('') === 'object' && { type: get('type'), payload }, input.sessionId, parts,
+          role => unknown.has('row') || unknown.has('payload') || unknown.has(role), omitText(view), frozen);
+      } catch { refuse('unsupported_format'); }
+      if (result.unread && !allowUnread) refuse('unsupported_format');
+      if (allowUnread) {
+        const whose = unfamiliar({ row: get('type'), event: get('payload.type'), thread: get('payload.thread_id'),
+          type: get('payload.item.type') }, input.sessionId, textPart, omitText(view));
+        if (whose === 'user') result = { ...result, role: 'user', unread: true };
+        else if (whose) result.unread = true;
+      }
+      return { ...result, reason: result.reason || (view.file.units ? null : 'empty_text'), nextSelectionState: {} };
     },
   };
 }
