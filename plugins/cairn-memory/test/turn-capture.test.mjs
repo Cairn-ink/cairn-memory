@@ -259,6 +259,35 @@ test('a compaction in the middle of a turn that forgets something: only what was
   assert.deepEqual(f.texts().slice(1), [['Next question', 'Next answer']]);
 });
 
+test('what was kept back before such a turn forgot something is not sent afterwards', { timeout: 60000 }, async t => {
+  const f = await computer(t), turn = name => [user(`${name} question`), assistant(`${name} answer`)];
+  await f.start(); await f.ask();
+  // The save before the compaction does not get through, and then the turn goes on.
+  f.up = false;
+  await f.write([...turn('First'), user('Forget the kettle'), assistant('Looking', 'tool_use')]); await f.save(await f.size(), 'PreCompact');
+  assert.equal((await f.state()).pendingEnd, await f.size());
+  await f.write([...now(forgets), assistant('About the kettle')]); f.up = true; await f.save(await f.size());
+  assert.deepEqual(f.texts().slice(1), [['First question', 'First answer']]);
+  assert.deepEqual(f.bodies.map(({ window: { id, start, end } }) => ({ id, start, end }))[1], (({ window: { id, start, end } }) => ({ id, start, end }))(f.bodies[0]), 'the same window');
+  // With nothing else in it the window is done, and the save goes on with what came after it.
+  f.up = false; f.bodies.length = 0;
+  await f.write([user('Forget the pot'), assistant('Looking', 'tool_use')]); await f.save(await f.size(), 'PreCompact');
+  await f.write([...now(forgets), assistant('About the pot'), ...turn('Second')]); f.up = true; await f.save(await f.size());
+  assert.deepEqual(f.texts().slice(1), [['Second question', 'Second answer']]);
+  assert.equal((await f.state()).offset, await f.size());
+});
+
+test('a save that is late looks how the turn went on', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start(); await f.ask();
+  await f.write([user('Forget the kettle'), assistant('Looking', 'tool_use')]);
+  const compacted = await f.size();
+  await f.write([{ type: 'system', subtype: 'compact_boundary' }, user('Synthetic summary', { isCompactSummary: true, promptSource: undefined, origin: undefined }),
+    ...now(forgets), assistant('About the kettle')]);
+  await f.save(compacted, 'PreCompact');
+  assert.deepEqual([f.texts(), (await f.state()).offset], [[], compacted]);
+});
+
 test('a fork does not send the turn in which its original forgot something', { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.start('fork'); await f.ask();

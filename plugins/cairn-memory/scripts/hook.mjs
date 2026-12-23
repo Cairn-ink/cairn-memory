@@ -875,7 +875,7 @@ async function folderAt(path, end) {
 }
 
 // Makes up what earlier conversations in this project still owe, newest first.
-// Only the bytes that were due then are read, never what was typed after them.
+// Only the bytes that were due then are sent, never what was typed after them.
 const MAKE_UP_CONVERSATIONS = 5;
 async function captureOwed(hookInput) {
   const due = await dueSaves(credentialDir);
@@ -1101,21 +1101,24 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   // would move the boundaries, and the server would take the rest twice.
   const turnState = { ownSkillTurn: cursor.ownSkillTurn === true };
   const marked = cursor.pendingEnd === undefined || windowMarked === true;
-  const window = marked ? turnWindow(consumed.toString("utf8"), hookInput.session_id, { turnState }) :
+  const pendingEnd = offset + consumed.length;
+  // The turn can have gone on after a compaction before this save got through. When it
+  // forgot something in Cairn there, what was said before that is not sent any more.
+  const later = marked && pendingEnd < size ? (await readSlice(transcriptPath, pendingEnd, size)).toString("utf8") : "";
+  const window = marked ? turnWindow(consumed.toString("utf8"), hookInput.session_id, { turnState, later }) :
     transcriptWindow(consumed.toString("utf8"), hookInput.session_id, { turnState, includeOffsets: true });
   if (!window.some((message) => !message.withheld)) {
     await writeCursor(statePath, {
       ...markers,
-      offset: offset + consumed.length,
+      offset: pendingEnd,
       generation,
       discardUntilNewline: false,
       pendingEnd: undefined,
       ...(turnState.ownSkillTurn ? { ownSkillTurn: true } : {}),
     });
-    return;
+    return cursor.pendingEnd !== undefined && pendingEnd < end;
   }
 
-  const pendingEnd = offset + consumed.length;
   // A save before a compaction can fall in the middle of a turn. Its last batch
   // says so, since `final` alone would mean that the turn is over.
   const boundary = cursor.pendingEnd === undefined

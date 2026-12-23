@@ -263,6 +263,9 @@ const reply = (text, stop_reason = 'end_turn') => ({ type: 'assistant', uuid: `s
 const calls = (name = 'mcp__plugin_cairn-memory_cairn__forget_in_cairn') => ({ type: 'assistant', uuid: `synthetic-${Math.random()}`,
   message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'text', text: 'Synthetic words with the call' },
     { type: 'tool_use', id: 'synthetic-call', name, input: { id: 'synthetic-item' } }] } });
+// Claude Code writes every block as a record of its own.
+const apart = record => record.message.content.map(block => ({ ...record, uuid: `synthetic-${Math.random()}`, message: { ...record.message, content: [block] } }));
+const escaped = { ...recorded['menu-esc'].at(-1), uuid: 'synthetic-escape' };
 const result = extra => ({ type: 'user', uuid: `synthetic-${Math.random()}`,
   message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'synthetic-call', content: 'synthetic', ...extra }] } });
 const contents = (records, options) => sent(records, options).map(({ content }) => content);
@@ -283,6 +286,8 @@ test('a turn in which the assistant forgets something is withheld from its first
     for (const tool of ['forget_in_cairn', 'forget_memory', 'correct_memory']) for (const is_error of [false, true])
       assert.deepEqual(contents([...before, user('Forget the kettle'), calls(connection + tool), result({ is_error }),
         reply('About the kettle'), ...after]), around, connection + tool);
+  assert.deepEqual(contents([...before, user('Forget the kettle'), ...apart(calls()), result(), reply('About the kettle'), ...after]), around);
+  assert.deepEqual(contents([...before, user('Forget the kettle'), apart(calls())[1], result(), reply('About the kettle'), ...after]), around, 'a call alone');
 });
 
 test('no other call withholds a turn', () => {
@@ -301,8 +306,29 @@ test('the rest of such a turn stays out when it is read later, until the next me
   assert.deepEqual(contents([user('Forget the kettle'), calls()], { turnState }), []);
   assert.deepEqual(contents([result(), typed, reply('About the kettle'), woken, reply('Once more about the kettle')], { turnState }), []);
   assert.deepEqual(contents(after, { turnState }), around.slice(2));
+  // Escape stops the turn. That is not a message of the person, although it is written like one.
+  assert.match(escaped.message.content[0].text, /^\[Request interrupted by user/);
+  assert.deepEqual(contents([...before, user('Forget the kettle'), calls(), result(), escaped, woken, reply('Once more about the kettle'), ...after]), around);
+  assert.deepEqual(contents([...before, escaped, woken, reply('The task is done')]).slice(2), [escaped.message.content[0].text, 'The task is done']);
+  assert.deepEqual(contents([user('Forget the kettle'), calls(), result(), user(escaped.message.content[0].text), reply('An answer')]),
+    [escaped.message.content[0].text, 'An answer'], 'typed by the person');
   // Read only from the middle on.
   assert.deepEqual(contents([reply('Looking', 'tool_use'), typed, calls(), result(), reply('About the kettle'), ...after]), around.slice(2));
+});
+
+test('a turn that forgets something only later is withheld from the start, and what is found there says nothing else', () => {
+  const first = [...before, user('Forget the kettle'), reply('Looking', 'tool_use')], rest = [calls(), result(), reply('About the kettle')];
+  const summary = user('Synthetic summary', { isCompactSummary: true, promptSource: undefined, origin: undefined });
+  const later = (...records) => { const turnState = {}; return [contents(first, { turnState, later: jsonl(records) }), turnState]; };
+  const middle = { ownSkillTurn: false, finished: false }, all = [...around.slice(0, 2), 'Forget the kettle', 'Looking'];
+  assert.deepEqual(later(summary, ...rest, ...after), [around.slice(0, 2), middle]);
+  // The next turn begins with a message, with what woke the assistant, or with a slash command after an answer.
+  const command = { type: 'user', uuid: 'synthetic-command', message: { role: 'user', content: '<command-name>/tidy</command-name>' } };
+  for (const next of [user('Forget the pot'), escaped, { ...user('synthetic', { isMeta: true }), promptSource: 'system', origin: { kind: 'peer' } }])
+    assert.deepEqual(later(next, ...rest), [all, middle]);
+  assert.deepEqual(later(reply('Found'), command, ...rest), [all, middle]);
+  assert.deepEqual(later(reply('Found'), ...after, 'half a rec'), [all, middle]);
+  assert.deepEqual(contents([...before, user('Look for the kettle'), reply('Found')], { later: jsonl([command, ...rest]) }).slice(2), ['Look for the kettle', 'Found']);
 });
 
 test('where a turn with such a call begins', () => {
@@ -323,6 +349,13 @@ test('a program that writes at the same time neither begins nor ends such a turn
   assert.deepEqual(contents([...before, user('Forget the kettle'), reply('Looking', 'tool_use'), ...script, calls(), ...script, result(),
     reply('About the kettle'), ...after]), around);
   assert.deepEqual(contents([before[0], ...byProgram([user('Program question'), calls(), result(), reply('Program answer')]), before[1], ...after]), around);
+  // Nor does one that uses our own skill, or that is still at work when the person begins with a slash command.
+  assert.deepEqual(contents([before[0], ...byProgram([user('Program question'), calls('Skill'), user('Program again')].map(record => {
+    if (record.type === 'assistant') record.message.content[1].input = { skill: 'cairn-memory:cairn' };
+    return record;
+  })), before[1], ...after]), around);
+  const command = { type: 'user', uuid: 'synthetic-command', message: { role: 'user', content: '<command-name>/tidy</command-name>' } };
+  assert.deepEqual(contents([...before, ...byProgram([user('Program question')]), command, calls(), result(), reply('About the kettle'), ...after]), around);
 });
 
 test('what a program asks for is withheld; what a person types in an editor is not', () => {
@@ -398,4 +431,6 @@ test('whether the assistant ended the turn', () => {
   assert.equal(finished(copy('menu-one')), true);
   assert.equal(finished(copy('menu-one').slice(0, -1)), false);
   assert.equal(finished([...copy('menu-one'), user('next')]), false);
+  assert.equal(finished([...copy('menu-one'), user('A program', { entrypoint: 'sdk-cli' })]), true, 'a program at the same time');
+  assert.equal(finished([user('next'), reply('Looking', 'tool_use'), { ...reply('A program'), entrypoint: 'sdk-cli' }]), false, 'its answer');
 });

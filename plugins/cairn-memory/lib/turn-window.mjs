@@ -28,6 +28,11 @@ const FORGETS = new Set(["forget_in_cairn", "forget_memory", "correct_memory"]);
 const forgets = (record) => record.type === "assistant" && Array.isArray(record.message?.content) &&
   record.message.content.some((block) => block?.type === "tool_use" && FORGETS.has(`${block.name}`.split("__").at(-1)));
 
+// Escape stops a turn and begins none, although Claude Code writes that down like
+// words of the person.
+const stopped = (record, message) => message?.role === "user" && record.promptSource === undefined &&
+  message.content.startsWith("[Request interrupted by user");
+
 /**
  * Where the next turn or a compaction begins in these bytes of a transcript, or
  * undefined. `prompt` names the turn that is ending, whose own first line may
@@ -118,27 +123,36 @@ export async function endOfTurn(file, { turn_size: measured, prompt_id: prompt, 
  * Like `transcriptWindow` with `includeOffsets`, and:
  * - what the person says during a turn, marked `during_turn`;
  * - the turns of a run that a program started are withheld;
- * - a turn in which the assistant forgets something in Cairn is withheld;
+ * - a turn in which the assistant forgets something in Cairn is withheld, also
+ *   when it does so in `later`, what the transcript holds after these lines;
  * - what a subagent wrote is left out, also when it is in the same file;
- * - `turnState.finished` tells whether the assistant ended the last turn.
+ * - `turnState.finished` tells whether the assistant ended the person's last turn.
  */
-export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}) {
-  const messages = [], questions = new Map(), sent = new Set(), byProgram = new Set();
-  const read = (line) => transcriptWindow(line, sessionId, { turnState, pluginRoot })[0];
+export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot, later = "" } = {}) {
+  const messages = [], questions = new Map(), sent = new Set(), byProgram = new Set(), lines = jsonl.split("\n");
+  // A program can write into the same conversation at the same time. Its turns are its own.
+  const programState = {};
+  let state = turnState, kept;
+  const read = (line) => transcriptWindow(line, sessionId, { turnState: state, pluginRoot })[0];
   // What is said during a turn never ends one of our own skills. In such a turn
   // it is withheld like the rest, for example the words given to a forget.
   const readDuring = ({ id, role, texts, at, during_turn }) => {
-    const own = turnState.ownSkillTurn === true;
+    const own = state.ownSkillTurn === true;
     // Text that a hook put beside the words of the person is not theirs. Every
     // part is masked, and once more when they are together.
     const content = redactSecrets(texts.filter((text) => typeof text === "string").filter((text, index) =>
       index === 0 || machineUserRecord({ message: { content: text } }) === null).map(redactSecrets).join("\n"));
     const message = read(JSON.stringify({ type: role, uuid: id, timestamp: at, message: { content } }));
-    turnState.ownSkillTurn ||= own;
+    state.ownSkillTurn ||= own;
     return message && { ...message, ...(during_turn ? { during_turn } : {}), withheld: message.withheld || own };
   };
   let nextOffset = 0, turnStart = 0;
-  for (const [lineIndex, line] of jsonl.split("\n").entries()) {
+  for (const [lineIndex, line] of lines.concat(later.split("\n")).entries()) {
+    if (lineIndex === lines.length) {
+      // From here on it only matters whether the turn that was running forgets something.
+      kept = messages.length;
+      turnState = { ...turnState };
+    }
     const recordOffset = nextOffset;
     nextOffset += Buffer.byteLength(line) + 1;
     let record;
@@ -148,9 +162,13 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     // the program's turn with records of its own, which no longer name the program.
     const program = writtenForProgram(record) || (byProgram.has(record.parentUuid) && !opensTurn(record));
     if (program && record.uuid) byProgram.add(record.uuid);
+    state = program ? programState : turnState;
     // The record of a slash command does not say who began it. After an answer it begins a turn.
     if (!program && (opensTurn(record) || (turnState.finished === true && record.type === "user" &&
-        machineUserRecord(record) === "machine-wrapper"))) turnStart = messages.length;
+        machineUserRecord(record) === "machine-wrapper"))) {
+      if (kept !== undefined) break; // The next turn says nothing about this one.
+      turnStart = messages.length;
+    }
     if (!program && forgets(record)) {
       // What was said before the call, and like one of our own skills all that follows.
       for (const message of messages.slice(turnStart)) message.withheld = true;
@@ -179,17 +197,17 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     }
     if (!program) noteQuestions(record, questions);
 
-    const own = turnState.ownSkillTurn === true;
+    const own = state.ownSkillTurn === true;
     const message = ["user", "assistant"].includes(record.type) ? read(line) : undefined;
-    if (program) turnState.ownSkillTurn ||= own; // It does not end the turn of the person.
+    if (own && stopped(record, message)) state.ownSkillTurn = message.withheld = true;
     if (message) {
       if (typeof record.uuid !== "string" || !record.uuid) message.id = createHash("sha256")
         .update(`${sessionId}\0${lineIndex}\0${message.role}\0${message.content}`).digest("hex");
       add(message);
     }
-    if (opensTurn(record)) turnState.finished = false;
+    if (opensTurn(record)) state.finished = false;
     else if (record.type === "assistant")
-      turnState.finished = ![undefined, null, "tool_use", "pause_turn"].includes(record.message?.stop_reason);
+      state.finished = ![undefined, null, "tool_use", "pause_turn"].includes(record.message?.stop_reason);
   }
-  return messages;
+  return messages.slice(0, kept);
 }
