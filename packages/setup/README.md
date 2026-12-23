@@ -23,7 +23,7 @@ within about 10 seconds, and Claude Code runs started by scripts or the Agent SD
 are no longer saved. Claude Code automatic saving works
 on macOS. Codex automatic saving on macOS isn't supported yet; the memory tools
 work. To set up only Claude Code, run
-`npx @cairn-ink/memory@latest setup --local --client claude`. Codex CLI versions 0.167.0–0.179.0 are qualified
+`npx @cairn-ink/memory@latest setup --local --client claude`. Codex CLI versions 0.167.0–0.180.0 are qualified
 for automatic capture; if you already use Codex with Cairn, in local or cloud
 mode, rerun setup to pick up the new qualification.
 
@@ -128,7 +128,7 @@ stop them.
 Agent SDK 啟動的 Claude Code 執行也不再被保存。Claude Code 也能在 macOS 自動保存對話。
 Codex 在 macOS 還不支援自動保存，但記憶工具可以正常使用。若只要設定
 Claude Code，請執行 `npx @cairn-ink/memory@latest setup --local --client claude`。
-Codex CLI 0.167.0–0.179.0 已通過格式驗證，可以自動擷取；已經在 Cairn 使用
+Codex CLI 0.167.0–0.180.0 已通過格式驗證，可以自動擷取；已經在 Cairn 使用
 Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的驗證。
 
 `setup --local` 現在預設替所選工具安裝自動 Raw 擷取，把這台電腦上該工具的
