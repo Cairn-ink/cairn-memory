@@ -27,7 +27,8 @@ async function installer(f, name, source) {
   const directory = join(f.scratch, name);
   await mkdir(directory);
   const load = file => JSON.stringify(new URL(file, library).href);
-  for (const file of ['errors.mjs', 'transport.mjs']) await writeFile(join(directory, file), `export * from ${load(file)};\n`);
+  // The part comes first: whatever is loaded before it stays as it is.
+  for (const [file, word] of [['errors.mjs', 'SetupError'], ['transport.mjs', 'requestJSON']]) await writeFile(join(directory, file), `export const { ${word} } = await import(${load(file)});\n`);
   await writeFile(join(directory, 'setup.mjs'), source(load));
   const module = pathToFileURL(join(directory, 'setup.mjs')).href;
   return async (args, choices, code = 0) => {
