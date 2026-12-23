@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { buildCoreLocalCandidate } from '../../packaging/build-core-local.mjs';
 import { createLegacyBackup } from '../../packages/adapter-sqlite/src/legacy/backup.mjs';
@@ -119,6 +119,14 @@ export async function runCandidate(fixture, prepare = binary => migrateFixture(f
     instrumentation, calls, node, env } = fixture;
   const binary = fakeCodex(), preload = instrumentation();
   const { installed, candidateRoot, source, expectedStoreId, database, executable, clients, forkPath, publishedHooks, detach } = await prepare(binary);
+  // An upgrade checks the real Codex program again. The stand-in cannot pass
+  // that check, so its result is renewed with the list of the upgraded engine.
+  const { canonical, KNOWN_FORMATS } = await moduleAt(candidateRoot, 'integrations/codex/qualification.mjs');
+  const { qualificationConfigPath } = clients.codex.request.installation;
+  const [verdict, ...others] = readdirSync(join(dirname(qualificationConfigPath), 'qualification')).filter(name => /^[a-f0-9]{64}\.json$/u.test(name));
+  assert.deepEqual(others, []);
+  const renewed = join(dirname(qualificationConfigPath), 'qualification', verdict);
+  writeFileSync(renewed, JSON.stringify({ ...read(renewed), policy: sha(canonical(KNOWN_FORMATS)) }), { mode: 0o600 });
   const { openStorage } = await moduleAt(candidateRoot, 'packaging/core-local/adapter-slot.mjs');
   const { SQLITE_PHYSICAL_VERSION } = await moduleAt(candidateRoot, 'packages/adapter-sqlite/src/schema/layout.mjs');
   assert.equal(sql(database, db => db.prepare('PRAGMA user_version').get().user_version), SQLITE_PHYSICAL_VERSION);
