@@ -21,7 +21,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
         enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
     } catch (error) {
-      if (!report || disabled) throw error;
+      if (!report || disabled || error.key === 'local_saving_busy') throw error;
       outcome = { status: 'blocked', reason: error.reason ?? 'configuration_conflict', failed: true };
     }
     if (disabled) await disableCapturePreference(root, descriptor, client);

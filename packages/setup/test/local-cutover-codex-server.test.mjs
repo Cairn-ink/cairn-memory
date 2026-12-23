@@ -261,23 +261,29 @@ test('turning saving off and uninstalling wait for a conversation that is being 
   const f = fixture(t);
   startServer(f, 'first', '0.162.0');
   await currentEngine(f);
+  // The other process keeps the lock for this many seconds, or until the command has ended.
   const whileSaving = async (seconds, command) => {
     const hook = spawn(process.execPath, ['--input-type=module', '-e', `
       const { stateLock } = await import(${JSON.stringify(pathToFileURL(join(repo, 'integrations/client/state-lock.mjs')).href)});
-      await stateLock(${JSON.stringify(join(f.root, 'capture/codex/.setup.lock'))}, async () => {
+      await stateLock(${JSON.stringify(join(f.root, 'capture/codex/.setup.lock'))}, () => new Promise(resolve => {
         process.stdout.write('saving');
-        await new Promise(resolve => setTimeout(resolve, ${seconds * 1000}));
-      });`], { env: f.env, stdio: ['ignore', 'pipe', 'inherit'] });
+        ${seconds ? `setTimeout(resolve, ${seconds * 1000})` : "process.stdin.on('end', resolve).resume()"};
+      }));`], { env: f.env, stdio: ['pipe', 'pipe', 'inherit'] });
     const finished = once(hook, 'exit');
-    await once(hook.stdout, 'data');
-    const output = command();
+    assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
+    const result = command();
+    hook.stdin.end();
     assert.deepEqual(await finished, [0, null]);
-    return output;
+    return result;
   };
   const off = [...setup, '--client', 'codex', '--no-capture'];
-  const busy = await whileSaving(60, () => run(f, off));
-  assert.equal(busy.status, 2);
-  assert.match(busy.output, /^Codex is still saving conversations, so its setting was not\s+changed\./mu);
+  for (const args of [setup, off]) {
+    const { status, output } = await whileSaving(undefined, () => run(f, args));
+    assert.equal(status, 2, output);
+    assert.match(output, /^Waited 45 seconds, but Codex was still busy, so its saving setting was not\s+changed\. Run the same command again in a moment\.$/mu);
+    // Neither a wrong state nor a command without the user's options may follow.
+    assert.doesNotMatch(output, /OFF|configuration_conflict|setup --local/u);
+  }
   for (const args of [off, ['uninstall', '--local', '--yes']])
     assert.match(await whileSaving(12, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
 });
