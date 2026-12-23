@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClient, clientProjectId } from '../client/pairing.mjs';
 import { automaticPolicy, automaticGuard } from '../client/automatic-policy.mjs';
@@ -17,6 +17,7 @@ import { captureStopNotice, finishedQualification, markFailedCheck, noFailedChec
   recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
 import { FORMAT } from './parser.mjs';
+import { recordUnclearRun } from './unclear-runs.mjs';
 
 // No --version/schema subprocess on the hook path. Ancestor detection and
 // identity-keyed cache reads are the only host work before capture/recall.
@@ -145,7 +146,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
     if (!session || (!checking && (!session.interactive || host.execSession === true) &&
-        config.captureExec !== true) || signal.aborted) return '';
+        config.captureExec !== true) || signal.aborted) {
+      if (event === 'Stop' && session?.interactive && host.unclear === true && config.captureExec !== true)
+        await recordUnclearRun(dirname(configPath), input.session_id);
+      return '';
+    }
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
     if (!resolved.enabled || resolved.root !== config.root || signal.aborted) return '';

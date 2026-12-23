@@ -1649,6 +1649,10 @@ export const messages = {
     "en": "Only conversations you have yourself in Codex are saved.\n" +
       "Codex work that programs run on their own is not saved. You can turn this on."
   },
+  "codex_unclear_runs": {
+    "zh": "最近 30 天有 {count} 段 Codex 對話沒有保存：分不清楚是你開的，還是程式自動開的。",
+    "en": "Codex conversations not saved in the last 30 days: {count}. Cairn could not tell whether you or a program had started Codex."
+  },
   "codex_exec_enabled": {
     "zh": "程式自動跑的 Codex 工作也會記下，並在提問時參考。",
     "en": "Codex work that programs run on their own is also saved and used when you ask."
@@ -1941,7 +1945,6 @@ Object.assign(messages, {
   "local_capture_disable_interrupted": {"en": "{client} local capture: turning off was interrupted; run `npx @cairn-ink/memory config --local-capture off` again.", "zh": "{client} 本機擷取：關閉作業中斷；請再次執行 `npx @cairn-ink/memory config --local-capture off`。"},
   "local_capture_status": {"en": "{client} local capture: {state} ({reason}). Raw cap: 200,000,000 bytes.", "zh": "{client} 本機擷取：{state}（{reason}）。Raw 上限：200,000,000 bytes。"},
   "local_capture_skipped_over_limit_records": {"en": "Over-limit records skipped: {count}.", "zh": "超過大小上限而略過的紀錄：{count} 筆。"},
-  "local_capture_codex_macos": {"en": "Codex: automatic saving isn't supported on macOS yet; the memory tools work. To set up only Claude Code, run `npx @cairn-ink/memory setup --local --client claude`.", "zh": "Codex：macOS 目前還不支援自動保存，但記憶工具可以正常使用。若只要設定 Claude Code，請執行 `npx @cairn-ink/memory setup --local --client claude`。"},
   "local_capture_codex_approval": {"en": "Codex: approve the new entries in /hooks.", "zh": "Codex：請到 /hooks 核准新增的項目。"},
   "local_capture_qualification_status": {"en": "Codex format qualification: {state} ({reason}).", "zh": "Codex 格式驗證：{state}（{reason}）。"},
   "local_capture_last_qualified": {"en": "Last observed Codex format qualified. If capture stops after a Codex update, rerun setup.", "zh": "上次觀察到的 Codex 格式已通過驗證。若 Codex 更新後擷取停止，請重新執行 setup。"},

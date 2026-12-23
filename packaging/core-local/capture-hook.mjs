@@ -7,6 +7,7 @@ import { privateRead, privateWrite } from '../../integrations/client/private-sta
 import { detectRunningHost, boundBinary, hasQualifiedCreator } from './capture-codex-qualification.mjs';
 import { checkCodexHost, statusIsCurrent } from './capture-codex-check.mjs';
 import { sessionSourceMetadata } from '../../integrations/codex/session-source.mjs';
+import { recordUnclearRun } from '../../integrations/codex/unclear-runs.mjs';
 import { openLocalSource } from '../../integrations/client/raw/local-source-open.mjs';
 import { withCaptureBinding } from './capture-binding.mjs';
 import { dispatchCapture } from './capture-dispatch.mjs';
@@ -46,9 +47,9 @@ async function sourcePresent(binding, path, allowMissing) {
   return true;
 }
 
-async function codexFormat(configPath, context, signal) {
+async function codexFormat(configPath, context, signal, { directory, event }) {
   const host = await detectRunningHost();
-  if (!host || host.execSession === true) fault('capture_refused');
+  if (!host || host.execSession === true && host.unclear !== true) fault('capture_refused');
   const qualification = await checkCodexHost(configPath, host);
   if (qualification.status !== 'qualified') fault('capture_refused');
   const selection = await sessionSourceMetadata(context.sourcePath, context.sessionId, {
@@ -56,6 +57,10 @@ async function codexFormat(configPath, context, signal) {
     qualifyCreator: version => hasQualifiedCreator(configPath, version, { signal }), openSource: openLocalSource,
   });
   if (!selection?.interactive || !await boundBinary(host)) fault('capture_refused');
+  if (host.unclear === true) {
+    if (event === 'Stop') await recordUnclearRun(directory, context.sessionId);
+    fault('capture_refused');
+  }
   return selection.formatAuthority;
 }
 
@@ -129,7 +134,7 @@ async function capture(binding, legacy, input, operation, allowed) {
     operation.check();
     const present = await sourcePresent(binding, context.sourcePath, client === 'claude-code');
     context.pluginRoot = client === 'claude-code' ? binding.supportPath : null;
-    context.formatAuthority = client === 'codex' ? await codexFormat(binding.supportPath, context, operation.signal) : null;
+    context.formatAuthority = client === 'codex' ? await codexFormat(binding.supportPath, context, operation.signal, input) : null;
     await bindRoot(options, identity, initialize, operation);
     return await captureLock(identity.lockPath, async () => {
       runtime.check(identity.wireSessionId);

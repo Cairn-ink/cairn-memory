@@ -81,7 +81,12 @@ test('runs by a program are told from questions that contain the same words',asy
     ['-c instructions=be brief please exec this','brief',true],['-C /Users/some one/work exec a question','one/work',true],
     ['--config=instructions=be brief exec','brief',true],['-c instructions=be -- brief exec','undefined',true],['-i a picture.png exec this','picture.png',true],
     ['-c instructions=be brief please answer','brief'],['-C /Users/someone/work please answer','please'],
-    ['-c a=1 -m exec hello','hello'],['app-server --listen stdio://','app-server'],['why does app-server exec twice','why']])
+    ['-c a=1 -m exec hello','hello'],
+    // One word, a number or a switch: the question starts right after it.
+    ['-c model_reasoning_effort=high spiega questo e quello','spiega'],['-c model_reasoning_effort="high" explica isto e aquilo','explica'],
+    ['--config=features.hooks=true please exec this','please'],['-cmodel=test please exec this','please'],['-c model_reasoning_effort=high exec resume','exec'],
+    ['-c model_reasoning_effort=high -c instructions=be brief please exec this','brief',true],['-c model="a test" exec','test"',true],
+    ['--remote ws://127.0.0.1:1 please exec this','please'],['app-server --listen stdio://','app-server'],['why does app-server exec twice','why']])
     assert.deepEqual(joinedCommand(' '+args),{command:command==='undefined'?undefined:command,unclear},args);
 });
 test('what cannot be told counts as a run by a program, and says so',async()=>{

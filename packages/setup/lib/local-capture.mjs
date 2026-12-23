@@ -130,7 +130,6 @@ async function invoke(root, receipt, args, context) {
 // know fewer formats, and the current engine ignores its verdicts.
 const CODEX_FORMATS = new URL('../runtime/integrations/codex/qualification.mjs', import.meta.url).href;
 export async function codexCaptureNeedsQualification(root, context, { requireQualified = false } = {}) {
-  if ((context.platform ?? process.platform) !== 'linux') return false;
   const receipt = (await captureSettings(root)).clients.codex;
   if (!receipt?.enabled || receipt.retry) return false;
   const packageRoot = engineRoot(root, receipt);
@@ -219,7 +218,6 @@ export async function activeCodexQualification(node, config, context) {
 // An upgrade also ends the previous engine's verdicts. Check Codex again, and
 // report it only when Codex conversations cannot be saved.
 export async function checkUpgradedCodex(root, context) {
-  if ((context.platform ?? process.platform) !== 'linux') return;
   const receipt = (await captureSettings(root)).clients.codex;
   if (!receipt?.enabled || receipt.retry) return;
   const qualification = await activeCodexQualification(receipt.node, join(root, 'capture-support/codex/installation.json'), context);
@@ -231,7 +229,7 @@ export async function noteUnsavedConversations(root, context) {
   const { clients } = await captureSettings(root), unsaved = [];
   for (const client of ['claude', 'codex']) {
     const receipt = clients[client];
-    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    if (!receipt?.enabled || receipt.retry) continue;
     const record = await boundedJSON(join(root, 'capture', client, 'installation.json'), 65536, { privateFile: true }).catch(() => null);
     let stopped = record?.phase === 'disabled';
     if (!stopped && client === 'codex') {
@@ -421,8 +419,7 @@ export async function captureReady(root, clients, context, { handoffOnly = false
     const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)],
       { ...context, timeout: 10000 });
     if (outcome.status !== (receipt.currentOnly ? 'prepared' : 'active')) return false;
-    if (!handoffOnly && client === 'codex' &&
-        (process.platform !== 'linux' || outcome.qualification?.status !== 'qualified')) return false;
+    if (!handoffOnly && client === 'codex' && outcome.qualification?.status !== 'qualified') return false;
   }
   return true;
 }
@@ -530,8 +527,8 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (enable) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
-    if (receipt.currentOnly && outcome.status === 'prepared' && (client !== 'codex' ||
-        process.platform === 'linux' && outcome.qualification?.status === 'qualified')) {
+    if (receipt.currentOnly && outcome.status === 'prepared' &&
+        (client !== 'codex' || outcome.qualification?.status === 'qualified')) {
       outcomes.push({ client, requested: true, prepared: true, state: 'prepared', qualification: outcome.qualification });
       continue;
     }
@@ -612,9 +609,7 @@ export async function captureSkippedOverLimitRecords(root, client) {
   return Math.min(total, Number.MAX_SAFE_INTEGER);
 }
 
-export function showCapture(client, outcome, { write, t, requireActiveCapture, advice, platform = process.platform }, skippedOverLimitRecords = 0) {
-  const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
-  if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
+export function showCapture(client, outcome, { write, t, requireActiveCapture, advice }, skippedOverLimitRecords = 0) {
   // A retained older runtime may omit the DTO. Keep capture status waiting
   // rather than infer a qualified host or inspect its private cache ourselves.
   const verdict = client === 'codex' ? outcome.qualification ??
@@ -628,14 +623,13 @@ export function showCapture(client, outcome, { write, t, requireActiveCapture, a
   write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
   if (client === 'codex' && state !== 'off') {
     const advise = advice ? line => advice.push(line) : write;
-    if (!requireActiveCapture && macCodex) advise(t('local_capture_codex_macos'));
     if (!requireActiveCapture || state === 'on') advise(t('local_capture_codex_approval'));
     if (verdict) {
       const status = ['qualified', 'pending', 'failed'].includes(verdict.status) ? verdict.status : 'pending';
       const reason = /^[a-z_]{1,64}$/.test(verdict.reason ?? '') ? verdict.reason : 'qualification_required';
       write(t('local_capture_qualification_status', { state: status, reason }));
       if (!requireActiveCapture) advise(t(waiting ? 'local_capture_qualification' : 'local_capture_last_qualified'));
-    } else if (!requireActiveCapture && !macCodex && outcome.reason === 'qualification_required') advise(t('local_capture_qualification'));
+    } else if (!requireActiveCapture && outcome.reason === 'qualification_required') advise(t('local_capture_qualification'));
   }
   return { state, reason, temporary: outcome.status === 'active' && outcome.qualification?.status === 'pending' };
 }

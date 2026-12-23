@@ -22,6 +22,7 @@ import { hostedPauseStatus } from '../runtime/integrations/client/hosted-pause.m
 import { readLastCapture, readInstallation, validateInstallation, readCredential, writeCredential, clientOptions,
   promptRecallEnabled, writePromptRecall, forgetFailedChecks, markFailedCheck } from '../runtime/integrations/codex/installed-state.mjs';
 import { observedHosts, qualifyBinary, refreshObservedHost, qualificationStatus, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
+import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
 const events = ['SessionStart','UserPromptSubmit','Stop','PreCompact'];
@@ -308,6 +309,8 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     write(t('codex_prompt_recall_status', { state: t(recallOn ? (formatQualified ? 'on' : 'recall_per_host') : 'off') }));
     if (recallOn) write(t('prompt_recall_off_hint'));
     if(config.captureExec===true)write('  '+t('codex_exec_enabled'));
+    const unclear = await countUnclearRuns(dirname(path));
+    if(unclear)write('  '+t('codex_unclear_runs',{count:unclear}));
     const lastCapture = await readLastCapture(config.root);
     const localCaptureDate = lastCapture ? new Date(lastCapture.at) : null;
     const pad = value => String(value).padStart(2,'0');
