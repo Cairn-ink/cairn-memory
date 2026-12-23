@@ -26,7 +26,8 @@ export function absolute(value) {
 
 export const events = client => client === 'codex' ? ['SessionStart','UserPromptSubmit','Stop','PreCompact'] : ['SessionStart','Stop','PreCompact'];
 
-export function hookSelection(payload, event, client) {
+// `noSource`: null, or no path at all, stands for a conversation that has no transcript yet.
+export function hookSelection(payload, event, client, { noSource = false } = {}) {
   if (!payload || typeof payload !== 'object' || types.isProxy(payload) || Array.isArray(payload) ||
       ![Object.prototype, null].includes(Object.getPrototypeOf(payload))) fault('event_refused');
   const selected = {};
@@ -38,7 +39,7 @@ export function hookSelection(payload, event, client) {
     selected[field] = descriptor.value;
   }
   const { hook_event_name: nativeEvent, session_id: sessionId, transcript_path: sourcePath, source } = selected;
-  if (!events(client).includes(event) || nativeEvent !== event || !id(sessionId) || !absolute(sourcePath) ||
+  if (!events(client).includes(event) || nativeEvent !== event || !id(sessionId) || !(absolute(sourcePath) || noSource && sourcePath == null) ||
       source != null && (typeof source !== 'string' || source.length > 65536)) fault('event_refused');
-  return { sessionId, sourcePath, source: source ?? undefined };
+  return { sessionId, sourcePath: sourcePath ?? null, source: source ?? undefined };
 }

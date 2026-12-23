@@ -1090,10 +1090,9 @@
     "literal:uuid": 1
   },
   "integrations/client/raw/codex.mjs": {
-    "literal:client_id": 2,
-    "literal:id": 1,
-    "literal:thread_id": 1,
-    "literal:turn_id": 1
+    "key:id": 1,
+    "key:thread_id": 1,
+    "key:turn_id": 1
   },
   "integrations/client/raw/message.mjs": {
     "key:sessionId": 2,
@@ -1134,10 +1133,17 @@
   },
   "integrations/codex/parser.mjs": {
     "key:id": 1,
+    "literal:agent_id": 1,
     "literal:client_id": 1,
     "literal:id": 2,
+    "literal:session_id": 1,
     "literal:thread_id": 1,
-    "literal:turn_id": 1
+    "literal:turn_id": 2
+  },
+  "integrations/codex/qualification.mjs": {
+    "key:agent_id": 1,
+    "key:id": 2,
+    "key:session_id": 1
   },
   "plugins/cairn-memory/lib/transcript.mjs": {
     "key:uuid": 1

@@ -191,7 +191,7 @@ test('saving continues after Codex replaces its own program, without setup', lin
   say('second');
   await hook('UserPromptSubmit', host);
   await hook('Stop', host);
-  assert.deepEqual(f.saved(), ['first']);
+  assert.deepEqual(f.saved(), ['first', 'second']);
   assert.deepEqual(await codexCheckStatus(f.config), { status: 'pending', reason: 'qualification_pending' });
   writeFileSync(release, '');
   assert.deepEqual(await settled(f.config), qualified);
@@ -264,10 +264,10 @@ test('only the event that starts a check waits for it, and not without limit', l
   assert.equal((await checkCodexHost(f.config, updated, { launch, wait: 60000 })).status, 'qualified');
 });
 
-test('an unknown format stops with a reason and is not checked again', linux, async t => {
+test('a format that lacks what is read stops with a reason and is not checked again', linux, async t => {
   const f = workspace(t);
   const format = structuredClone(evidence);
-  format.appServer.ThreadItem.description = 'changed';
+  format.appServer.ThreadHistoryMode.enum = ['changed'];
   const host = await program(f.codex, { format });
   let starts = 0;
   const launch = (config, value) => { starts++; return runCodexCheck(config, value); };

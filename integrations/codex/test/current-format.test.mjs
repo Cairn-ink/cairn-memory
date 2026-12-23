@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { parseLine, verifyHeader, QUALIFIED_CREATORS } from '../parser.mjs';
 import { fingerprint, KNOWN_FORMATS } from '../qualification.mjs';
@@ -32,14 +32,16 @@ test('native fingerprints and creator seeds cover one another', () => {
       formats.add(row.fingerprint);
     }
   }
-  assert.deepEqual([...formats], KNOWN_FORMATS.slice(4));
+  // The last entry is no format. It is the digest of the rule that says which fields are read.
+  assert.deepEqual([...formats], KNOWN_FORMATS.slice(4, -1));
 });
 
 const clean = value => assert.doesNotMatch(JSON.stringify(value), /CANARY/);
 function exact(value, keys) {
   assert.deepEqual(Reflect.ownKeys(value).sort(), keys.sort());
 }
-async function both(header, line, observe = () => {}) {
+// `previous`: what the previous local engine makes of a record that is left out now.
+async function both(header, line, observe = () => {}, previous = undefined) {
   const meta = JSON.parse(header).payload;
   const sessionId = meta.id, format = verifyHeader(Buffer.from(header), sessionId);
   const bytes = Buffer.from(header + '\n' + line + '\n');
@@ -64,7 +66,8 @@ async function both(header, line, observe = () => {}) {
       exact(result, ['start','end','content','normalizedUnits','submittedUnits','truncated','message',
         ...(JSON.parse(line).timestamp ? ['occurred_at'] : [])]);
       exact(result.message, ['id','role','content']);
-    } else exact(result, ['start','end','reason']);
+    } else exact(result, ['start','end','reason', ...(result.unread ? ['unread'] : [])]);
+    if (result.unread) return left;
     return result.reason ?? [result.message.role, result.message.content];
   });
   const raw = await decision(async () => {
@@ -86,7 +89,7 @@ async function both(header, line, observe = () => {}) {
       return result.reason ?? [result.message.metadata.role, part.text];
     } finally { await result.message?.close(); }
   });
-  assert.deepEqual(raw, cloud);
+  assert.deepEqual(raw, previous ?? cloud);
   return cloud;
 }
 
@@ -110,12 +113,12 @@ for (const [name, steps] of Object.entries({
 const header = JSON.stringify({ type: 'session_meta', payload: {
   id: 'session', cli_version: '0.167.2', source: 'cli', history_mode: 'paginated',
 } });
-const save = ['assistant','Synthetic answer.'], skip = 'non_conversation', refuse = 'unsupported_format';
-function cell(name, expected, item = {}, payload = {}, type = 'event_msg') {
+const save = ['assistant','Synthetic answer.'], skip = 'non_conversation', refuse = 'unsupported_format', left = 'left out';
+function cell(name, expected, item = {}, payload = {}, type = 'event_msg', previous = expected === left ? refuse : undefined) {
   const line = JSON.stringify({ type, payload: { type: 'item_completed', thread_id: 'session', turn_id: 'turn',
     item: { type: 'AgentMessage', moderation: item.moderation, id: 'item', content: [{ type: 'Text', text: expected === save ? save[1] : 'TEXT_CANARY' }],
       ...item }, ...payload } });
-  test(name, async () => assert.deepEqual(await both(header, line), expected));
+  test(name, async () => assert.deepEqual(await both(header, line, undefined, previous), expected));
 }
 const display = { mode: 'block', reason: 'BLOCK_CANARY' };
 const scores = [{ labels: ['LABEL_CANARY'], scores: { SCORE_CANARY: 0.5 } }];
@@ -157,13 +160,14 @@ cell('hidden before phase', skip, { ...hidden, phase: 'PHASE_CANARY' });
 cell('hidden before content', skip, { ...hidden, content: [{ type: 'PART_CANARY' }] });
 cell('hidden before id', skip, { ...hidden, id: null });
 const user = { type: 'UserMessage', content: [{ type: 'text', text: 'USER_CANARY' }] };
-cell('user moderation refused', refuse, { ...user, moderation: null });
-cell('user false moderation refused', refuse, { ...user, moderation: { moderated: false } });
-cell('unknown user key', refuse, { ...user, extra: 'KEY_CANARY' });
-cell('unknown reply key', refuse, { extra: 'KEY_CANARY' });
-cell('unknown reply key before moderation', refuse, { ...hidden, extra: 'KEY_CANARY' });
-cell('unknown payload key', refuse, {}, { extra: 'KEY_CANARY' });
-cell('unknown event', refuse, {}, { type: 'EVENT_CANARY' });
+const question = ['user','Synthetic question.'], asked = { type: 'UserMessage', content: [{ type: 'text', text: question[1] }] };
+cell('user null moderation ignored', question, { ...asked, moderation: null });
+cell('user false moderation left out', left, { ...user, moderation: { moderated: false } });
+cell('unknown user key', left, { ...user, extra: 'KEY_CANARY' });
+cell('unknown reply key', left, { extra: 'KEY_CANARY' });
+cell('unknown reply key before moderation', skip, { ...hidden, extra: 'KEY_CANARY' });
+cell('unknown payload key', left, {}, { extra: 'KEY_CANARY' });
+cell('unknown event', left, {}, { type: 'EVENT_CANARY' }, undefined, skip);
 // Synthetic from 0.179.0 protocol.rs RawResponseCompletedEvent and GuardianResponseAttribution.
 // The offline service cannot originate a Guardian response.
 test('guardian raw response excluded', async () => {
@@ -187,9 +191,9 @@ cell('file_environment hidden', skip, { ...hidden, file_environment: remote });
 cell('file_environment replaced', skip, { ...replaced, file_environment: remote });
 cell('file_environment zero token count', save, { file_environment: remote }, { content_token_count: 0 });
 cell('file_environment visible', save, { moderation: { moderated: false }, file_environment: remote });
-cell('file_environment user refused', refuse, { ...user, file_environment: remote });
-cell('file_environment user null refused', refuse, { ...user, file_environment: null });
-cell('file_environment sibling refused', refuse, { file_environment: remote, extra: 'KEY_CANARY' });
+cell('file_environment user left out', left, { ...user, file_environment: remote });
+cell('file_environment user null ignored', question, { ...asked, file_environment: null });
+cell('file_environment sibling left out', left, { file_environment: remote, extra: 'KEY_CANARY' });
 
 test('hidden text never reaches scratch', async t => {
   const original = process.env.TMPDIR;
@@ -210,17 +214,27 @@ test('hidden text never reaches scratch', async t => {
         if (/held|sealed|untouched|^a89/i.test(entry.name)) continue;
         const path = join(folder, entry.name);
         if (entry.isDirectory()) scan(path);
-        if (entry.isFile()) {
-          const data = readFileSync(path);
-          if (data.includes(text) || data.includes(Buffer.from(text, 'utf16le'))) found = true;
-        }
+        // The scratch file loses its name as soon as it is open.
+        assert.ok(!entry.isFile());
+      }
+    }
+    // Only Linux shows the files that this process has open.
+    const open = '/proc/self/fd/', linux = process.platform === 'linux';
+    function scanOpen() {
+      for (const fd of readdirSync(open)) {
+        let path;
+        try { path = readlinkSync(open + fd); } catch { continue; } // The list itself is closed by now.
+        if (!path.startsWith(dir) || !statSync(open + fd).isFile()) continue;
+        const data = readFileSync(open + fd);
+        if (data.includes(text) || data.includes(Buffer.from(text, 'utf16le'))) found = true;
       }
     }
     assert.deepEqual(await both(header, line, atStart => {
       if (atStart) reads++;
       scan(dir);
+      if (linux) scanOpen();
     }), visible ? save : skip);
     assert.equal(reads, 2); // Initial parse and source verification.
-    assert.equal(found, visible);
+    assert.equal(found, visible && linux);
   }
 });

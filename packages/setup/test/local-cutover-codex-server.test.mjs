@@ -70,18 +70,19 @@ const ok = (f, args) => {
 };
 const descriptor = f => readDescriptor(f.root, { allowV2: true });
 const config = f => join(f.root, 'capture-support/codex/installation.json');
+const changedFormat = /Codex\s+changed\s+its\s+format\.\s+Saving\s+is\s+paused\s+until\s+Cairn\s+is\s+updated\./u;
 const unsaved = clients => new RegExp(`^${clients} conversations are not saved until the upgrade is\\s+finished\\.$`, 'mu');
 
+// An unknown format lacks something that is read.
 function program(f, version, { known = true } = {}) {
-  const state = join(f.parent, 'codex-' + version + '.json');
-  writeFileSync(state, JSON.stringify({ version, formatEvidence }));
+  const state = join(f.parent, 'codex-' + version + (known ? '' : '-changed') + '.json');
+  writeFileSync(state, JSON.stringify({ version, formatEvidence, changedFormat: !known }));
   const evidence = readJSON(join(formatEvidence, 'binary-' + version, 'format.json'));
-  const markers = known ? SERDE_MARKERS : SERDE_MARKERS.slice(1);
   return '#!' + process.execPath + '\n' + fixtureBinaryGuard(f.parent) +
     'process.env.FAKE_STATE=' + JSON.stringify(state) + ';process.env.FAKE_CALLS=' + JSON.stringify(state + 'l') + ';\n' +
     readFileSync(new URL('./fake-codex.mjs', import.meta.url), 'utf8') +
     '\n/*\n' + Object.values(evidence.hooks).map(value => JSON.stringify(value, null, 2)).join('\n') +
-    '\n' + markers.join('\n') + '\n*/\n';
+    '\n' + SERDE_MARKERS.join('\n') + '\n*/\n';
 }
 
 // The previous engine's pinned packages come from this checkout and the current
@@ -161,17 +162,22 @@ async function currentEngine(f) {
   }
 }
 
-// Make the engine that the first setup recorded know every format except the
-// one of this copy. Returns the check that its own hook would do.
+// Make the engine that the first setup recorded accept only listed formats, as
+// earlier releases did, and know every one except the one of this copy.
+// Returns the check that its own hook would do.
 async function olderEngine(f, copy) {
   const { engineId } = readJSON(join(f.root, 'capture-settings.json')).clients.codex;
   const file = join(dirname(dirname(executableFor(f.root, engineId))), 'integrations/codex/qualification.mjs');
   const { binaryIdentity, qualifyBinary } = await import(pathToFileURL(file));
   const host = async (binaryPath, kind) => ({ binaryPath, identity: await binaryIdentity(binaryPath), kind });
   const { fingerprint } = await qualifyBinary(config(f), await host(copy, 'cli'), { cache: false });
-  const source = readFileSync(file, 'utf8');
-  assert.equal(source.split(`  '${fingerprint}',\n`).length, 2);
-  writeFileSync(file, source.replace(`  '${fingerprint}',\n`, ''));
+  let source = readFileSync(file, 'utf8');
+  for (const [now, before] of [[`  '${fingerprint}',\n`, ''], ['  fingerprint({ revision: 3, needs: neededFields() }),\n', ''],
+    ['accepted=readable(result.evidence,result.version);', 'accepted=KNOWN_FORMATS.includes(digest);']]) {
+    assert.equal(source.split(now).length, 2, now);
+    source = source.replace(now, before);
+  }
+  writeFileSync(file, source);
   const older = await import(pathToFileURL(file) + '?older');
   assert.ok(!older.KNOWN_FORMATS.includes(fingerprint));
   return async (path, kind, expected) => {
@@ -195,7 +201,7 @@ test('setup checks the server that runs Codex conversations, and its next versio
   const unknown = startServer(f, 'third', '0.167.2', { known: false });
   const { status, output } = run(f, setup);
   assert.equal(status, 2, output);
-  assert.match(output, /Codex format qualification: failed \(serde_marker_missing\)/u);
+  assert.match(output, changedFormat);
   assert.equal(await hookSees(f, unknown), 'changed');
 });
 
@@ -216,7 +222,7 @@ test('an engine that knows fewer Codex formats is upgraded, then Codex is checke
   const f = fixture(t);
   // The unknown format keeps the previous engine installed.
   startServer(f, 'first', '0.162.0', { known: false });
-  assert.match(run(f, setup).output, /Codex format qualification: failed \(serde_marker_missing\)/u);
+  assert.match(run(f, setup).output, /Codex format qualification: failed \(format_changed\)/u);
   assert.equal((await descriptor(f)).version, 'cairn-local-installation-v1');
   const server = startServer(f, 'second', '0.167.2');
   const check = await olderEngine(f, server);
@@ -257,7 +263,7 @@ for (const known of [true, false]) test(`an unknown server format does not stop 
   const output = ok(f, confirm);
   assert.match(output, /Local cutover active/u);
   assert.match(output, /Codex local capture: blocked \(qualification_required\)/u);
-  assert.match(output, /Codex format qualification: failed \(serde_marker_missing\)/u);
+  assert.match(output, changedFormat);
 });
 
 test('a tool whose hooks could not be installed gets them before the upgrade', slow, async t => {

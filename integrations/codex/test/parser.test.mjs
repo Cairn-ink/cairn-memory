@@ -80,9 +80,13 @@ for(const patch of [{history_mode:'legacy'},{source:'mcp'},{source:'unknown'},{s
     assert.throws(()=>verifyHeader(Buffer.from(JSON.stringify(row)),sessionId),/unsupported_format/);
   });
 
-for(const mutate of [r=>r.type='new_format',r=>r.payload.type='new_event',r=>r.payload.item.type='new_item',
-  r=>r.payload.item.channel='analysis',r=>r.payload.item.phase='analysis',r=>r.payload.item.content[0].type='output_text',
-  r=>r.payload.item.content[0].secret='fake',r=>r.payload.thread_id='another-thread']) test(`fail closed discriminator ${mutate}`,()=>{
+for(const [mutate,unread=true] of [[r=>r.type='new_format'],[r=>r.payload.type='new_event'],[r=>r.payload.item.type='new_item',false],
+  [r=>r.payload.item.channel='analysis'],[r=>r.payload.item.phase='analysis'],[r=>r.payload.item.content[0].type='output_text'],
+  [r=>r.payload.item.content[0].secret='fake']]) test(`unknown discriminator leaves the record out ${mutate}`,()=>{
+    const row=JSON.parse(lines[4]);mutate(row);
+    assert.deepEqual(parseLine(Buffer.from(JSON.stringify(row)),context),{start:0,end:100,reason:'non_conversation',...(unread?{unread}:{})});
+  });
+for(const mutate of [r=>r.payload.thread_id='another-thread']) test(`fail closed discriminator ${mutate}`,()=>{
     const row=JSON.parse(lines[4]);mutate(row);
     assert.throws(()=>parseLine(Buffer.from(JSON.stringify(row)),context),/unsupported_format/);
   });
