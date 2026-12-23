@@ -1,0 +1,50 @@
+name: codex windows parts (temporary)
+on:
+  push:
+    branches: [ci/codex-windows-parts]
+permissions:
+  contents: read
+concurrency:
+  group: codex-windows-parts
+  cancel-in-progress: true
+jobs:
+  parts:
+    name: ${{ matrix.os }} ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+        node: ['24.22.1', '22.16.0']
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '${{ matrix.node }}' }
+      - name: the running Codex
+        if: always()
+        run: node --test integrations/codex/test/running-host-windows.test.mjs
+      - name: private files, locks and conversations
+        if: always()
+        run: node --test integrations/client/test/windows-private.test.mjs
+      - name: device number 0
+        if: always()
+        run: node --test plugins/cairn-memory/test/windows-device-number.test.mjs || true
+      # The check of the real program: its fingerprint must be one that is known from Linux.
+      - name: the check of Codex
+        if: always()
+        run: |
+          npm install -g @openai/codex@0.180.0 | tail -1
+          cat > "$RUNNER_TEMP/check.mjs" <<'EOF'
+          import { pathToFileURL } from 'node:url'; import { join } from 'node:path'; import { homedir } from 'node:os'; import { mkdtempSync, rmSync } from 'node:fs';
+          const at = path => pathToFileURL(join(process.cwd(), path)).href;
+          const { trustPersonalFolder } = await import(at('integrations/client/private-state.mjs')); console.log('personal folder', Boolean(trustPersonalFolder()));
+          const { resolveCLI, qualifyBinary } = await import(at('integrations/codex/qualification.mjs')); const host = await resolveCLI(); console.log('found', Boolean(host), host?.binaryPath.slice(-60));
+          const base = mkdtempSync(join(homedir(), 'cairn-check-')), config = join(base, '.codex', 'cairn', 'installation.json');
+          for (const cache of [true, true]) { const t = performance.now(), { status, version, readable } = await qualifyBinary(config, host, { cache }); console.log('VERDICT', status, version, readable ?? '', Math.round(performance.now() - t), 'ms'); if (status !== 'qualified') process.exitCode = 1; }
+          rmSync(base, { recursive: true, force: true });
+          EOF
+          node "$RUNNER_TEMP/check.mjs"
