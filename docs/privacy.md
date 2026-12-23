@@ -403,7 +403,9 @@ discarded before handoff. From 0.3.14 it notes on disk only that a turn is due, 
 an empty directory in `capture-due` (see the list above). A turn whose save failed is
 read again from Claude Code's own transcript: by the next save of that conversation,
 which goes on from its last position, or when a new conversation starts in the same
-project folder, and then only up to the size in that note.
+project folder, and then nothing after the size in that note is sent. From 0.3.15 the
+plugin also looks at the lines that follow, on your computer only: when that turn went on
+to forget something in Cairn, what it said before is not sent any more.
 
 The API token is supplied by Claude Code plugin configuration and is not written by this plugin.
 

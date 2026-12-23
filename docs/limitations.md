@@ -1927,13 +1927,14 @@ not reuse of these six.
 - **Not saved:** what you type after a slash command, and the reason you type
   when you refuse an ordinary action.
 - **A turn that forgets something** is recognized by Claude's call of Cairn's tool.
-  What was sent before the call stays with the service: an earlier turn that named
-  the item, for example the one in which Claude asked whether to delete it, and the
-  first part of the turn when the conversation was compacted in the middle of it, or
-  when another hook made Claude go on after its answer. Such a turn is still sent
-  when you forget with a command in a terminal, or when a subagent makes the call.
-  What Claude says after it is left out until you type your next message, for example
-  when a background task ends or when you run a slash command.
+  What was sent before the call, or was being sent at that moment, stays with the
+  service: an earlier turn that named the item, for example the one in which Claude
+  asked whether to delete it, and the first part of the turn when the conversation was
+  compacted in the middle of it, or when another hook made Claude go on after its
+  answer. Such a turn is still sent when you forget with a command in a terminal, or
+  when a subagent makes the call. What Claude says after it is left out until you type
+  your next message, for example when a background task ends or when you run a slash
+  command.
 - **A pause between a question and its answer** leaves out both.
 - **The order** follows the transcript: a menu's question stands where you
   answered it, not where Claude asked.

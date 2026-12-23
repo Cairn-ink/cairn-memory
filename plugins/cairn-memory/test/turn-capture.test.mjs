@@ -268,12 +268,27 @@ test('what was kept back before such a turn forgot something is not sent afterwa
   assert.equal((await f.state()).pendingEnd, await f.size());
   await f.write([...now(forgets), assistant('About the kettle')]); f.up = true; await f.save(await f.size());
   assert.deepEqual(f.texts().slice(1), [['First question', 'First answer']]);
-  assert.deepEqual(f.bodies.map(({ window: { id, start, end } }) => ({ id, start, end }))[1], (({ window: { id, start, end } }) => ({ id, start, end }))(f.bodies[0]), 'the same window');
+  const which = ({ event_id, window: { id, start, end } }) => ({ event_id, id, start, end });
+  assert.deepEqual(which(f.bodies[1]), which(f.bodies[0]), 'the server knows it again');
   // With nothing else in it the window is done, and the save goes on with what came after it.
   f.up = false; f.bodies.length = 0;
   await f.write([user('Forget the pot'), assistant('Looking', 'tool_use')]); await f.save(await f.size(), 'PreCompact');
   await f.write([...now(forgets), assistant('About the pot'), ...turn('Second')]); f.up = true; await f.save(await f.size());
   assert.deepEqual(f.texts().slice(1), [['Second question', 'Second answer']]);
+  assert.equal((await f.state()).offset, await f.size());
+});
+
+test('what the server already has of a window keeps its id when the rest is not sent any more', { timeout: 60000 }, async t => {
+  const f = await computer(t), said = Array.from({ length: 12 }, (_, index) => [user(`Question ${index}`), assistant(`Answer ${index}`)]).flat();
+  await f.start(); await f.ask();
+  await f.write([user('Synthetic beginning'), assistant('Synthetic answer')]); await f.save(await f.size());
+  await f.write([...said, user('Forget the kettle'), assistant('Looking', 'tool_use')]);
+  f.bodies.length = 0; f.before = request => { if (request.url === '/api/memory/capture' && f.bodies.length === 1) f.up = false; };
+  await f.save(await f.size(), 'PreCompact');
+  assert.deepEqual(f.texts().map(texts => texts.length), [24, 2]);
+  f.before = undefined; f.up = true;
+  await f.write([...now(forgets), assistant('About the kettle')]); await f.save(await f.size());
+  assert.deepEqual([f.bodies.length, f.bodies[2].event_id, f.texts()[2]], [3, f.bodies[0].event_id, f.texts()[0]]);
   assert.equal((await f.state()).offset, await f.size());
 });
 
