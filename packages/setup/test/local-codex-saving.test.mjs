@@ -122,4 +122,10 @@ test('installed status follows the verdict, recent skips and causes of blocks', 
   assert.match(summary, /1 conversations stopped where/);
   assert.match(summary, /1 conversations are not saved/);
   assert.match(summary, /3 conversations stopped and do not continue/);
+  // While nothing is saved, no line promises that new conversations are.
+  write(join(cache, host.identity + '.json'), { ...current, identity: host.identity, status: 'changed' });
+  const changed = status();
+  assert.match(changed, /Saving is paused until/);
+  assert.match(changed, /1 conversations stopped where/);
+  assert.doesNotMatch(changed, /stopped and do not continue/);
 });

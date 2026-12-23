@@ -30,7 +30,7 @@ export const KNOWN_FORMATS = Object.freeze([
   '01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c',
   '1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656',
   '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
-  fingerprint({ revision: 2, needs: neededFields() }),
+  fingerprint({ revision: 3, needs: neededFields() }),
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
 export const validVersion = value => typeof value==='string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/u.test(value) && value.length<=100;
@@ -103,14 +103,15 @@ export async function resolveCLI(env=process.env) {
 // this stays the same and the way of checking it changes.
 function neededFields() {
   const input = { session_id: 'string', cwd: 'string', transcript_path: 'string' };
+  const agent = { agent_id: 'string', agent_type: 'string' };
   const textPart = { properties: { type: { literal: 'text' }, text: 'string' } };
   return freezeTable({
     hooks: {
       'session-start.command.input': { properties: { ...input, hook_event_name: { literal: 'SessionStart' }, source: 'string' } },
-      'user-prompt-submit.command.input': { properties: { ...input, hook_event_name: { literal: 'UserPromptSubmit' },
-        prompt: 'string', agent_id: 'string', agent_type: 'string' } },
+      'user-prompt-submit.command.input': { properties: { ...input, ...agent,
+        hook_event_name: { literal: 'UserPromptSubmit' }, prompt: 'string' } },
       'stop.command.input': { properties: { ...input, hook_event_name: { literal: 'Stop' } } },
-      'pre-compact.command.input': { properties: { ...input, hook_event_name: { literal: 'PreCompact' } } },
+      'pre-compact.command.input': { properties: { ...input, ...agent, hook_event_name: { literal: 'PreCompact' } } },
       'user-prompt-submit.command.output': { properties: { hookSpecificOutput: { properties: {
         hookEventName: { literal: 'UserPromptSubmit' }, additionalContext: 'string' } } } },
       'session-start.command.output': { properties: { systemMessage: 'string' } },
@@ -119,7 +120,7 @@ function neededFields() {
       ThreadItem: { variants: [
         { properties: { type: { literal: 'userMessage' }, id: 'string', content: { items: textPart } } },
         { properties: { type: { literal: 'agentMessage' }, id: 'string', text: 'string' },
-          optional: { phase: 'string' } },
+          optional: { phase: 'string', delivery: 'string' } },
       ] },
       UserInput: textPart,
       ThreadHistoryMode: { member: 'paginated' },
@@ -136,14 +137,14 @@ function freezeTable(value) {
 }
 
 // A schema as a list of cases, each a list of conditions that hold together. A definition
-// that cannot be found, or that only leads back to itself, adds no case.
+// that only leads back to itself adds no case. One that cannot be found can be anything.
 const MAX_CASES = 10_000;
 function cases(schema, lookup, open = new Set()) {
   if (schema === true) return [[]];
   if (!schema || typeof schema !== 'object' || Array.isArray(schema) || open.has(schema)) return [];
   const within = new Set(open).add(schema), expand = child => cases(child, lookup, within);
   const all = [[[schema]]];
-  if ('$ref' in schema) all.push(expand(lookup(schema.$ref)));
+  if ('$ref' in schema) all.push(expand(lookup(schema.$ref) ?? true));
   if ('allOf' in schema) all.push(...(Array.isArray(schema.allOf) ? schema.allOf : [null]).map(expand));
   for (const key of ['anyOf', 'oneOf']) {
     if (key in schema) all.push((Array.isArray(schema[key]) ? schema[key] : []).flatMap(expand));

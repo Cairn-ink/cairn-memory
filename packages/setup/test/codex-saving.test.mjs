@@ -1,22 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { unchecked } from '../../../integrations/codex/test/unchecked-host.mjs';
 import { header, item, jsonl } from '../../../integrations/codex/test/helpers.mjs';
 import { privateWrite } from '../../../integrations/client/private-state.mjs';
 import { PARSER_REVISION } from '../../../integrations/codex/parser.mjs';
+import { binaryIdentity, observeHost } from '../../../integrations/codex/qualification.mjs';
 import { publishCursor } from '../../../integrations/codex/cursor.mjs';
 import { policyPath } from '../../../integrations/client/automatic-policy.mjs';
 import { setPaused } from '../../../integrations/client/control-state.mjs';
+import { hostedTargetId } from '../../../integrations/client/transport-hosted.mjs';
 import { controlCodex, installedStatus, mergeHooks, setupInstalledCodex } from '../lib/codex-runtime.mjs';
 import { translator } from '../lib/messages.mjs';
 
 const hooks = f => mergeHooks('',f.installation,f.config,null,true);
-async function status(f,verdict,language = 'en',{hooks:text = hooks(f)} = {}) {
+async function status(f,verdict,language = 'en',{hooks:text = hooks(f),dryRun = false} = {}) {
   const lines = [];
   await installedStatus({home:f.home,hostVersion:f.config.hostVersion,cliHost:f.host,hostVerdict:verdict,
-    write:line => lines.push(line),t:translator(language),snapshot:async () => ({text})});
+    write:line => lines.push(line),t:translator(language),snapshot:async () => ({text}),dryRun});
   assert.ok(!lines.includes(translator(language)('status_unsafe')));
   return lines;
 }
@@ -34,8 +36,10 @@ test('unchecked saving is on, recall stays off and an earlier change blocks both
   }
   await f.verdict('changed',true);
   const lines = await status(f,{status:'pending'});
-  assert.ok(lines.includes(JSON.parse(await f.hook('SessionStart')).systemMessage));
-  assert.ok(lines.some(line => line.includes('Saving is paused')));
+  // Status can look at more than one Codex, so it names the version.
+  const notice = JSON.parse(await f.hook('SessionStart')).systemMessage;
+  assert.match(notice,/^Codex changed its format\. Saving is paused/u);
+  assert.ok(lines.includes(notice.replace('Codex','Codex '+f.config.hostVersion)));
   const tr = translator('en');
   assert.ok(lines.includes(tr('codex_hooks_status',{state:tr('unsupported_host')})));
 });
@@ -125,8 +129,9 @@ test('an update that stopped half-way keeps the position when it runs again',asy
   assert.deepEqual(f.sent,['Earlier','Catch up','Later']);
 });
 
-const signIn = {flags:['--reauthorize'],
-  authOptions:{authorization:{authorize:async (_,{save}) => { await save({api_token:'other'}); return {reported:true}; }}}};
+const signInAs = (token,...flags) => ({flags,
+  authOptions:{authorization:{authorize:async (_,{save}) => { await save({api_token:token}); return {reported:true}; }}}});
+const signIn = signInAs('other','--reauthorize');
 const turnOff = async f => {
   await writeFile(join(f.home,'hooks.json'),hooks(f));
   assert.equal(await controlCodex({action:'disable',home:f.home,write:()=>{},t:translator('en'),...files,neutral:f.path,SetupError:Error}),0);
@@ -149,6 +154,20 @@ for (const failed of [false,true]) test('a new sign-in never sends what waited u
   await f.turn('Second after it');
   assert.deepEqual(f.sent.map((text,index) => [f.tokens[index],text]),
     [['synthetic','Earlier'],['other','First after it'],['other','Second after it']]);
+});
+
+test('a sign-in after the record of the installation was lost sends nothing that waited before it',async t => {
+  const f = await unchecked(t), hostVerdict = await f.verdict('qualified');
+  await rm(f.installation);
+  await setup(f,hostVerdict,signInAs('first'));
+  await f.turn('Earlier');
+  await f.append(item('Left behind'));
+  await rm(f.installation);
+  await setup(f,hostVerdict,{...signInAs('other'),fresh:false});
+  await f.turn('First after it');
+  await f.turn('Second after it');
+  assert.deepEqual(f.sent.map((text,index) => [f.tokens[index],text]),
+    [['first','Earlier'],['other','First after it'],['other','Second after it']]);
 });
 
 test('text from while automatic memory was off stays out after setup turns it on again',async t => {
@@ -262,6 +281,19 @@ test('status says that conversations are saved only when saving is really set up
   await rm(credential);
   await says('codex_format_pending');
   await privateWrite(credential,signedIn);
+  // Hooks of an earlier Cairn wait for the check, and hooks without their files do nothing.
+  const program = join(f.config.runtime,'integrations','codex','qualification.mjs'), current = await readFile(program,'utf8');
+  await writeFile(program,current.replaceAll('savingAllowed','another'));
+  await says('codex_format_pending');
+  await rm(program);
+  await says('codex_format_pending');
+  await writeFile(program,current);
+  await says('codex_format_unchecked');
+  // The website was on pause when the hooks last asked.
+  const website = join(f.root,'hosted-pause',hostedTargetId(f.config)+'.json'), active = await readFile(website,'utf8');
+  await privateWrite(website,JSON.stringify({...JSON.parse(active),paused:true}));
+  await says('codex_format_pending');
+  await privateWrite(website,active);
   // A damaged record of a check is no sign that Codex changed. It is removed, and saving goes on.
   await f.verdict('qualified',true);
   const damaged = join(f.cache,'a'.repeat(64)+'.json');
@@ -292,4 +324,23 @@ test('status separates recent stops, explicit refusals and older permanent stops
     for (const kind of ['current','refused','older'])
       assert.ok(lines.includes(translator(language)('codex_stopped_'+kind,{count:1})),lines.join('\n'));
   }
+  // While nothing is saved, no line promises that new conversations are.
+  await f.verdict('changed',true);
+  const lines = await status(f,{status:'pending'}), tr = translator('en');
+  assert.deepEqual(['current','refused','older'].map(kind => lines.includes(tr('codex_stopped_'+kind,{count:1}))),[true,true,false]);
+});
+
+test('a dry run checks another program too, and writes nothing',async t => {
+  const f = await unchecked(t), binaryPath = join(f.path,'editor');
+  // Its messages are gone from the schema.
+  await writeFile(binaryPath,`#!/bin/sh
+if [ "$1" = --version ]; then echo 'codex-cli 0.167.0'; exit; fi
+echo '{"definitions":{"v2":{}}}' > "$4/codex_app_server_protocol.schemas.json"
+`,{mode:0o700});
+  await observeHost(f.installation,{binaryPath,kind:'app-server',identity:await binaryIdentity(binaryPath)});
+  const before = await readdir(f.cache), blocked = translator('en')('codex_format_changed',{version:'0.167.0'});
+  assert.ok((await status(f,{status:'pending'},'en',{dryRun:true})).includes(blocked));
+  assert.deepEqual(await readdir(f.cache),before);
+  assert.ok((await status(f,{status:'pending'})).includes(blocked));
+  assert.notDeepEqual(await readdir(f.cache),before);
 });

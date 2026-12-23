@@ -27,7 +27,7 @@ export const KNOWN_FORMATS = Object.freeze([
   '01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c',
   '1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656',
   '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
-  '144f2645d0a9e93e7b11945d02964017e66a2bbcb1f0a1fd0ea1691add8b8965',
+  '704a684eb016f56bc5989dc17d98989bfe9534b6a6c306d5f3fa9663439326aa',
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
 // The previous engine, and a version with another list of formats, keep their

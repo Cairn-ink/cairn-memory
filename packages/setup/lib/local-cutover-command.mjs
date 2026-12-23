@@ -365,7 +365,8 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     }
     if (check?.diagnostics) {
       if (check.diagnostics.skips >= 3) write(context.t('local_capture_codex_skips'));
-      for (const kind of ['format', 'refused', 'stopped']) {
+      // The text about the last kind promises that new conversations are saved.
+      for (const kind of ['format', 'refused', ...(check.status === 'changed' ? [] : ['stopped'])]) {
         const count = check.diagnostics[kind];
         if (count > 0) write(context.t('local_capture_codex_' + kind, { count }));
       }

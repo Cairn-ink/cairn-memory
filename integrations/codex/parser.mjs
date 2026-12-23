@@ -45,7 +45,7 @@ export const set = value => value !== false && value != null && value !== 0 && v
 export function telling(name, value = true) {
   const words = name.replace(/([a-z\d])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^a-z\d]+/u).filter(word => word);
   const holds = list => words.some(word => list.some(start => word.startsWith(start)));
-  if (holds(rules.words) || /(?:^| )opt ?out/u.test(words.join(' '))) return set(value);
+  if (holds(rules.words) || /(?:^| )opt(?:ed)? ?out(?: |$)/u.test(words.join(' '))) return set(value);
   if (!holds(rules.kept)) return false;
   return words.some(word => rules.denied.includes(word)) ? set(value) : words.length === 1 && value === false;
 }
@@ -134,7 +134,8 @@ export function unfamiliar({ row, event, thread, type }, sessionId, textPart, hi
 }
 
 // `frozen`: an earlier version has begun to send this record. It read every delivery, and
-// the same batch has to come out again.
+// the same batch has to come out again. Only a reply has a phase and a delivery; on a message
+// of the person they are unknown keys.
 export function classify(row, sessionId, parts, unknown, omit, frozen = false) {
   const typeOf = value => {
     if (kindOf(value) !== 'object' || typeof value.type !== 'string' || telling(value.type)) unsupported();
@@ -149,13 +150,13 @@ export function classify(row, sessionId, parts, unknown, omit, frozen = false) {
   const user = type === 'UserMessage', role = user ? 'user' : 'assistant';
   if (typeof p.thread_id !== 'string' || p.thread_id !== sessionId || typeof p.turn_id !== 'string') unsupported();
   if (!user && omit) return skip; // Codex hid this reply. Nothing else in it is read.
-  const delivery = frozen ? null : item.delivery;
+  const phase = user ? null : item.phase, delivery = user || frozen ? null : item.delivery;
   if (typeof item.id !== 'string' || !Array.isArray(item.content) || parts[role] === 'stop' ||
-      item.phase != null && typeof item.phase !== 'string' ||
+      phase != null && typeof phase !== 'string' ||
       delivery != null && typeof delivery !== 'string') unsupported();
   if (unknown(role) || parts[role] === 'unread' ||
       delivery != null && !rules.deliveries.includes(delivery) ||
-      item.phase != null && !rules.phases.includes(item.phase))
+      phase != null && !rules.phases.includes(phase))
     return { ...skip, role, unread: true };
   return { role, reason: parts[role] };
 }
@@ -172,13 +173,14 @@ export function parseLine(bytes, { sessionId, wireSessionId, epoch, start, end, 
     const verdict = partVerdict(user, { type, hasText: typeof part?.text === 'string',
       invalidRich: part?.text_elements != null && !Array.isArray(part.text_elements),
       keys: Object.keys(part ?? {}).filter(key => part[key] !== null), rich: part?.text_elements?.length });
-    parts[role] = combineParts(parts[role], verdict);
+    // An earlier version looked no further than the first part that it left out.
+    parts[role] = frozen ? parts[role] || verdict : combineParts(parts[role], verdict);
     if (type === (user ? 'text' : 'Text')) texts.push(part.text);
   }
   const mark = item?.moderation, hidden = moderated(mark, mark != null && extra('moderation', mark));
   const decision = classify(row, sessionId, parts,
     scope => extra('row', row) || extra('payload', p) || extra(scope, item), hidden, frozen);
-  const whose = unfamiliar({ row: row.type, event: p?.type, thread: p?.thread_id, type: item?.type }, sessionId,
+  const whose = frozen ? undefined : unfamiliar({ row: row.type, event: p?.type, thread: p?.thread_id, type: item?.type }, sessionId,
     Array.isArray(item?.content) && item.content.some(part => part?.type === 'text'), hidden);
   if (whose === 'assistant') decision.unread = true;
   if (whose === 'user' || decision.role === 'user') onUser?.(whose === 'user' || decision.unread === true);

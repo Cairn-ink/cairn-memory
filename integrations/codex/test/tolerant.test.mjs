@@ -103,7 +103,7 @@ const cases = [
   ['part type required', stop, (r,p,i,b) => { delete b.type; }],
   ['part type', stop, (r,p,i,b) => { b.type = 7; }, 'assistant'],
   ['part type object', stop, (r,p,i,b) => { b.type = {}; }],
-  ['phase type', stop, (r,p,i) => { i.phase = false; }],
+  ['phase type', stop, (r,p,i) => { i.phase = false; }, 'assistant'],
   ['phase object', stop, (r,p,i) => { i.phase = { name: 'final_answer' }; }, 'assistant'],
   ['delivery', save, (r,p,i) => { i.delivery = 'async'; }, 'assistant'],
   ['delivery type', stop, (r,p,i) => { i.delivery = ['async']; }, 'assistant'],
@@ -122,6 +122,9 @@ const cases = [
   ['item extra', unread, (r,p,i) => { i.future = 'CANARY'; }],
   ['item null', save, (r,p,i) => { i.future = null; }],
   ['user phase', unread, (r,p,i) => { i.phase = 'final_answer'; }],
+  ['user phase of another type', unread, (r,p,i) => { i.phase = { name: 'CANARY' }; }],
+  ['user delivery', unread, (r,p,i) => { i.delivery = 'async'; }],
+  ['user delivery of another type', unread, (r,p,i) => { i.delivery = { when: 'CANARY' }; }],
   ['user environment', unread, (r,p,i) => { i.file_environment = {}; }],
   ['user moderation', unread, (r,p,i) => { i.moderation = { moderated: true }; }],
   ['unknown part', unread, (r,p,i) => { i.content.push({ type: 'future' }); }],
@@ -159,16 +162,33 @@ test('a reply that an earlier version began to send reads the same again', async
   await message.close();
 });
 
+// What an earlier version left out of a piece, it leaves out again when the piece is repeated.
+test('a piece that an earlier version began to send is cut in the same way again', () => {
+  const read = (change, frozen) => {
+    const row = JSON.parse(item('Synthetic text.')), waits = [];
+    change(row.payload, row.payload.item);
+    const { reason, unread: left = false } = parseLine(Buffer.from(JSON.stringify(row)),
+      { sessionId: session, wireSessionId: session, epoch: 0, start: 0, end: 1, frozen, onUser: value => { waits.push(value); } });
+    return [reason, left, waits];
+  };
+  const parts = (p, i) => { i.content[0].text_elements = [{}]; i.content.push({ type: 'future' }); };
+  assert.deepEqual(read(parts, false), ['non_conversation', true, [true]]);
+  assert.deepEqual(read(parts, true), ['rich_input', false, [false]]);
+  const around = p => { p.type = 'task_complete'; };
+  assert.deepEqual(read(around, false), ['non_conversation', false, [true]]);
+  assert.deepEqual(read(around, true), ['non_conversation', false, []]);
+});
+
 const values = [false, null, 0, '', [], {}, true, 1, 'CANARY', [0], { a: null }];
 const isSet = value => !!value && (typeof value !== 'object' || Object.keys(value).length > 0);
 const tells = [
   ...'private incognito temporary ephemeral retention expire delete redact forget confidential sensitive hide hidden discard purge'.split(' ')
     .flatMap(word => [word, `is_${word}`, `thread-${word}d`, `${word}Mode`, `chat${word[0].toUpperCase()}${word.slice(1)}`]),
-  ...['opt_out', 'optOut', 'user-opt-out', 'memoryOptOut'],
+  ...['opt_out', 'optOut', 'optout', 'user-opt-out', 'memoryOptOut', 'opted_out_at'],
   ...['store', 'persist', 'consent'].flatMap(word => [`do_not_${word}`, `never-${word}`, `dont${word[0].toUpperCase()}${word.slice(1)}`]),
 ].map(name => [name, isSet]);
 const bare = ['store', 'stored', 'persist', 'consent'].map(name => [name, value => value === false]);
-const silent = ['restored', 'thread_restored', 'auth_identity', 'withIdentifier', 'adopt_output', 'case_insensitive',
+const silent = ['restored', 'thread_restored', 'auth_identity', 'withIdentifier', 'adopt_output', 'opt_output', 'optOuter', 'case_insensitive',
   'persist_extended_history', 'history_store', 'datastore', 'notify'].map(name => [name, () => false]);
 test('privacy names and values at the header and hook', () => {
   assert.match(PARSER_REVISION, /^[a-f0-9]{64}$/);

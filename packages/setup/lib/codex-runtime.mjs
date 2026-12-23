@@ -258,6 +258,17 @@ function registeredHooks(text,config,path) {
     group.hooks?.some(hook => hook.command === hookCommand(config,path,event))));
 }
 
+// Hooks of an earlier Cairn wait until a program passed its check. They are absent when
+// their folder is gone.
+const savesUnchecked = config => readFile(join(config.runtime,'integrations/codex/qualification.mjs'),'utf8')
+  .then(text => text.includes('export async function savingAllowed('),() => false);
+// What the website said last. Another state costs a request, so nobody asks for it here.
+async function lastHostedPause(config) {
+  const bytes = await privateRead(join(config.root,'hosted-pause',hostedTargetId(config)+'.json'),{missing:true});
+  const state = bytes === undefined ? null : JSON.parse(bytes);
+  return conforms('pause-state',state) && state.enforced ? state.paused ? 'paused' : 'active' : 'unknown';
+}
+
 // Whether the hooks are set up to save, or what is missing.
 async function hookState(path,snapshot) {
   const config = await readInstallation(path);
@@ -269,8 +280,8 @@ async function hookState(path,snapshot) {
     !policy || policy.dailyCap!==config.dailyCap?'policy_missing_or_conflicting':'registered'};
 }
 
-const hooksWork = found => found.then(async ({config,state}) => state==='registered' &&
-  !(await readControlState(config.root)).paused).catch(() => false);
+const hooksWork = found => found.then(async ({config,state}) => state==='registered' && await savesUnchecked(config) &&
+  !(await readControlState(config.root)).paused && await lastHostedPause(config)!=='paused').catch(() => false);
 // Whether the hooks save with this program. They also do before it was checked.
 export const savesNow = async (path,snapshot,verdict) =>
   await hooksWork(hookState(path,snapshot)) && savingAllowed(path,verdict);
@@ -297,7 +308,7 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     let verdict={status:'pending'};
     try {
       host=await refreshObservedHost(host);
-      verdict=installed?await qualifyBinary(path,host):await cachedQualification(path,host);
+      verdict=installed?await qualifyBinary(path,host,{cache:!dryRun}):await cachedQualification(path,host);
     } catch { continue; }
     if(host.identity!==cliHost?.identity || host.kind!==cliHost?.kind)verdicts.push({host,verdict,version:verdict.version,observed:true});
   }
@@ -348,17 +359,16 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     if(config.captureExec===true)write('  '+t('codex_exec_enabled'));
     if (await unreadCount(config.root) >= 3) write(t('codex_format_unread'));
     for (const [kind,count] of Object.entries(await stoppedCounts(config.root)))
-      if (count) write(t('codex_stopped_' + kind,{count}));
+      // The text about the older ones promises that new conversations are saved.
+      if (count && (kind!=='older' || verdicts.some(item=>item.saving))) write(t('codex_stopped_' + kind,{count}));
     const lastCapture = await readLastCapture(config.root);
     const localCaptureDate = lastCapture ? new Date(lastCapture.at) : null;
     const pad = value => String(value).padStart(2,'0');
     const captureDate = localCaptureDate ? `${localCaptureDate.getFullYear()}-${pad(localCaptureDate.getMonth()+1)}-${pad(localCaptureDate.getDate())} ${pad(localCaptureDate.getHours())}:${pad(localCaptureDate.getMinutes())}` : null;
     write(t(captureDate ? 'codex_last_capture' : 'codex_last_capture_none', {date:captureDate}));
     write(t('codex_hooks_trust'));
-    const hostedBytes = await privateRead(join(config.root,'hosted-pause',target+'.json'),{missing:true});
-    const hosted = hostedBytes===undefined ? null : JSON.parse(hostedBytes);
-    if (verbose || (conforms('pause-state',hosted) && hosted.enforced && hosted.paused))
-      write(t('codex_hosted_pause_status',{state:conforms('pause-state',hosted)&&hosted.enforced?t(hosted.paused?'paused':'active'):t('unknown')}));
+    const hosted = await lastHostedPause(config);
+    if (verbose || hosted==='paused') write(t('codex_hosted_pause_status',{state:t(hosted)}));
     if(verbose){
       const availability = await hostedPauseStatus(config);
       write(t('codex_shared_pause_availability',{state:t('pause_availability_'+availability.state.replaceAll(' ','_'))}));
@@ -687,7 +697,10 @@ export async function setupInstalledCodex(context) {
       (await inspectAutomaticPolicy(config.root,endpoint)).policy?.dailyCap === dailyCap &&
       [previous,config].some(entry => registeredHooks(hooksBefore.text,entry,path));
     if (!update) {
-      if (previous) await rotateBoundary(previous.root);
+      // Positions can also be left when the record of the installation is gone, and this
+      // sign-in can be another account.
+      const left = await privateList(join(config.root,'codex-cursors'),{missing:true}).catch(() => ['unreadable']);
+      for (const root of new Set([...(previous?[previous.root]:[]),...(left?.length?[config.root]:[])])) await rotateBoundary(root);
       await privateWrite(path,JSON.stringify(config));
       progress.install=true;
     }

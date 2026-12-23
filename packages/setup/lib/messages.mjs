@@ -274,7 +274,11 @@ export const messages = {
       "  Check again:\n" +
       "npx @cairn-ink/memory status --client codex"
   },
-  "codex_format_changed": formatChanged,
+  // Status can look at more than one Codex, so it names the version.
+  "codex_format_changed": {
+    "zh": formatChanged.zh.replace("Codex", "Codex {version}"),
+    "en": formatChanged.en.replace("Codex", "Codex {version}")
+  },
   "codex_format_unread": formatUnread,
   "codex_stopped_current": {
     "zh": "{count} 段對話停在讀不懂的地方，更新 Cairn 後會接著存。",

@@ -2280,9 +2280,10 @@ an unreadable record, or at a header that Cairn cannot read, can resume when an
 update reads it differently. Permanent stops from older releases, and a request
 in Codex's hook input to keep a conversation unsaved, remain in effect.
 
-Codex can continue a conversation in another transcript file. Text of the first
-file that was still waiting to be sent, for example because the network was
-down, is not sent afterwards.
+Codex can continue a conversation in another transcript file. If text of the
+first file still waits to be sent then, for example because the network was
+down, the first turn in the new file is not saved. The waiting text is saved
+only if it can be sent before that turn ends.
 
 ## Codex new-session boundary (installer 0.5.3)
 

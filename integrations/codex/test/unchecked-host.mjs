@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, writeFile } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
@@ -22,6 +22,9 @@ export async function unchecked(t) {
   const cache = join(home,'cairn','qualification'), transcript = join(path,'rollout.jsonl');
   const binaryPath = join(path,'codex'), hostVersion = '0.166.0', endpoint = 'https://example.invalid';
   await mkdir(root,{recursive:true,mode:0o700});
+  // Status looks at this file of the installed hooks.
+  await mkdir(join(path,'integrations','codex'),{recursive:true});
+  await copyFile(new URL('../qualification.mjs',import.meta.url),join(path,'integrations','codex','qualification.mjs'));
   await writeFile(binaryPath,'synthetic',{mode:0o700});
   const host = {binaryPath,kind:'cli',identity:await binaryIdentity(binaryPath)};
   const config = {version:1,enabled:true,hostVersion,codex:binaryPath,node:process.execPath,home,root,

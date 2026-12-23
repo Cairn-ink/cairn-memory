@@ -41,7 +41,8 @@ function exercise(label, document, parent, key, { optional = false, other = fals
         parent[key] = wrapper;
         assert.equal(readable(base), true, JSON.stringify(wrapper));
       }
-      for (const wrapper of [{ anyOf: [original, { type: 'integer' }] }, { oneOf: [{ allOf: [{ type: 'boolean' }] }, ref] }]) {
+      for (const wrapper of [{ anyOf: [original, { type: 'integer' }] }, { oneOf: [{ allOf: [{ type: 'boolean' }] }, ref] },
+        { anyOf: [original, { $ref: prefix + 'Missing' }] }]) {
         parent[key] = wrapper;
         assert.equal(readable(base), other, JSON.stringify(wrapper));
       }
@@ -76,7 +77,7 @@ function exercise(label, document, parent, key, { optional = false, other = fals
   });
 }
 for (const [event, extra] of [['session-start', ['source']], ['user-prompt-submit', ['prompt', 'agent_id', 'agent_type']],
-  ['stop', []], ['pre-compact', []]]) {
+  ['stop', []], ['pre-compact', ['agent_id', 'agent_type']]]) {
   const doc = base.hooks[event + '.command.input'];
   for (const key of ['hook_event_name', 'session_id', 'cwd', 'transcript_path', ...extra]) {
     exercise(event, doc, doc.properties, key);
@@ -92,9 +93,9 @@ exercise('start output', start, start.properties, 'systemMessage', { other: true
 const app = base.appServer;
 const variant = (schema, tag) => schema.oneOf.find(v => v.properties.type.enum.includes(tag)).properties;
 for (const [name, tag, keys] of [['ThreadItem', 'userMessage', ['type', 'id', 'content']],
-  ['ThreadItem', 'agentMessage', ['type', 'id', 'text', 'phase']], ['UserInput', 'text', ['type', 'text']]]) {
+  ['ThreadItem', 'agentMessage', ['type', 'id', 'text', 'phase', 'delivery']], ['UserInput', 'text', ['type', 'text']]]) {
   const props = variant(app[name], tag);
-  for (const key of keys) exercise(tag, app, props, key, { optional: key === 'phase' });
+  for (const key of keys) exercise(tag, app, props, key, { optional: ['phase', 'delivery'].includes(key) });
   if (tag === 'userMessage') exercise('content', app, props.content, 'items', { other: true });
 }
 for (const name of ['ThreadItem', 'UserInput', 'ThreadHistoryMode']) exercise('app', app, app, name, { other: true });
