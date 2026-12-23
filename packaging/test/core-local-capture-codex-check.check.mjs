@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -72,7 +72,7 @@ async function settled(config) {
   assert.fail('the check did not finish');
 }
 
-async function engine(t) {
+async function engine(t, { beforeUpgrade = async () => {} } = {}) {
   const { path } = createTestWorkspace(t);
   const f = await installerFixture(t, { db: join(path, 'legacy.sqlite'), clients: ['codex'] });
   await f.setEngine("console.log(JSON.stringify(args[1] === 'stop' ? { still_running: 0 } : { daemons: [] }));");
@@ -103,7 +103,9 @@ async function engine(t) {
   assert.equal((await createLocalRawSetup({ installationDirectory }).activate()).status, 'active');
   const options = { root: f.root, manifest, env: f.env, captureClient: 'codex' };
   await runLocalCutover({ ...options, action: 'prepare' });
-  const { targetPath } = await runLocalCutover({ ...options, action: 'activate-capture' });
+  const activate = extra => runLocalCutover({ ...options, ...extra, action: 'activate-capture' });
+  await beforeUpgrade({ config, codex, activate });
+  const { targetPath } = await activate();
   const directory = join(installationDirectory, readdirSync(installationDirectory).find(name => name.startsWith('core-')));
 
   // Only the search for the parent process is replaced. The packaged hook
@@ -185,6 +187,40 @@ test('saving continues after Codex replaces its own program, without setup', lin
   await hook('Stop', host);
   assert.deepEqual(f.saved(), ['first', 'second', 'third']);
   assert.equal(checks(f.codex), 2);
+});
+
+test('a conversation is saved right after an upgrade, also when the previous engine wanted to wait', linux, async t => {
+  let host, folder, before;
+  const f = await engine(t, { async beforeUpgrade({ config, codex, activate }) {
+    // Setup does not find a program that belongs to an editor. The previous
+    // engine met it a moment ago, did not know its format and noted a wait.
+    host = await program(codex);
+    folder = join(dirname(config), 'qualification');
+    const at = Date.now(), note = JSON.stringify({ identity: host.identity, status: 'failed', reason: 'format_changed', at, retryAfter: at + 300000 });
+    writeFileSync(join(folder, host.identity + '.local-attempt.json'), note, { mode: 0o600 });
+    // Nothing else is removed, and no link is followed.
+    writeFileSync(join(folder, 'other.local-attempt.json'), note, { mode: 0o600 });
+    writeFileSync(join(dirname(config), 'linked.json'), note, { mode: 0o600 });
+    symlinkSync('../linked.json', join(folder, '0'.repeat(64) + '.local-attempt.json'));
+    before = readdirSync(folder);
+    // An upgrade that does not reach its end changes nothing here.
+    let last;
+    await assert.rejects(activate({ onCheckpoint: async state => {
+      last = state;
+      if (state === 'capture-native-published') throw new Error('stopped');
+    } }));
+    assert.equal(last, 'capture-native-published');
+    assert.deepEqual(readdirSync(folder), before);
+  } });
+  assert.deepEqual(readdirSync(folder), before.filter(name => name !== host.identity + '.local-attempt.json'));
+  assert.ok(existsSync(join(dirname(f.config), 'linked.json')));
+
+  const { say, hook } = f.conversation('synthetic-session');
+  await hook('UserPromptSubmit', host);
+  say('first');
+  await hook('Stop', host);
+  assert.deepEqual(f.saved(), ['first']);
+  assert.deepEqual(await codexCheckStatus(f.config), qualified);
 });
 
 test('a Codex event waits for its turn only when something could be lost', linux, async t => {
