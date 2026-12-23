@@ -75,19 +75,23 @@ test('local status says so too, for the engine in use', { ...linux, timeout: 300
   await recordUnclearRun(join(home, '.cairn-memory/capture/codex'), 'synthetic-session');
   const after = status();
   assert.ok(after.includes(translator('en')('codex_unclear_runs', { count: 1 })), after);
-  // The same screens on a Mac: an engine from before macOS was supported saves nothing from Codex there.
+  // The same screens on a Mac. An update has left two open Codex programs behind.
   const preload = join(parent, 'mac.mjs'), earlier = translator('en')('local_capture_codex_macos').replace(/\s+/gu, ' ');
   writeFileSync(preload, `import { registerHooks } from 'node:module';
     registerHooks({ load(url, context, next) {
       const module = next(url, context), from = 'platform = process.platform';
+      if (url.endsWith('/runtime/integrations/codex/running-host-darwin.mjs')) return { ...module,
+        source: 'export const detectDarwinHost = async () => undefined, countReplaced = async () => 2;' };
       if (!url.endsWith('/lib/setup.mjs')) return module;
       if (!module.source.toString().includes(from)) throw new Error('setup no longer takes a platform');
-      return { ...module, source: module.source.toString().replace(from, "platform = 'darwin'") };
+      return { ...module, source: module.source.toString().replaceAll(from, "platform = 'darwin'") };
     } });`);
-  const supported = status({ preload });
-  assert.ok(!supported.includes(earlier), supported);
+  const supported = status({ preload }), replaced = translator('en')('codex_replaced', { count: 2 });
+  assert.ok(supported.includes(replaced) && !supported.includes(earlier), supported);
+  // An engine from before macOS was supported saves nothing from Codex there, however new the program is.
   const engines = join(home, '.cairn-memory/engine'), inside = 'app/node_modules/cairn-memory-core-local-candidate/integrations/codex/running-host-darwin.mjs';
   for (const engine of readdirSync(engines)) rmSync(join(engines, engine, inside), { force: true });
-  assert.ok(status({ preload }).includes(earlier));
-  assert.ok(!status().includes(earlier));
+  const unsupported = status({ preload }), linuxScreen = status();
+  assert.ok(unsupported.includes(earlier) && !unsupported.includes(replaced), unsupported);
+  assert.ok(!linuxScreen.includes(earlier) && !linuxScreen.includes(replaced), linuxScreen);
 });

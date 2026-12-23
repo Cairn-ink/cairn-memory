@@ -204,12 +204,19 @@ export async function setupDetected(argv, context) {
   }
   if (!code) {
     write('');
-    if (shared) write(t('done_shared'));
-    const next = shared ? (claudeReady && codexReady ? 'next_reopen' : 'next_both') :
-      agreed.includes('claude') ? 'claude_restart' : 'next_codex';
-    // The memory tools alone have no hooks to allow. Their own next step is on the screen already.
-    if (!fallback || context.progress.install || agreed.includes('claude')) write(t(next));
-    if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
+    // What was written decides, not what was planned. The step of a tool that has no automatic
+    // memory now has said what there is.
+    const claude = agreed.includes('claude') && !context.progress.claudeDisabled;
+    const codex = agreed.includes('codex') && context.progress.install === true;
+    if (shared && claude && codex) {
+      write(t('done_shared'));
+      // Codex asks again about entries that changed.
+      write(t(claudeReady && codexReady && !context.progress.hooks ? 'next_reopen' : 'next_both'));
+    } else {
+      if (claude) write(t('claude_restart'));
+      if (codex) write(t('next_codex'));
+    }
+    if (codex && !claudeReady) write(t('optional_mcp'));
   }
   return code;
 }

@@ -312,8 +312,8 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     if (existing && (!usable || !existing.enabled || (!credential &&
         (envName || transport.http_headers_helper || Object.keys(transport.http_headers || {}).length ||
           Object.keys(transport.env_http_headers || {}).length)))) {
-      write(t('codex_repair'));
-      automaticStatus(write, t); return 0;
+      write(t('codex_automatic'));
+      write(t('codex_repair')); return 0;
     }
     if (credential && usable) {
       write(t('codex_credential_kept'));

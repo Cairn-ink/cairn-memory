@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { appendFile, chmod, copyFile, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { policyPath } from '../../client/automatic-policy.mjs';
 import { setPaused } from '../../client/control-state.mjs';
@@ -109,14 +110,20 @@ test('only a conversation that would have been saved counts',{timeout:30000},asy
   assert.equal(await script('Stop',unclear),0);
   assert.equal(await count(),'1','a run that is known to be a program is no unclear one');
   assert.deepEqual([...new Set(asked.map(String))],[config.endpoint+'/api/memory/pause-state,GET,'],'it asks for the pause alone');
-  assert.doesNotMatch(JSON.stringify(await second.hook('Stop',unclear)),/question/u);
-  assert.equal(await count(),'1','the hook itself does not wait for the website');
-  await second('Stop',unclear);
+  const asks=asked.length,[handed]=await second.hook('Stop',unclear);
+  assert.doesNotMatch(JSON.stringify(handed),/question/u);
+  assert.deepEqual([asked.length,await count()],[asks,'1'],'the hook itself neither asks the website nor counts');
+  await start('worker',handed);
   assert.equal(await count(),'2');
-  // During a pause nothing is saved, so nothing is missing because of the host.
+  // During a pause nothing is saved, so nothing is missing because of the host. The same for a
+  // pause that began after the end of the turn, also when it is over before the worker counts.
+  const paused=await conversation('eeeeeeee','cli'),[earlier]=await paused.hook('Stop',unclear);
   await setPaused(root,true);
-  assert.equal(await (await conversation('eeeeeeee','cli'))('Stop',unclear),0);
+  assert.equal(await paused('Stop',unclear),0);
+  await start('worker',earlier);
   await setPaused(root,false);
+  await start('worker',earlier);
+  assert.equal(await count(),'2');
   // The same for a pause that was set on the website, for a website that does not answer, and
   // for the turn of a helper that Codex started itself.
   const another=await conversation('ffffffff','cli');
@@ -127,11 +134,15 @@ test('only a conversation that would have been saved counts',{timeout:30000},asy
   website={paused:false,generation:2,enforced:true};
   await another('Stop',unclear,{agent_id:'synthetic-helper'});
   assert.equal(await count(),'2');
-  // Nothing had asked since that pause ended.
+  // Nothing had asked since that pause ended. The first worker finds out. As with saving, the
+  // next turn is the first one that counts.
+  await another('Stop',unclear);
+  assert.equal(await count(),'2');
   await another('Stop',unclear);
   assert.equal(await count(),'3');
   // Codex has just updated itself. A turn that ends before the first check of the new program
   // waits for that check in its worker. Only then the header of the conversation can be read.
+  // A new run by a program ends there, without a question to the website.
   const updated=join(path,'codex');
   await copyFile(process.execPath,updated);
   const next={binaryPath:updated,identity:await binaryIdentity(updated)},marker=join(home,'cairn','qualification',next.identity+'.pending');
@@ -139,14 +150,14 @@ test('only a conversation that would have been saved counts',{timeout:30000},asy
   const [early]=await (await conversation('99999999','cli')).hook('Stop',{...next,...unclear});
   const [scripted]=await (await conversation('88888888','exec')).hook('Stop',{...next,newRun:true});
   assert.doesNotMatch(JSON.stringify([early,scripted]),/question/u);
+  const before=asked.length,waiting=[early,scripted].map(content=>
+    runInstalled(installation,'worker',Readable.from([Buffer.from(JSON.stringify(content))]),{signal:AbortSignal.timeout(20000)}));
+  await delay(300);
+  assert.deepEqual([asked.length,await count()],[before,'3'],'the workers wait');
   await qualifyBinary(installation,{...host,...next},{collect:async()=>({version,evidence:await formatFixture(version),binarySha256:'b'.repeat(64)})});
   await unlink(marker);
-  await start('worker',early);
-  assert.equal(await count(),'4');
-  const before=asked.length;
-  await start('worker',scripted);
-  assert.equal(await count(),'4');
-  assert.equal(asked.length,before,'a new run by a program ends at the header of its conversation');
+  await Promise.all(waiting);
+  assert.deepEqual([asked.length,await count()],[before+1,'4']);
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
   const fourth=await conversation('dddddddd','cli');

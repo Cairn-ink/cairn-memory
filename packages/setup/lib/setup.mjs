@@ -458,6 +458,7 @@ export async function main(argv, {
     }
     if (!entries.every(entry => entry.enabled === true)) {
       write(t('plugin_disabled'));
+      progress.claudeDisabled = true;
       return 0;
     }
     const config = await configuration(run);

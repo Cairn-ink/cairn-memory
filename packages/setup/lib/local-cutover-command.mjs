@@ -5,8 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
-import { codexUnsupported, currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { codexUnsupported, currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture, showUnsavedCodex } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -367,8 +366,7 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
-    const unclear = client === 'codex' && await countUnclearRuns(join(root, 'capture', client));
-    if (unclear) write(context.t('codex_unclear_runs', { count: unclear }));
+    if (client === 'codex') await showUnsavedCodex(root, { ...context, unsupported });
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {
       write(`${label} capture archived Raw without saving memories for a chunk (${failure.code}).`);

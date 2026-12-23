@@ -23,6 +23,7 @@ import { readLastCapture, readInstallation, validateInstallation, readCredential
   promptRecallEnabled, writePromptRecall, forgetFailedChecks, markFailedCheck } from '../runtime/integrations/codex/installed-state.mjs';
 import { observedHosts, qualifyBinary, refreshObservedHost, qualificationStatus, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
+import { countReplaced } from '../runtime/integrations/codex/running-host-darwin.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
 const events = ['SessionStart','UserPromptSubmit','Stop','PreCompact'];
@@ -315,6 +316,8 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     if(config.captureExec===true)write('  '+t('codex_exec_enabled'));
     const unclear = await countUnclearRuns(dirname(path));
     if(unclear)write('  '+t('codex_unclear_runs',{count:unclear}));
+    const replaced = platform==='darwin' && await countReplaced();
+    if(replaced)write('  '+t('codex_replaced',{count:replaced}));
     const lastCapture = await readLastCapture(config.root);
     const localCaptureDate = lastCapture ? new Date(lastCapture.at) : null;
     const pad = value => String(value).padStart(2,'0');

@@ -4,7 +4,7 @@ import { clearTimeout, setTimeout } from 'node:timers';
 import { performance } from 'node:perf_hooks';
 import { captureLock } from './capture-lock.mjs';
 import { privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
-import { detectRunningHost, boundBinary, hasQualifiedCreator } from './capture-codex-qualification.mjs';
+import { detectRunningHost, boundBinary, cachedQualification, hasQualifiedCreator } from './capture-codex-qualification.mjs';
 import { checkCodexHost, statusIsCurrent } from './capture-codex-check.mjs';
 import { sessionSourceMetadata } from '../../integrations/codex/session-source.mjs';
 import { recordUnclearRun } from '../../integrations/codex/unclear-runs.mjs';
@@ -47,15 +47,18 @@ async function sourcePresent(binding, path, allowMissing) {
   return true;
 }
 
+// The first line of a conversation says whether a person began it.
+const firstLine = (configPath, context, { version }, signal) => sessionSourceMetadata(context.sourcePath, context.sessionId, {
+  signal, qualifiedCreatorVersion: version,
+  qualifyCreator: creator => hasQualifiedCreator(configPath, creator, { signal }), openSource: openLocalSource,
+});
+
 async function codexFormat(configPath, context, signal, { directory, event }) {
   const host = await detectRunningHost();
   if (!host || host.execSession === true && host.unclear !== true) fault('capture_refused');
   const qualification = await checkCodexHost(configPath, host);
   if (qualification.status !== 'qualified') fault('capture_refused');
-  const selection = await sessionSourceMetadata(context.sourcePath, context.sessionId, {
-    signal, qualifiedCreatorVersion: qualification.version,
-    qualifyCreator: version => hasQualifiedCreator(configPath, version, { signal }), openSource: openLocalSource,
-  });
+  const selection = await firstLine(configPath, context, qualification, signal);
   if (!selection?.interactive || !await boundBinary(host)) fault('capture_refused');
   if (host.unclear === true) {
     // Both local engines count in one place: an upgrade keeps the number.
@@ -69,12 +72,14 @@ async function codexFormat(configPath, context, signal, { directory, event }) {
 // a headless Claude Code run, in codex exec, and for a prompt in a conversation
 // that already has a position. This look takes no lock. It decides only how
 // long the event waits.
-async function savesNothing({ directory, event, payload, headless }) {
+async function savesNothing({ directory, event, payload, headless }, signal) {
   try {
     const { authority, supportPath } = JSON.parse(await privateRead(join(directory, 'binding.json'))), legacy = dirname(directory);
     if (authority.client === 'claude-code') return headless === true;
     const context = hookSelection(payload, event, authority.client), host = await detectRunningHost();
-    if (host?.execSession === true || host?.newRun === true) return context.source !== 'fork';
+    // On macOS a person's question can look like codex exec.
+    if (host?.execSession === true || host?.newRun === true &&
+        !(await firstLine(supportPath, context, await cachedQualification(supportPath, host), signal))?.interactive) return context.source !== 'fork';
     // Another program needs its check, also when the conversation has a position.
     if (event !== 'UserPromptSubmit' || !await statusIsCurrent(supportPath, host)) return false;
     const identity = await loadIdentity({ authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') },
@@ -211,7 +216,7 @@ export async function runBoundCapture(input, signal) {
     delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
-    const turn = await savesNothing(input) ? NO_TURN_MS : TURN_MS;
+    const turn = await savesNothing(input, operation.signal) ? NO_TURN_MS : TURN_MS;
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
       async (binding, legacy) => {
         const allowed = () => savingAllowed(legacy, binding.authority.client);

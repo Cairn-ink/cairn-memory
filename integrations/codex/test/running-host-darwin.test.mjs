@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
-import { detectDarwinHost, launchKind } from '../running-host-darwin.mjs';
+import { countReplaced, detectDarwinHost, launchKind } from '../running-host-darwin.mjs';
 import { binaryIdentity, resolveCLI, validHost } from '../qualification.mjs';
 
 const NPM='/Users/someone/.nvm/versions/node/v24.24.0/lib/node_modules/@openai/codex/node_modules/@openai/codex-darwin-arm64/vendor/aarch64-apple-darwin/bin/codex';
@@ -41,6 +41,10 @@ const hook={pid:500,parent:400,name:'/bin/zsh',args:'-c hook'};
 const shell={pid:200,parent:1,name:'-zsh'};
 const codex=(args,more={})=>({pid:400,parent:300,name:NPM,binary:NPM,args,...more});
 const launcher={pid:300,parent:200,name:'node',args:'/usr/local/bin/codex'};
+// A hook and the programs above it, closest first: the arguments of a Codex, or between for a shell.
+const between=Symbol('shell');
+const above=(...programs)=>[hook,...programs.map((value,index)=>({pid:400-index,parent:index===programs.length-1?200:399-index,
+  ...(value===between?{name:'/bin/zsh',args:'-c codex'}:{name:NPM,binary:NPM,args:value})})),shell];
 
 test('the Codex that runs the hook is found through its parents, with the file the system names',async()=>{
   const {detect,calls}=mac([hook,codex('please exec this question'),launcher,shell]);
@@ -55,11 +59,6 @@ test('a program started by its name alone, and the names of Homebrew and of a re
     const host=await mac([hook,codex('',{name:'codex',binary}),shell]).detect();
     assert.equal(host.binaryPath,binary);assert.equal(host.identity,await identity(binary));
   }
-});
-test('the closest Codex is the host, and a run by a program further up still counts',async()=>{
-  const chain=args=>[hook,codex('app-server --listen stdio://'),{...launcher,parent:250},codex(args,{pid:250,parent:200,name:'codex'}),shell];
-  assert.deepEqual(await mac(chain('exec resume --last a question')).detect(),{identity:await identity(NPM),binaryPath:NPM,kind:'app-server',pid:400,execSession:true,unclear:true});
-  assert.equal((await mac(chain('a question')).detect()).execSession,undefined);
 });
 test('a program that is not Codex, or no Codex at all, gives no host',async()=>{
   assert.equal(await mac([hook,shell]).detect(),undefined);
@@ -77,9 +76,10 @@ test('a number that another program took in between gives no host',async()=>{
   for(const id of [500,400,300,200])for(const value of [LATER,null])
     assert.equal(await mac([hook,codex('a question'),launcher,shell],{before:{[id]:value}}).detect(),undefined,`${id} ${value}`);
   // The Codex further up ended: whether a program had started this one is not known any more.
-  const chain=[hook,codex('app-server'),codex('a question',{pid:250,parent:200,name:'codex'}),shell].map(row=>row.pid===400?{...row,parent:250}:row);
-  const host=await mac(chain,{after:{250:LATER}}).detect();
-  assert.equal(host.execSession,true);assert.equal(host.unclear,true);
+  for(const value of [LATER,null]) {
+    const host=await mac(above('app-server --listen stdio://',between,'a question'),{after:{398:value}}).detect();
+    assert.deepEqual([host.execSession,host.unclear],[true,true]);
+  }
 });
 test('only the first text entry names the program',async()=>{
   const entry=(...lines)=>['ftxt',...lines,''].join('\n'),run=text=>mac([hook,codex('a question'),shell],{text}).detect();
@@ -104,43 +104,68 @@ test('how Codex was started is told from its joined arguments',()=>{
     // Without resume, the conversation says who began it here, too.
     ['maybe','-C /Users/some one/work exec a question','-C /Users/some one/work spiega questo e quello','-c instructions=be brief why does exec fail','-m test please exec this'],
     ['other','','a question','resume --last','-m test resume --last','please exec this and resume that','why does app-server exec twice and resume','-- exec resume --last'],
-    ['app-server','app-server --listen stdio://','-c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled'],
+    ['app-server','app-server','app-server --listen stdio://','-c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled'],
+    ['own-server','app-server --listen unix:// --analytics-default-enabled -c features.x=true --managed-daemon','app-server daemon','app-server daemon start'],
+    ['manager','app-server daemon pid-update-loop'],
+    // Some options have no value. Behind them the next word is certain.
+    ['other','--search why did exec fail, and how do I resume it?','--no-daemon --yolo why did exec fail, and how do I resume it?','--no-daemon -- exec resume --last','--oss resume --last'],
+    ['new','--search exec a question','--no-daemon e a question'],
+    ['unclear','--no-daemon exec resume --last','--yolo -C /Users/some one/work exec resume --last','--search -C /Users/My app-server exec resume --last','--unknown why did exec fail, and how do I resume it?'],
+    ['app-server','--strict-config app-server','--search app-server'],
+    // An argument can have several lines.
+    ['unclear','exec -c note=one\ntwo resume --last','-c note=one\ntwo exec resume --last'],
+    ['other','a question\nexec resume --last','a question\n  400 '+START+'     exec'],
   ])for(const line of lines)assert.equal(launchKind(line&&' '+line),kind,line);
 });
-test('what cannot be told counts as a run by a program, and says so',async()=>{
-  for(const args of ['exec resume --last a question','-C /Users/some one/work exec resume --last']) {
-    const host=await mac([hook,codex(args),shell]).detect();
-    assert.deepEqual([host.execSession,host.unclear,host.newRun],[true,true,undefined]);assert.ok(validHost(host));
+// Every known way in which Codex is started. What is fine here is still left to the first line of the conversation.
+const run='exec run the smoke test',hidden='-C /Users/some one/work exec run the smoke test',again='exec resume --last go on';
+const own=['app-server --listen unix:// --managed-daemon','app-server daemon pid-update-loop'],server='app-server --listen stdio://';
+const editor='-c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled';
+for(const [name,refused,...trees] of [
+  ['a person in a terminal',false,['a question'],['resume 0199'],['fork 0199'],['-m test'],['']],
+  ['a question that begins with exec, or has that word behind an option',false,['exec format error, what is wrong?'],['-C /Users/some one/work why does exec fail']],
+  ['a question that reads like exec resume',true,['exec resume --last fails in CI. Why?'],['-C /Users/some one/work exec and resume']],
+  ["Codex's own server, whatever the terminal that started it was asked",false,...['','a question',run,hidden,again,'exec resume --last fails in CI. Why?'].map(args=>[...own,args])],
+  ["Codex's own server, after that terminal was closed",false,own,[own[0]]],
+  ['the editor extension, and any other program that is no Codex',false,[editor],[server],[server,between]],
+  ['codex exec, codex review and codex mcp-server, which their own conversations tell',false,[run],[hidden],['review --uncommitted'],['mcp-server'],[run,between,'a question'],[run,'a question']],
+  ['codex exec resume',true,[again],['-m test '+again]],
+  ['a terminal that a run by a program started',true,...[run,hidden,again].flatMap(args=>[['resume 0199',between,args],['resume 0199',args]])],
+  ["the same with Codex's own server",true,...[run,hidden,again].map(args=>[...own,'resume 0199',between,args])],
+  ['a server that a run by a program started',true,...[run,hidden,again].flatMap(args=>[[server,between,args],[server,args],[editor,args]])],
+  ["Codex's own server, when a run by a program started that",true,...[run,hidden,again].flatMap(args=>[[...own,between,args],[...own,'app-server daemon start',args],[own[0],args],[own[0],between,args]])],
+])test(name+(refused?' cannot be told from a run by a program':' is not refused'),async()=>{
+  for(const tree of trees) {
+    const host=await mac(above(...tree)).detect(),label=JSON.stringify(tree.map(String));
+    assert.deepEqual([host.execSession,host.unclear],refused?[true,true]:[undefined,undefined],label);
+    assert.equal(host.newRun,launchKind(' '+tree[0])==='new'?true:undefined,label);
+    assert.equal(host.kind,/(?:^| )app-server/u.test(tree[0])?'app-server':'cli',label);
+    assert.deepEqual([host.pid,host.binaryPath],[400,NPM],label);assert.ok(validHost(host));
   }
 });
-test('a new run is told by its own conversation, unless it started another Codex',async()=>{
-  for(const [args,newRun] of [['exec a question',true],['exec format error, what is wrong?',true],['-C /Users/some one/work exec a question',undefined]]) {
-    const host=await mac([hook,codex(args),shell]).detect();
-    assert.deepEqual([host.execSession,host.unclear,host.newRun],[undefined,undefined,newRun],args);assert.ok(validHost(host));
-    const below=await mac([hook,codex('resume 0199'),{...launcher,parent:250},codex(args,{pid:250,parent:200,name:'codex'}),shell]).detect();
-    assert.deepEqual([below.execSession,below.unclear,below.newRun],[true,true,undefined],args);
+test('a line of a question that looks like a row leaves it open where the arguments end',async()=>{
+  const line=pid=>`why?\n  ${pid} ${START}     ${NPM} a question`;
+  // A program that was not asked for, the same one twice, and a line without a name.
+  for(const text of [line(77),line(400),line(398),`why?\n  77 ${START}`]) {
+    assert.deepEqual(await mac(above(text)).detect(),{...await mac(above('exec resume --last')).detect()},text);
+    assert.equal((await mac(above(server,between,text)).detect()).unclear,true,text);
   }
+  // Other text with several lines stays the text of its program.
+  assert.equal((await mac(above('why?\n 77 is a number\nexec resume --last')).detect()).unclear,undefined);
 });
-test("Codex's own servers belong to the program that was started",async()=>{
-  // The terminal's Codex starts a manager, which starts the server that runs the hooks.
-  const served=async(args,...outer)=>{
-    const host=await mac([hook,codex('app-server --listen unix:// --managed-daemon'),codex('app-server daemon pid-update-loop',{pid:300,parent:250}),
-      ...(args===undefined?[]:[codex(args,{pid:250,parent:outer.length?150:200,name:'codex'})]),...outer,shell]).detect();
-    assert.equal(host.kind,'app-server');
-    return [host.execSession,host.unclear,host.newRun];
-  };
-  for(const args of [undefined,'','a question','exec format error, what is wrong?','-m test please exec this'])
-    assert.deepEqual(await served(args),[undefined,undefined,undefined],args);
-  assert.deepEqual(await served('exec resume --last fails in CI. Why?'),[true,true,undefined]);
-  // A program started the terminal's Codex.
-  assert.deepEqual(await served('resume 0199',codex('exec a question',{pid:150,parent:200,name:'codex'})),[true,true,undefined]);
+test("the terminal of Codex's own server can end during the look, a program above it cannot",async()=>{
+  const tree=above(...own,'a question',between,'a question');
+  for(const value of [LATER,null]) {
+    assert.equal((await mac(tree,{after:{398:value}}).detect()).unclear,undefined);
+    assert.equal((await mac(tree,{after:{396:value}}).detect()).unclear,true);
+  }
 });
 test('nothing from the arguments is returned, also when a list fails',async()=>{
   const host=await mac([hook,codex('-c instructions=private words please exec this, then resume it'),shell]).detect();
   assert.deepEqual(Object.keys(host).sort(),['binaryPath','execSession','identity','kind','pid','unclear']);
   assert.doesNotMatch(JSON.stringify(host),/private|please|instructions/u);
-  for(const line of ['private-first-word more','-c private exec resume','exec private','-m private','-c private words exec'])
-    assert.ok(['unclear','new','maybe','app-server','other'].includes(launchKind(' '+line)),line);
+  for(const line of ['private-first-word more','-c private exec resume','exec private','-m private','-c private words exec','app-server private','app-server daemon private'])
+    assert.ok(['unclear','new','maybe','app-server','own-server','manager','other'].includes(launchKind(' '+line)),line);
   for(const fail of [1,2,3,4])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
 });
 test('a circle or a very long line of parents ends the search',async()=>{
@@ -148,6 +173,45 @@ test('a circle or a very long line of parents ends the search',async()=>{
   const many=Array.from({length:40},(_,index)=>({pid:1000+index,parent:1001+index,name:'/bin/sh'}));
   const chain=[...many,codex('a question',{pid:1040,parent:1})];
   assert.equal(await mac(chain).detect(),undefined);
+});
+
+test('status counts the open programs whose file an update took away',async()=>{
+  const GONE='/opt/homebrew/Caskroom/codex/0.178.0/bin/codex',HERE='/opt/homebrew/Caskroom/codex/0.179.0/bin/codex';
+  // Each program: its arguments, the file that it runs, and what is at that place now.
+  const count=async(programs,{fail}={})=>{
+    const calls=[],rows=programs.map(([args,binary=GONE,now],index)=>({pid:700+index,args,binary,now}));
+    const value=await countReplaced({list:async(file,args)=>{
+      calls.push([file,...args].join(' '));
+      if(fail===calls.length)throw new Error('process_list_unavailable');
+      const ids=args[args.indexOf('-p')+1]?.split(',').map(Number);
+      if(file==='/usr/sbin/lsof') {
+        const row=rows.find(({pid})=>pid===ids[0]);
+        if(row.now==='ended')throw new Error('process_list_unavailable');
+        return `p${row.pid}\nftxt\nD0x1000004\ni77\n${row.now==='no name'?'':`n${row.binary}\n`}ftxt\nD0x1000004\ni9\nn/usr/lib/dyld\n`;
+      }
+      if(args.includes('-x'))return `  300 ${START}     -zsh\n${rows.map(({pid,binary})=>`  ${pid} ${START}     ${binary}\n`).join('')}  900 ${START}     /Applications/codex-helper\n`;
+      assert.deepEqual(ids,rows.map(({pid})=>pid),'only the arguments of Codex are read');
+      return rows.map(({pid,binary,args:text})=>`  ${pid} ${START}     ${binary} ${text}\n`).join('');
+    },file:async path=>{
+      const row=rows.find(({binary})=>binary===path);
+      if(path===HERE)return {dev:0x1000004n,ino:77n};
+      if(row.now==='another')return {dev:0x1000004n,ino:78n};
+      throw Object.assign(new Error('missing'),{code:'ENOENT'});
+    }});
+    return value;
+  };
+  assert.equal(await count([]),0);
+  assert.equal(await count([['a question',HERE],[server,HERE]]),0);
+  assert.equal(await count([['a question'],[server],['a question',HERE]]),2);
+  assert.equal(await count([['a question',GONE,'another']]),1);
+  assert.equal(await count([['a question',GONE,'no name']]),1);
+  assert.equal(await count([['a question',GONE,'ended']]),0);
+  // codex exec is never saved, and the manager runs no conversation.
+  assert.equal(await count([[run],[again],[hidden],[own[1]]]),0);
+  // The conversation of this terminal can run in Codex's own server, which has its file.
+  assert.equal(await count([['a question'],[own[0],HERE],[own[1]]]),0);
+  assert.equal(await count([['a question'],[own[0]]]),1);
+  for(const fail of [1,2])assert.equal(await count([['a question']],{fail}),0);
 });
 
 for(const [arch,suffix,triple] of [['arm64','arm64','aarch64-apple-darwin'],['x64','x64','x86_64-apple-darwin']])

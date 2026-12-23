@@ -162,7 +162,9 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
       if (unclear) {
-        await recordUnclearRun(dirname(configPath), input.sessionId);
+        // Saving has the same condition: no pause and no forget since the end of the turn.
+        const control = await readControlState(config.root);
+        if (!control.paused && control.generation === input.generation) await recordUnclearRun(dirname(configPath), input.sessionId);
         return '';
       }
       const { release, ...handoff } = input;

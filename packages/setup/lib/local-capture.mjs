@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { boundedJSON, canonicalPath, executableFor, ownedDirectory, localFilesystemError, validPath, engineIdPattern, pidIsDead } from './local-descriptor.mjs';
 import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
+import { countReplaced } from '../runtime/integrations/codex/running-host-darwin.mjs';
 import { SetupError } from './errors.mjs';
 
 export const RAW_CAP = 200000000;
@@ -702,8 +703,15 @@ export async function captureStatus(root, client, context) {
     return;
   }
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
-  showCapture(client, outcome, { ...context, unsupported: await codexUnsupported(engineRoot(root, receipt), client, context) }, skippedOverLimitRecords);
-  const unclear = client === 'codex' && await countUnclearRuns(join(root, 'capture', client));
-  if (unclear) context.write(context.t('codex_unclear_runs', { count: unclear }));
+  const unsupported = await codexUnsupported(engineRoot(root, receipt), client, context);
+  showCapture(client, outcome, { ...context, unsupported }, skippedOverLimitRecords);
+  if (client === 'codex') await showUnsavedCodex(root, { ...context, unsupported });
+}
+// The conversations that the hooks have left out, and the open programs for which they save nothing. Both local engines count in one folder.
+export async function showUnsavedCodex(root, { write, t, unsupported, platform = process.platform }) {
+  const unclear = await countUnclearRuns(join(root, 'capture', 'codex'));
+  if (unclear) write(t('codex_unclear_runs', { count: unclear }));
+  const replaced = platform === 'darwin' && !unsupported && await countReplaced();
+  if (replaced) write(t('codex_replaced', { count: replaced }));
 }
 export async function retainedCapture(root) { return Object.values((await captureSettings(root)).clients).some(entry => !entry.placeholder); }

@@ -1643,6 +1643,10 @@ export const messages = {
     "zh": "最近 30 天有 {count} 段 Codex 對話沒有保存：分不清楚是你開的，還是程式自動開的。",
     "en": "Codex conversations not saved in the last 30 days: {count}. Cairn could not tell whether you or a program had started Codex."
   },
+  "codex_replaced": {
+    "zh": "有 {count} 個開著的 Codex 還是更新前的版本，現在的對話不會保存。請把 Codex 關掉再打開，在編輯器裡用的也一樣。",
+    "en": "Open Codex programs that still run the version from before an update: {count}. Their conversations are not saved now. Quit Codex and open it again, in your editor too."
+  },
   "codex_exec_enabled": {
     "zh": "程式自動跑的 Codex 工作也會記下，並在提問時參考。",
     "en": "Codex work that programs run on their own is also saved and used when you ask."
