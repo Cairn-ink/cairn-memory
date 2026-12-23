@@ -9,11 +9,12 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
   const settings = await captureSettings(root);
   const executable = join(dirname(executableFor(root, engineId)), 'capture-cli.mjs');
   const repaired = [], outcomes = [];
-  const unfinished = () => {
-    const stopped = repairing.filter(client => settings.clients[client]?.enabled && !(noCapture && selected.includes(client)) &&
-      (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
-    if (pending && stopped.length) context.write(context.t('local_capture_unsaved', { clients: stopped.length > 1
-      ? context.t('shared_clients') : stopped[0] === 'claude' ? 'Claude Code' : 'Codex' }));
+  const stopped = () => repairing.filter(client => pending && !(noCapture && selected.includes(client)) &&
+    (settings.clients[client]?.enabled || repaired.some(item => item.client === client && item.outcome.status === 'active')) &&
+    (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
+  const unfinished = (clients = stopped()) => {
+    if (clients.length) context.write(context.t('local_capture_unsaved', { clients: clients.length > 1
+      ? context.t('shared_clients') : clients[0] === 'claude' ? 'Claude Code' : 'Codex' }));
   };
   for (const client of repairing) {
     const report = selected.includes(client);
@@ -27,17 +28,17 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
         enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
+      if (disabled) await disableCapturePreference(root, descriptor, client);
     } catch (error) {
       if (!report || disabled || ['local_saving_busy', 'codex_lock'].includes(error.key)) { unfinished(); throw error; }
       outcome = { status: 'blocked', reason: error.reason ?? 'configuration_conflict', failed: true };
     }
-    if (disabled) await disableCapturePreference(root, descriptor, client);
     if (report) repaired.push({ client, receipt, outcome });
   }
   // Said last: a tool that is still busy stops the repair of the others too.
   const failed = repaired.some(({ outcome }) => outcome.failed);
   for (const { client, receipt, outcome } of repaired) {
-    if (pending && failed && outcome.status === 'active') continue;
+    if (failed && outcome.status === 'active' && stopped().includes(client)) continue;
     if (outcome.status === 'active' && client === 'codex') {
       outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
         outcome.request.installation.qualificationConfigPath, context);

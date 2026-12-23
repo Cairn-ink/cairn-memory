@@ -292,14 +292,18 @@ test('turning saving off and uninstalling wait for a conversation that is being 
     assert.match(output, unsaved(args === setup ? 'Claude Code and Codex' : 'Claude Code'));
   }
   // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
+  // Claude Code has its hooks here, but no record of the choice.
   const hooks = join(f.env.CODEX_HOME, 'hooks.json'), { hooks: { Stop, ...events }, ...rest } = readJSON(hooks);
+  const choices = join(f.root, 'capture-settings.json'), recorded = readFileSync(choices);
   writeFileSync(hooks, JSON.stringify({ ...rest, hooks: events }));
+  writeFileSync(choices, JSON.stringify({ version: 1, clients: { codex: readJSON(choices).clients.codex } }));
   const conflict = run(f, setup);
   assert.equal(conflict.status, 2, conflict.output);
   assert.match(conflict.output, /Codex local capture: blocked \(configuration_changed\)/u);
   assert.match(conflict.output, unsaved('Claude Code and Codex'));
   assert.doesNotMatch(conflict.output, /local capture: on/u);
   writeFileSync(hooks, JSON.stringify({ ...rest, hooks: { ...events, Stop } }));
+  writeFileSync(choices, recorded);
   assert.match(ok(f, setup), /Claude Code local capture: on[^]*Codex local capture: on/u);
   assert.equal(existsSync(change), false);
   ok(f, ['uninstall', '--local', '--client', 'claude', '--yes']);
