@@ -221,14 +221,15 @@ the first prompt, without modifying runtime qualification gates.
 
 ## Native format evidence
 
-The five-marker profile and twelve distinct fingerprints cover native
-0.160.1–0.179.0 snapshots and the test build 0.180.0-alpha.28.
+The five-marker profile and thirteen distinct fingerprints cover native
+0.160.1–0.179.0 snapshots, the test build 0.180.0-alpha.28, and nine test builds
+from 0.171.0-alpha.13 to 0.180.0-alpha.5 that the VS Code extension carried.
 Frozen historical fixtures are unchanged. Test
 loaders replace only their marker arrays. The registry change invalidates
 both old qualified and old changed verdicts. An observing hook schedules
 qualification and stays closed; later eligible hooks run after success.
-The seeded creators include the [20 tested versions](test/fixtures/answer-fields.json)
-from 0.167.1 through 0.179.0 and the test build.
+The seeded creators include the [29 tested versions](test/fixtures/answer-fields.json)
+from 0.167.1 through 0.179.0 and those test builds.
 Replies that the service hid, blocked or replaced are not saved.
 If an older writer omits the mark, the reply looks like an ordinary answer.
 
