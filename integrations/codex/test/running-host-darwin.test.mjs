@@ -78,6 +78,8 @@ test('the Codex that runs the hook has to be the same one until the end',async()
   // What is no Codex further up has no part in it.
   for(const id of [300,200])
     assert.deepEqual(await mac([hook,codex('a question'),launcher,shell],{after:{[id]:null}}).detect(),await mac([hook,codex('a question'),launcher,shell]).detect());
+  for(const name of ['(codex-helper)','(codexd)'])
+    assert.deepEqual(await mac([hook,codex('a question'),{...launcher,name},shell]).detect(),await mac([hook,codex('a question'),launcher,shell]).detect());
 });
 test('a Codex further up can end at any moment of the look',async()=>{
   const seen=async(chain,options)=>{const host=await mac(chain,options).detect();return host && [host.execSession,host.unclear];};
@@ -86,7 +88,7 @@ test('a Codex further up can end at any moment of the look',async()=>{
     const chain=above(...tree),last=chain.at(-2);
     for(const value of [LATER,null])assert.deepEqual(await seen(chain,{after:{[last.pid]:value}}),[true,true],JSON.stringify(tree.map(String)));
     // It ended while ps was reading its name. What is left of it can still stand in the second list.
-    for(const name of ['(codex)','(codex-aarch64-ap)'])for(const after of [{[last.pid]:null},{}])
+    for(const name of ['(codex)','(codex-aarch64-ap)','(codex-x86_64-app)'])for(const after of [{[last.pid]:null},{}])
       assert.deepEqual(await seen(chain.map(value=>value===last?{...value,name,args:''}:value),{binary:NPM,after}),[true,true],name);
   }
   // The terminal that started Codex's own server means nothing, also when it is closed just then.
@@ -183,11 +185,13 @@ test('nothing from the arguments is returned, also when a list fails',async()=>{
     assert.ok(['unclear','new','maybe','app-server','own-server','manager','other'].includes(launchKind(' '+line)),line);
   for(const fail of [1,2,3])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
 });
-test('a circle or a very long line of parents ends the search',async()=>{
+test('a circle of parents ends the search, a very long line of them does not',async()=>{
   assert.equal(await mac([{...hook,parent:300},{...launcher,parent:500}]).detect(),undefined);
-  const many=Array.from({length:40},(_,index)=>({pid:1000+index,parent:1001+index,name:'/bin/sh'}));
-  const chain=[...many,codex('a question',{pid:1040,parent:1})];
-  assert.equal(await mac(chain).detect(),undefined);
+  assert.equal(await mac([hook,codex('a question'),{...launcher,parent:400}]).detect(),undefined);
+  const shells=(first,above)=>Array.from({length:40},(_,index)=>({pid:first+index,parent:index===39?above:first+index+1,name:'/bin/sh'}));
+  for(const chain of [[...shells(1000,400),codex('a question',{parent:1})],[hook,codex('a question',{parent:1000}),...shells(1000,1)]])
+    assert.equal((await mac(chain).detect()).pid,400);
+  assert.equal((await mac([hook,codex('a question',{parent:1000}),...shells(1000,2000),codex(run,{pid:2000,parent:1})]).detect()).unclear,true);
 });
 
 test('status counts the open programs whose file an update took away',async()=>{
@@ -226,9 +230,11 @@ test('status counts the open programs whose file an update took away',async()=>{
   for(const args of questions)assert.equal(await count([[args]]),1,args);
   assert.equal(await count([[own[1]]]),0);
   // The conversation of a terminal can run in Codex's own server, which has its file. Not with this option.
-  for(const args of ['a question','-m test a question','exec format error, why?'])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),0,args);
+  for(const args of ['a question','-m test a question','exec format error, why?','what does --no-daemon do?','-- what does --no-daemon do?'])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),0,args);
   for(const args of ['--no-daemon','--no-daemon why?','-m test --no-daemon a question',...questions.slice(1,3)])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),1,args);
   assert.equal(await count([['a question'],[own[0]]]),1);
+  // At most 32 are looked at. Many runs at the same time do not hide a terminal.
+  assert.equal(await count([...Array.from({length:40},()=>[run,HERE]),['a question']]),1);
   for(const fail of [1,2])assert.equal(await count([['a question']],{fail}),0);
 });
 

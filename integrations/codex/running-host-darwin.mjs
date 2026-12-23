@@ -10,8 +10,9 @@ import { basename } from 'node:path';
 
 const PS='/bin/ps', LSOF='/usr/sbin/lsof';
 // npm, Homebrew, the editor extension and Codex's own server name the file codex.
-// In a release archive its name also has the platform. In brackets: it has just ended.
-const program = path => /^codex(?:-(?:aarch64|x86_64)-apple-darwin)?$/u.test(basename(path)) || /^\(codex[^/]*\)$/u.test(path);
+// In a release archive its name also has the platform. In brackets: it has just ended, and its name
+// is cut to 16 characters.
+const program = path => /^codex(?:-(?:aarch64|x86_64)-apple-darwin)?$/u.test(basename(path)) || /^\(codex(?:-aarch64-ap|-x86_64-app)?\)$/u.test(path);
 // File names in any language, dates in one format.
 const run = (file,args) => new Promise((resolve,reject)=>{
   execFile(file,args,{cwd:'/',env:{LC_CTYPE:'en_US.UTF-8',LC_TIME:'C'},timeout:2000,killSignal:'SIGKILL',maxBuffer:4194304,encoding:'utf8'},
@@ -43,13 +44,11 @@ const VALUES=new Set(['-c','--config','--enable','--disable','-m','--model','-p'
 // Options of codex that never have a value. All others at the beginning hide the command.
 const FLAGS=new Set(['--search','--no-daemon','--no-alt-screen','--oss','--yolo','--dangerously-bypass-approvals-and-sandbox','--approve-for-me']);
 const isExec = word => word==='exec' || word==='e';
-// The position of the first word that is no option.
+// The position of the first word that is no option, or of the -- that ends them.
 const command = words => {
-  for(let index=0;index<words.length && words[index]!=='--';index++) {
-    if(!words[index].startsWith('-'))return index;
-    if(VALUES.has(words[index]))index++;
-  }
-  return words.length;
+  let index=0;
+  while(words[index]?.startsWith('-') && words[index]!=='--')index+=VALUES.has(words[index])?2:1;
+  return index;
 };
 /**
  * How this Codex was started, in one fixed word and never in a word of the text.
@@ -70,16 +69,16 @@ export function launchKind(text) {
   if(words[at+1]==='daemon')return words[at+2]==='pid-update-loop'?'manager':'own-server';
   return words.includes('--managed-daemon',at+1)?'own-server':'app-server';
 }
-// For each of these programs its word, and whether it wants no server of Codex's own; undefined for one
-// that has ended, also while its name still stands in the list in brackets.
+// For each of these programs its word, and whether it was told to use no server of Codex's own; undefined
+// for one that has ended, also while its name still stands in the list in brackets.
 async function kindsOf(list,programs) {
   const found=rows(await list(PS,['-ww','-o','pid=,lstart=,args=','-p',programs.map(({id})=>id).join(',')]),NAMED);
   const now=new Map(found.map(row=>[Number(row?.[1]),row]));
   // A line of somebody's text can look like a row. Then nobody can tell where the arguments end.
   if(now.size!==found.length || [...now.keys()].some(id=>!programs.some(value=>value.id===id)))return programs.map(()=>({kind:'unclear'}));
   return programs.map(({id,start,name})=>{
-    const [,,began,line]=now.get(id)??[],text=line?.slice(name.length);
-    return began===start && !name.startsWith('(') && (line===name || line.startsWith(name+' '))?{kind:launchKind(text),alone:text.split(' ').includes('--no-daemon')}:undefined;
+    const [,,began,line]=now.get(id)??[],text=line?.slice(name.length),words=text?.split(' ').filter(Boolean);
+    return began===start && !name.startsWith('(') && (line===name || line.startsWith(name+' '))?{kind:launchKind(text),alone:words.slice(0,command(words)).includes('--no-daemon')}:undefined;
   });
 }
 
@@ -92,7 +91,7 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
     if(all.size!==found.length)return undefined;
     const chain=[];
     let next=all.get(pid);
-    for(;next?.id>1 && chain.length<24 && !chain.includes(next);next=all.get(next.parent))chain.push(next);
+    for(;next?.id>1 && !chain.includes(next);next=all.get(next.parent))chain.push(next);
     const candidates=chain.filter(({name})=>program(name));
     if(next?.id!==1 || !candidates.length)return undefined;
     pid=candidates[0].id;
@@ -122,7 +121,8 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
  * How many open Codex programs have lost their file in an update of Codex. detectDarwinHost gives no
  * host for them, so nothing is saved. The manager runs no conversation. While a server of Codex's own
  * is open, a terminal does not have to run its own either, unless it was told to use no server.
- * codex exec counts as well: a question can look like it, and nothing is saved in both.
+ * codex exec counts as well: a question can look like it, and nothing is saved in both. At most 32
+ * are looked at, those that can be codex exec last.
  */
 export async function countReplaced({list=run,file=stat}={}) {
   try {
@@ -130,8 +130,9 @@ export async function countReplaced({list=run,file=stat}={}) {
       .map(([,number,start,name])=>{const id=Number(number);return {id,start,name};}).filter(({name})=>program(name));
     if(!open.length)return 0;
     const kinds=await kindsOf(list,open),own=kinds.some(value=>value?.kind==='own-server');
-    const hosts=kinds.map(value=>['app-server','own-server'].includes(value?.kind) || value && value.kind!=='manager' && (value.alone || !own));
-    const lost=await Promise.all(open.filter((_,index)=>hosts[index]).slice(0,32).map(async({id})=>{
+    const hosts=open.map(({id},index)=>({id,...kinds[index]})).filter(({kind,alone})=>['app-server','own-server'].includes(kind) || kind && kind!=='manager' && (alone || !own));
+    const run=({kind})=>['new','maybe','unclear'].includes(kind);
+    const lost=await Promise.all([...hosts.filter(value=>!run(value)),...hosts.filter(run)].slice(0,32).map(async({id})=>{
       // One that ends meanwhile is not open any more.
       try {const entry=await programFile(list,id);return entry.i!==undefined && (entry.n===undefined || await replaced(entry,file));}
       catch {return false;}
