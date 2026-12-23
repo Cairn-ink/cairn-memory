@@ -101,8 +101,8 @@ test('how Codex was started is told from its joined arguments',()=>{
     ['unclear','-C /Users/someone/Project -m exec resume --last a question','-p Work Mac e resume --last','--profile=Work Mac exec resume --last',
       '-C /Users/someone/Research e sviluppo resume --last','-c instructions=be brief exec resume --last','-c instructions=be -- brief exec resume',
       '-i a picture.png exec resume --last','-vm test exec resume --last','--not-known value exec resume --last'],
-    // Without resume, the conversation itself says that a program began it.
-    ['other','-C /Users/some one/work exec a question','-C /Users/some one/work spiega questo e quello','-c instructions=be brief why does exec fail'],
+    // Without resume, the conversation says who began it here, too.
+    ['maybe','-C /Users/some one/work exec a question','-C /Users/some one/work spiega questo e quello','-c instructions=be brief why does exec fail','-m test please exec this'],
     ['other','','a question','resume --last','-m test resume --last','please exec this and resume that','why does app-server exec twice and resume','-- exec resume --last'],
     ['app-server','app-server --listen stdio://','-c features.code_mode_host=true -c features.windows_sandbox_service=true app-server --analytics-default-enabled'],
   ])for(const line of lines)assert.equal(launchKind(line&&' '+line),kind,line);
@@ -114,19 +114,33 @@ test('what cannot be told counts as a run by a program, and says so',async()=>{
   }
 });
 test('a new run is told by its own conversation, unless it started another Codex',async()=>{
-  for(const args of ['exec a question','exec format error, what is wrong?']) {
+  for(const [args,newRun] of [['exec a question',true],['exec format error, what is wrong?',true],['-C /Users/some one/work exec a question',undefined]]) {
     const host=await mac([hook,codex(args),shell]).detect();
-    assert.deepEqual([host.execSession,host.unclear,host.newRun],[undefined,undefined,true]);assert.ok(validHost(host));
-    const below=await mac([hook,codex('app-server'),{...launcher,parent:250},codex(args,{pid:250,parent:200,name:'codex'}),shell]).detect();
-    assert.deepEqual([below.execSession,below.unclear,below.newRun],[true,true,undefined]);
+    assert.deepEqual([host.execSession,host.unclear,host.newRun],[undefined,undefined,newRun],args);assert.ok(validHost(host));
+    const below=await mac([hook,codex('resume 0199'),{...launcher,parent:250},codex(args,{pid:250,parent:200,name:'codex'}),shell]).detect();
+    assert.deepEqual([below.execSession,below.unclear,below.newRun],[true,true,undefined],args);
   }
+});
+test("Codex's own servers belong to the program that was started",async()=>{
+  // The terminal's Codex starts a manager, which starts the server that runs the hooks.
+  const served=async(args,...outer)=>{
+    const host=await mac([hook,codex('app-server --listen unix:// --managed-daemon'),codex('app-server daemon pid-update-loop',{pid:300,parent:250}),
+      ...(args===undefined?[]:[codex(args,{pid:250,parent:outer.length?150:200,name:'codex'})]),...outer,shell]).detect();
+    assert.equal(host.kind,'app-server');
+    return [host.execSession,host.unclear,host.newRun];
+  };
+  for(const args of [undefined,'','a question','exec format error, what is wrong?','-m test please exec this'])
+    assert.deepEqual(await served(args),[undefined,undefined,undefined],args);
+  assert.deepEqual(await served('exec resume --last fails in CI. Why?'),[true,true,undefined]);
+  // A program started the terminal's Codex.
+  assert.deepEqual(await served('resume 0199',codex('exec a question',{pid:150,parent:200,name:'codex'})),[true,true,undefined]);
 });
 test('nothing from the arguments is returned, also when a list fails',async()=>{
   const host=await mac([hook,codex('-c instructions=private words please exec this, then resume it'),shell]).detect();
   assert.deepEqual(Object.keys(host).sort(),['binaryPath','execSession','identity','kind','pid','unclear']);
   assert.doesNotMatch(JSON.stringify(host),/private|please|instructions/u);
-  for(const line of ['private-first-word more','-c private exec resume','exec private','-m private'])
-    assert.ok(['unclear','new','app-server','other'].includes(launchKind(' '+line)),line);
+  for(const line of ['private-first-word more','-c private exec resume','exec private','-m private','-c private words exec'])
+    assert.ok(['unclear','new','maybe','app-server','other'].includes(launchKind(' '+line)),line);
   for(const fail of [1,2,3,4])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
 });
 test('a circle or a very long line of parents ends the search',async()=>{

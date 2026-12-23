@@ -208,7 +208,7 @@ export async function setupDetected(argv, context) {
     const next = shared ? (claudeReady && codexReady ? 'next_reopen' : 'next_both') :
       agreed.includes('claude') ? 'claude_restart' : 'next_codex';
     // The memory tools alone have no hooks to allow. Their own next step is on the screen already.
-    if (!toolsOnly || agreed.includes('claude')) write(t(next));
+    if (!fallback || context.progress.install || agreed.includes('claude')) write(t(next));
     if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
   }
   return code;

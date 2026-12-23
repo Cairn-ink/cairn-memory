@@ -268,8 +268,13 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     const cliHost=await resolveCLI();
     const installation=join(home,'cairn','installation.json');
     const installed=await readInstallation(installation).then(()=>true,()=>false);
-    const hostVerdict=cliHost ? action==='status' && !installed ? await cachedQualification(installation,cliHost) :
+    let hostVerdict=cliHost ? action==='status' && !installed ? await cachedQualification(installation,cliHost) :
       await qualifyBinary(installation,cliHost,{cache:!inspectOnly && !flags.includes('--dry-run')}) : {status:'pending'};
+    // A check that does not finish says nothing against the one that the same program has passed.
+    if(cliHost && ['pending','unavailable'].includes(hostVerdict.status)) {
+      const passed=await cachedQualification(installation,cliHost);
+      if(passed.status==='qualified')hostVerdict=passed;
+    }
     if (inspectOnly) {
       const installedConfig=await readInstallation(installation).catch(error=>{if(error.code!=='ENOENT')throw error;});
       const hasAuth=Boolean(transport?.bearer_token_env_var || transport?.http_headers_helper ||

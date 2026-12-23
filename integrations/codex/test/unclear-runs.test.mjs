@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
@@ -60,7 +60,7 @@ test('the file stays small, and a damaged or unsafe one counts nothing and stops
   await recordUnclearRun(directory,'next');
 });
 
-test('a hook counts only a conversation that it would have saved',{timeout:20000},async t=>{
+test('only a conversation that would have been saved counts',{timeout:30000},async t=>{
   const {path}=createTestWorkspace(t,{prefix:'cx-unclear-hook-'}),home=join(path,'home'),root=join(home,'state');
   const installation=join(home,'cairn','installation.json'),version='0.166.0';
   const host={binaryPath:process.execPath,identity:await binaryIdentity(process.execPath),kind:'cli'};
@@ -73,7 +73,7 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   await qualifyBinary(installation,host,{collect:async()=>({version,evidence:await formatFixture(version),binarySha256:'a'.repeat(64)})});
   assert.equal((await resolveClient({...clientOptions(config),initialize:true})).enabled,true);
   await privateWrite(policyPath(root,config.endpoint),JSON.stringify({version:1,concurrency:2,dailyCap:100}));
-  const launched=[],asked=[];
+  const asked=[];
   let website={paused:false,generation:0,enforced:true};
   t.mock.method(globalThis,'fetch',async(url,options)=>{
     asked.push([String(url),options.method??'GET',options.body]);
@@ -82,27 +82,40 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   const conversation=async(name,source)=>{
     const id=name+session.slice(name.length),transcript=join(path,name+'.jsonl');
     await writeFile(transcript,(header({source,cli_version:version})+item('Synthetic question')).replaceAll(session,id));
-    return (event,runs,more={})=>withLockClock(t,()=>runInstalled(installation,event,
-      Readable.from([Buffer.from(JSON.stringify({hook_event_name:event,session_id:id,cwd:path,transcript_path:transcript,prompt:'Synthetic question',...more}))]),
-      {signal:AbortSignal.timeout(10000),detectHost:async()=>({...host,...runs}),launch:async(_path,_config,content)=>{launched.push(JSON.parse(content));}}));
+    // The hook, and what it hands to its worker.
+    const hook=async(event,runs,more={})=>{
+      const handed=[];
+      await start(event,{hook_event_name:event,session_id:id,cwd:path,transcript_path:transcript,prompt:'Synthetic question',...more},
+        {slowAt:5000,detectHost:async()=>({...host,...runs}),launch:async(_path,_config,content)=>{handed.push(JSON.parse(content));}});
+      return handed;
+    };
+    // Both of them, one after the other.
+    return Object.assign(async(...args)=>{
+      const handed=await hook(...args);
+      for(const content of handed)await start('worker',content);
+      return handed.length;
+    },{hook});
   };
+  const start=(event,content,more={})=>withLockClock(t,()=>runInstalled(installation,event,Readable.from([Buffer.from(JSON.stringify(content))]),
+    {signal:AbortSignal.timeout(10000),...more}));
   const unclear={execSession:true,unclear:true},count=()=>countUnclearRuns(join(home,'cairn'));
   const first=await conversation('aaaaaaaa','cli'),second=await conversation('bbbbbbbb','cli'),script=await conversation('cccccccc','exec');
-  await first('UserPromptSubmit',unclear);
+  assert.equal(await first('UserPromptSubmit',unclear),0);
+  assert.equal(await first('PreCompact',unclear),0);
   assert.equal(await count(),undefined,'only the end of a turn counts');
-  await first('Stop',unclear);await first('Stop',unclear);
+  assert.equal(await first('Stop',unclear),1);assert.equal(await first('Stop',unclear),1);
   assert.equal(await count(),'1');
-  await second('Stop',{execSession:true});
-  await script('Stop',unclear);
+  assert.equal(await second('Stop',{execSession:true}),0);
+  assert.equal(await script('Stop',unclear),0);
   assert.equal(await count(),'1','a run that is known to be a program is no unclear one');
   assert.deepEqual([...new Set(asked.map(String))],[config.endpoint+'/api/memory/pause-state,GET,'],'it asks for the pause alone');
+  assert.doesNotMatch(JSON.stringify(await second.hook('Stop',unclear)),/question/u);
+  assert.equal(await count(),'1','the hook itself does not wait for the website');
   await second('Stop',unclear);
   assert.equal(await count(),'2');
-  assert.deepEqual(launched,[]);
   // During a pause nothing is saved, so nothing is missing because of the host.
   await setPaused(root,true);
-  await (await conversation('eeeeeeee','cli'))('Stop',unclear);
-  assert.equal(await count(),'2');
+  assert.equal(await (await conversation('eeeeeeee','cli'))('Stop',unclear),0);
   await setPaused(root,false);
   // The same for a pause that was set on the website, for a website that does not answer, and
   // for the turn of a helper that Codex started itself.
@@ -117,11 +130,28 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   // Nothing had asked since that pause ended.
   await another('Stop',unclear);
   assert.equal(await count(),'3');
+  // Codex has just updated itself. A turn that ends before the first check of the new program
+  // waits for that check in its worker. Only then the header of the conversation can be read.
+  const updated=join(path,'codex');
+  await copyFile(process.execPath,updated);
+  const next={binaryPath:updated,identity:await binaryIdentity(updated)},marker=join(home,'cairn','qualification',next.identity+'.pending');
+  await privateWrite(marker,'');
+  const [early]=await (await conversation('99999999','cli')).hook('Stop',{...next,...unclear});
+  const [scripted]=await (await conversation('88888888','exec')).hook('Stop',{...next,newRun:true});
+  assert.doesNotMatch(JSON.stringify([early,scripted]),/question/u);
+  await qualifyBinary(installation,{...host,...next},{collect:async()=>({version,evidence:await formatFixture(version),binarySha256:'b'.repeat(64)})});
+  await unlink(marker);
+  await start('worker',early);
+  assert.equal(await count(),'4');
+  const before=asked.length;
+  await start('worker',scripted);
+  assert.equal(await count(),'4');
+  assert.equal(asked.length,before,'a new run by a program ends at the header of its conversation');
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
   const fourth=await conversation('dddddddd','cli');
   await fourth('UserPromptSubmit',unclear);
   await appendFile(join(path,'dddddddd.jsonl'),item('Another synthetic question').replaceAll(session,'dddddddd'+session.slice(8)));
-  await fourth('Stop',unclear);
-  assert.equal(launched.length,1);assert.equal(await count(),'3');
+  assert.equal((await fourth.hook('Stop',unclear)).length,1);
+  assert.equal(await count(),'4');
 });

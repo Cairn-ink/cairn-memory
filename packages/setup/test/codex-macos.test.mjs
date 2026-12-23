@@ -166,6 +166,25 @@ for (const lang of ['en', 'zh']) {
   });
 }
 
+// Setup asks the program itself. Without an answer, what this program has passed before still holds.
+test('a check of Codex that does not finish takes nothing back', { skip: process.platform === 'darwin' }, async c => {
+  const f = await fixture(c), run = async () => {
+    const result = await f.run();
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    return flat(result.stdout);
+  };
+  const has = (screen, key) => screen.includes(fixed(key, 'en'));
+  await run();
+  await f.setCodexState({ failSchema: true });
+  const same = await run();
+  assert.ok(has(same, 'codex_hooks_updated'), same);
+  for (const key of ['codex_setup_skipped', 'codex_fallback_disclosure', 'codex_automatic']) assert.ok(!has(same, key), same);
+  await appendFile(join(f.bin, 'codex'), '\n// another program\n');
+  const other = await run();
+  assert.ok(has(other, 'codex_setup_skipped'), other);
+  assert.ok(!has(other, 'codex_hooks_updated'), other);
+});
+
 // After a check of Codex without a pass, a screen has said that memory is paused.
 test('setup starts without the earlier checks of Codex, and every screen keeps its own', { skip: process.platform === 'darwin' }, async c => {
   const f = await fixture(c), directory = join(f.codexHome, 'cairn'), installation = join(directory, 'installation.json');

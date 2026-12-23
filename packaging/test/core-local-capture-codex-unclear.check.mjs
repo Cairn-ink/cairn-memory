@@ -115,5 +115,5 @@ test('a Codex that a person or a program could have started saves nothing, and i
     await other.hook('Stop', f.host);
     assert.deepEqual(f.saved(), ['second']);
     assert.equal(await count(), '1');
-    assert.doesNotMatch(readFileSync(join(f.directory, 'unclear-runs.json'), 'utf8'), /known|first/u);
+    assert.doesNotMatch(readFileSync(join(dirname(f.directory), 'unclear-runs.json'), 'utf8'), /known|first/u);
   });

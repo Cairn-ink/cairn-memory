@@ -121,7 +121,8 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // of the turn starts a worker, which waits for the check before it opens the conversation.
     const program = host !== undefined && await noFailedCheck(configPath,host) ? host.identity : undefined;
     const checking = !['SessionStart', 'worker'].includes(event) && qualification.status === 'pending' && program !== undefined &&
-      qualification.pendingNotice !== true && (host.execSession !== true || config.captureExec === true);
+      qualification.pendingNotice !== true && (host.execSession !== true || config.captureExec === true ||
+        event === 'Stop' && host.unclear === true);
     if((qualification.status!=='qualified' && !checking) || signal.aborted) {
       if (event !== 'SessionStart' || signal.aborted) return '';
       input=await readHookInput(stream,{deadlineMs:300});
@@ -146,9 +147,9 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
     const automatic = !checking && (!session?.interactive || host.execSession === true) && config.captureExec !== true;
-    // Status says how many conversations were not saved because of an unclear host. Such a
-    // turn goes on to the checks below, which can have another reason not to save it.
-    const unclear = automatic && event === 'Stop' && session?.interactive && host.unclear === true;
+    // Status says how many conversations were not saved because of an unclear host. The end of
+    // such a turn starts a worker like any other. It counts, unless there is another reason.
+    const unclear = automatic && ['Stop', 'worker'].includes(event) && session?.interactive && host.unclear === true;
     if (!session || (automatic && !unclear) || signal.aborted) return '';
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
@@ -160,6 +161,10 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       const token = await readCredential(configPath, config.endpoint);
       const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
+      if (unclear) {
+        await recordUnclearRun(dirname(configPath), input.sessionId);
+        return '';
+      }
       const { release, ...handoff } = input;
       const guard = automaticGuard(config.root, config.endpoint, policy);
       const transport = installedTransport(config, token, remote.generation);
@@ -194,13 +199,6 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     }
     const control = await readControlState(config.root);
     if (control.paused || signal.aborted) return '';
-    if (unclear) {
-      // A pause can be set and ended on the website. This asks for that alone, without content.
-      const token = await readCredential(configPath, config.endpoint);
-      const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
-      if (!remote.paused && !signal.aborted) await recordUnclearRun(dirname(configPath), hook.sessionId);
-      return '';
-    }
     let handed;
     const hand = handoff => handed ??= launch(configPath, config, JSON.stringify({ ...handoff, host }));
     // The hook writes how far its worker may read. It waits for the disk, and for a worker
@@ -214,7 +212,7 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       await hand({ client: 'codex', parser: FORMAT, sessionId: hook.sessionId, path: hook.path, cwd: hook.cwd,
         generation: control.generation, byteEnd: seen.size, endIntent: event === 'SessionEnd', release: seen.file });
     };
-    if (checking) {
+    if (checking || unclear) {
       if (seen) await late();
       return '';
     }
