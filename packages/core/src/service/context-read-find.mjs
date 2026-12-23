@@ -309,7 +309,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {Embedding} embedding @param {number} horizon
-   * @param {CallOptions} options @param {Set<string>} [visible] */
+   * @param {CallOptions & { rankFirst?: boolean }} options @param {Set<string>} [visible] */
   async function semanticCardCandidates(tx, readSet, { vector, model }, horizon, options, visible) {
     const result = await store?.cardVector?.(tx, readSet, vector, model, horizon, options);
     if (!result?.coverage.embedded) return;
@@ -340,7 +340,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
   }
   const run = entry(async (/** @type {ContextReadSet} */ value, /** @type {FindCandidatesInput} */ args,
     /** @type {CallOptions} */ options, /** @type {boolean} */ forAssembly, /** @type {QueryEmbedding} */ memo,
-    /** @type {boolean} */ compact, /** @type {number | undefined} */ maxItems) => {
+    /** @type {boolean} */ compact, /** @type {number | undefined} */ maxItems, /** @type {boolean} */ rankCardsFirst) => {
     const readSet = contextReadSet(value);
     const input = findCandidatesInput(args, compact && typeof uow.runContextRead === "function");
     if (!store || storage.capabilities.contextRead !== true) throw new CoreError("capability_unavailable");
@@ -402,6 +402,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       if (!attempt || "cause" in attempt) return;
       let memory;
       let card;
+      const rankFirst = rankCardsFirst && (!cardQueryTarget ||
+        (attempt.embedding.model === cardQueryTarget.model && attempt.embedding.vector.length === cardQueryTarget.dimensions));
       try {
         if (memoryVector) {
           // Always check this snapshot. Only a cache miss reasserts the prior cause.
@@ -414,9 +416,10 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       }
       if (cardVector && allowCards) {
         const cardOptions = mixed ? cardWorkOptions(portOptions) : portOptions;
-        if (!cardQueryTarget ||
+        if (rankFirst || !cardQueryTarget ||
             await store?.cardVectorsStoredForTarget?.(tx, readSet, { ...cardOptions, target: cardQueryTarget }).catch(() => false) === true) {
-          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon, cardOptions, visible).catch(() => undefined);
+          card = await semanticCardCandidates(tx, readSet, attempt.embedding, channelHorizon,
+            rankFirst ? { ...cardOptions, rankFirst: true } : cardOptions, visible).catch(() => undefined);
           if (card && !cardQueryTarget) {
             hybridRequested = true;
             diagnostics.trace.requested = "hybrid";
@@ -449,7 +452,8 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         diagnostics.channels.semantic = { state: "ready", causes: [] };
         if (queryTarget) hybridRequested = true;
       }
-      return { rows, memory: memory?.coverage, card: card?.coverage };
+      // Null: a ranked lookup checks only the cards it needs, so it has no totals.
+      return { rows, memory: memory?.coverage, card: card && (rankFirst ? null : card.coverage) };
     }
 
     const prepareLexical = async () => {
@@ -615,7 +619,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       const semanticResult = !memoryVector && (!reuseEmbedding || pendingLexical && !sameSnapshot)
         ? undefined : await readSemantic(tx, !cardLexicalTimedOut, visible);
       const cardTimedOut = cardLexicalTimedOut || cardSemanticTimedOut;
-      if (cardTimedOut) {
+      if (cardLexicalTimedOut || (!rankCardsFirst && cardSemanticTimedOut)) {
         accepted = (lexical.memoryRows ?? lexical.rows.filter(({ ref }) => ref.type === "memory")).map(qualify);
       }
       const fusionStarted = clock.monotonicMs();
@@ -646,7 +650,7 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         };
       }
       if (compact) diagnostics.coverage.omitted.horizon = fused.unionSize - items.length;
-      if (semanticResult?.memory || semanticResult?.card) {
+      if (semanticResult?.memory || semanticResult?.card !== undefined) {
         const depth = semanticState === "ready" ? Math.min(semanticResult.rows.length, fusionDepth) : 0;
         diagnostics.coverage.depths.semantic = depth;
         let embeddedTotal = 0;
@@ -654,8 +658,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
         for (const type of /** @type {const} */ (["memory", "card"])) {
           const counts = semanticResult[type];
           const byType = diagnostics.coverage.byType[type];
-          if (!counts) continue;
-          if (byType && (byType.eligible === null || byType.indexed === null)) {
+          if (counts === undefined) continue;
+          if (counts === null && byType) byType.scanned = byType.scannedFraction = null;
+          if (counts === null || (byType && (byType.eligible === null || byType.indexed === null))) {
             unknown = true;
             continue;
           }
@@ -721,16 +726,16 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
     } finally {
       optional?.abort();
     }
-  }, undefined, ([readSet, input, options, forAssembly, memo, compact, maxItems]) => {
+  }, undefined, ([readSet, input, options, forAssembly, memo, compact, maxItems, rankCardsFirst]) => {
     const [set, request, call] = snapshotContextCall([readSet, input, options]);
-    return /** @type {[ContextReadSet, FindCandidatesInput, CallOptions, boolean, QueryEmbedding, boolean, number | undefined]} */ (
-      [set, request, call, forAssembly, memo, compact, maxItems]);
+    return /** @type {[ContextReadSet, FindCandidatesInput, CallOptions, boolean, QueryEmbedding, boolean, number | undefined, boolean]} */ (
+      [set, request, call, forAssembly, memo, compact, maxItems, rankCardsFirst]);
   });
 
   /** @param {ContextReadSet} readSet @param {FindCandidatesInput} input @param {CallOptions} options
-   * @param {boolean} forAssembly @param {QueryEmbedding} [memo] @param {boolean} [compact] @param {number} [maxItems] */
-  function search(readSet, input, options, forAssembly, memo = {}, compact = false, maxItems) {
-    return run(readSet, input, options, forAssembly, memo, compact, maxItems);
+   * @param {boolean} forAssembly @param {QueryEmbedding} [memo] @param {boolean} [compact] @param {number} [maxItems] @param {boolean} [rankCardsFirst] */
+  function search(readSet, input, options, forAssembly, memo = {}, compact = false, maxItems, rankCardsFirst = false) {
+    return run(readSet, input, options, forAssembly, memo, compact, maxItems, rankCardsFirst);
   }
 
   /** @param {Extract<Awaited<ReturnType<typeof run>>, { code: string }>} result */
@@ -748,9 +753,9 @@ export function findCandidatesMethod({ storage, clock, embedQuery, gate, memoryQ
       return result.result;
     },
     /** @param {ContextReadSet} readSet @param {FindCandidatesInput} input @param {CallOptions} options
-     * @param {QueryEmbedding} memo @param {boolean} [compact] @param {number} [maxItems] */
-    async findForAssembly(readSet, input, options, memo, compact, maxItems) {
-      const found = await search(readSet, input, options, true, memo, compact, maxItems);
+     * @param {QueryEmbedding} memo @param {boolean} [compact] @param {number} [maxItems] @param {boolean} [rankCardsFirst] */
+    async findForAssembly(readSet, input, options, memo, compact, maxItems, rankCardsFirst) {
+      const found = await search(readSet, input, options, true, memo, compact, maxItems, rankCardsFirst);
       if ("code" in found) throw refusalError(found);
       const { result, generations } = found;
       if (generations === undefined) throw new CoreError("internal_error");

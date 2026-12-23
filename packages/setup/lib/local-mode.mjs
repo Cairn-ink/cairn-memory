@@ -16,7 +16,7 @@ import { confirmedInstallation, finishPurge, keptPaths, overlapsKept, prepareAct
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { shellArgument } from './output.mjs';
 import { configureCapture, checkChoices, rememberChoices, mayEnable, captureReady, captureStatus, captureSettings, retainedCapture, clientConfigDirectory,
-  finishCaptureSetup, engineOperatorEnvironment, codexCaptureNeedsQualification } from './local-capture.mjs';
+  finishCaptureSetup, engineOperatorEnvironment, codexCaptureNeedsQualification, captureNotInstalled } from './local-capture.mjs';
 import { SetupError } from './errors.mjs';
 import { rawLocal, validateRawOptions } from './local-raw.mjs';
 import setupPackage from '../package.json' with { type: 'json' };
@@ -644,16 +644,21 @@ async function continueLocal(options, selection, context) {
       fresh = { root: detection.root };
     } catch { /* Leave retirement of pre-existing artifacts to explicit confirmation. */ }
   }
-  const finishUpgrade = (supported && (!descriptor || optIn)) || (legacyInstall && !cutoverEligible);
+  let finishUpgrade = (supported && (!descriptor || optIn)) || (legacyInstall && !cutoverEligible);
   if (cutoverEligible) {
     if (unopened || optIn) {
       const result = await setupLocal(options, selection, detection, context,
         { requireAbsentStore: unopened, finishUpgrade, fresh, currentOnly, decision });
       if (result !== retryAsCutover) return finishLocal(result, context, requestModel);
     }
-    if (options.local && !options.noCapture && !options.capture && !keepOff && !selection.client && await cutoverRoutable(detection.root, descriptor, context)) {
-      const { runInstalledCutover } = await import('./local-cutover-command.mjs');
-      return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
+    if (options.local && !options.noCapture && !options.capture && !keepOff && !selection.client) {
+      // The upgrade would leave out a tool whose hooks are not installed. This setup installs them first.
+      const missing = await captureNotInstalled(detection.root, clientNames.filter(client => descriptor.clients[client] && states[client].available), context).catch(() => false);
+      if (!missing && await cutoverRoutable(detection.root, descriptor, context)) {
+        const { runInstalledCutover } = await import('./local-cutover-command.mjs');
+        return { handled: true, code: await runInstalledCutover('prepare-activation', context, { requestModel }) };
+      }
+      finishUpgrade ||= missing;
     }
   }
   const result = await setupLocal(options, selection, detection, context, { finishUpgrade, fresh, currentOnly, decision });

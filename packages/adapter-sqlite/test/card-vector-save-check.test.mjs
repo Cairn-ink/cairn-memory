@@ -590,13 +590,13 @@ test("a long list becomes a check of all pages", async t => {
 // The files that decide whether a stored page is hidden, and the start of their SHA-256.
 const rules = {
   "adapter-sqlite/src/document-card-visibility": "89c664807b0f",
-  "adapter-sqlite/src/migrate/raw-privacy": "7f4cbc9f4c71",
-  "adapter-sqlite/src/placement-visibility": "0ebbb12bb365",
+  "adapter-sqlite/src/migrate/raw-privacy": "01f86bbfd1e6",
+  "adapter-sqlite/src/placement-visibility": "ab6a4323075f",
   "adapter-sqlite/src/raw-facts": "7782f86bfa5b",
   "adapter-sqlite/src/raw-lineage": "1e13913ec63d",
   "adapter-sqlite/src/receipt-identity": "3176801b813f",
-  "adapter-sqlite/src/receipt-read-safety": "f5f134c2762a",
-  "adapter-sqlite/src/suppressions": "0c3adfa9cd69",
+  "adapter-sqlite/src/receipt-read-safety": "72787fa71858",
+  "adapter-sqlite/src/suppressions": "9c1d491a6031",
   "core/src/privacy/fact-match": "ec9dcb0ec6dd",
   "core/src/privacy/fingerprint": "2c18d4cccae2",
   "core/src/privacy/legacy-passages": "fd46c90bf0aa",

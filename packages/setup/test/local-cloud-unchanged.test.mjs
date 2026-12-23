@@ -127,12 +127,18 @@ const durabilityRuntimeChanges = new Map([
     // Acknowledged-capture diagnostics plus capture windows, root replay and frozen-generation dispatch.
     previousGateContention: 'b26a5823e39aaabb21e9224794801be7d80ede84a9c29122bc60e33745b825c6',
     // Recovery uses the worker cap; hosted transport receives the existing request deadline.
-    current: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
+    previousCallerDeadline: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
+    // A launched worker goes on window by window to the end that the last hook saw.
+    previousLongTurn: 'c6f4f4e173f52800196ae39fc685143b924ea923673ad66c50685b565b165512',
+    // A worker can release the text for a hook that could not write in time.
+    current: '9f6e87b87b52e6166c17bb6652bdaf1f07864df9426db97485aac10890671e8e',
   }],
   ['integrations/codex/entry.mjs', {
     historical: '558a2f9f5cbed3c4e08146626708ba5ab4374e6938fa9c2e1cdc935d50580952',
     before: '0182cc90faddafeea34b8ba11a4c96805f74140117c1ee4b4ad118ca47b0d331',
-    current: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
+    previousWaitsForDisk: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
+    // A capture hook hands over to its worker after 500 ms.
+    current: 'b79c4bfb9e0c9b96d052e97220084ec9f73db0cf4db5d2ea5bce3b451991b851',
   }],
   // Final admission needs synchronous owner-checked reads of pause metadata.
   ['integrations/client/private-state.mjs', {
@@ -179,7 +185,10 @@ const durabilityRuntimeChanges = new Map([
     // Capture-stop notices plus pause-gated context delivery and deferred host publication.
     previousGateContention: 'a054b5da392fc2b4dce7bc7b0e2c9e161ba1bc7beb5a3518247b1c8575f9997b',
     // Initial hosted observations and worker recovery share the installed process budget.
-    current: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
+    previousCallerDeadline: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
+    // A capture hook that cannot write in time hands the same facts to its worker, and the
+    // first turn of a program that is being checked has its boundary.
+    current: '2b06978c23e6367709d02b2f207e4c001a9b365b958593238a17672aa4772085',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',
@@ -275,7 +284,8 @@ function oracleCanonical(value) {
 const oracleHash = value => createHash('sha256').update(oracleCanonical(value)).digest('hex');
 assert.equal(oracleHash(historicalFormats), historicalPolicy);
 const mappedFingerprints = new Map(), derivedFormats = new Set();
-for (const version of ['0.160.1', '0.161.0', '0.162.0', '0.163.0', '0.164.0', '0.165.0', '0.166.0', '0.167.0', '0.167.2']) {
+for (const version of ['0.160.1', '0.161.0', '0.162.0', '0.163.0', '0.164.0', '0.165.0', '0.166.0', '0.167.0', '0.167.2',
+  '0.169.0', '0.170.0', '0.171.0', '0.174.0', '0.176.0', '0.178.0', '0.180.0-alpha.28', '0.180.0-alpha.5']) {
   const original = JSON.parse(await readFile(new URL(`../../../integrations/codex/test/fixtures/binary-${version}/format.json`, import.meta.url)));
   const refreshed = oracleHash({ ...original, serdeMarkers: markerProfile });
   derivedFormats.add(refreshed);

@@ -260,7 +260,7 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
       }
       return { candidates, lastId, scanned };
     });
-    /** @param {typeof candidates} batch */
+    /** @template {{ref: {type: "card", namespace: Scope["namespace"], id: string}}} T @param {T[]} batch */
     async function visible(batch) {
       return batch.length && !stopped()
         ? (await visibleSqliteCardRows(loadCards, tx, scope, batch, stopped, true)).rows : [];
@@ -366,11 +366,11 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
   }
 
   /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
-   * @param {CallOptions} options @param {() => boolean} stopped */
-  async function snapshot(tx, readSet, model, dimensions, options, stopped) {
+   */
+  function snapshotKey(tx, readSet, model, dimensions) {
     // The writer and reader have separate connections. The stamp covers both
     // our writer's commits and writes from other processes.
-    const key = await port(tx, readSet.owner, {}, db => {
+    return port(tx, readSet.owner, {}, db => {
       const epochs = contextEpochs(db, readSet);
       // A marker makes visibility depend on transient evidence. Never resume
       // either a successful or a failed qualification in another snapshot.
@@ -380,6 +380,12 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
         namespaceCardGenerations(db, readSet), epochs, db.prepare("PRAGMA data_version").get()?.data_version,
       ]);
     });
+  }
+
+  /** @param {Tx} tx @param {ContextReadSet} readSet @param {string} model @param {number} dimensions
+   * @param {CallOptions} options @param {() => boolean} stopped */
+  async function snapshot(tx, readSet, model, dimensions, options, stopped) {
+    const key = await snapshotKey(tx, readSet, model, dimensions);
     const progress = key === null ? start([], options) : cache?.key === key ? cache.progress : (cache = { key, progress: start([], options) }).progress;
     await advance(tx, readSet, model, dimensions, options, stopped, progress);
     return progress;
@@ -396,15 +402,96 @@ export function createContextCardVector(port, loadCards, monotonicMs) {
     const matches = [];
 
     /** @param {Vector} row */
-    function score({ ref, updatedAtUs, vector, norm: vectorNorm }) {
+    function match({ ref, updatedAtUs, vector, norm: vectorNorm }) {
       if (!depth || !queryNorm || !Number.isFinite(queryNorm)) return;
       let dot = 0;
       for (let i = 0; i < dimensions; i++) dot += coordinates[i] * vector[i];
       const distance = 1 - Math.max(-1, Math.min(1, dot / (queryNorm * vectorNorm)));
-      keepBest(matches, { ref, updatedAtUs, distance }, depth, cardVectorOrder);
+      return { ref, updatedAtUs, distance };
     }
 
-    let progress = tx.readOnly ? await snapshot(tx, readSet, model, dimensions, options, stopped) : start(undefined, options);
+    /** @param {Vector} row */
+    function score(row) {
+      const candidate = match(row);
+      if (candidate) keepBest(matches, candidate, depth, cardVectorOrder);
+    }
+
+    async function ranked() {
+      const interrupted = { rows: [], coverage: { eligible: 0, embedded: 0, complete: false } };
+      const pageSize = 512;
+      /** @typedef {Awaited<ReturnType<typeof visibleVectorPage>>["visible"]} Proof */
+      /** @typedef {{ref: {type: "card", namespace: Scope["namespace"], id: string}, match: Match}} Candidate */
+      /** @type {Candidate[]} */
+      const candidates = [];
+      /** @type {Map<Scope["namespace"], Proof>} */
+      const proofs = new Map();
+      for (const namespace of readSet.namespaces) {
+        const scope = { owner: readSet.owner, namespace };
+        let after = "";
+        while (!stopped()) {
+          const page = await visibleVectorPage(tx, scope, after, model, dimensions, pageSize, stopped);
+          if (stopped()) return interrupted;
+          proofs.set(namespace, page.visible);
+          const missing = [];
+          for (const row of page.candidates) {
+            if (stopped()) return interrupted;
+            const usable = usableCardVector(row.bytes, dimensions);
+            row.bytes = null;
+            if (!usable) {
+              missing.push(row);
+              continue;
+            }
+            const { ref, revision, bodyRevision, updatedAtUs } = row;
+            const result = match({ ref: { type: "card", scope, id: ref.id, revision, bodyRevision }, updatedAtUs, ...usable });
+            if (result) candidates.push({ ref, match: result });
+          }
+          // A single visible gap invalidates the entire semantic channel.
+          for (let i = 0; i < missing.length; i += cardVectorPageSize) {
+            const visible = await page.visible(missing.slice(i, i + cardVectorPageSize));
+            if (stopped()) return interrupted;
+            // Report one gap. How many share a group depends on the hidden cards around them.
+            if (visible.length) return { rows: [], coverage: { eligible: 1, embedded: 0, complete: false } };
+          }
+          if (page.scanned < pageSize) break;
+          after = page.lastId;
+        }
+        if (stopped()) return interrupted;
+      }
+
+      candidates.sort((a, b) => cardVectorOrder(a.match, b.match));
+      const rows = [];
+      let offset = 0;
+      while (rows.length < depth && offset < candidates.length) {
+        if (stopped()) return interrupted;
+        const batch = candidates.slice(offset, offset + depth - rows.length);
+        offset += batch.length;
+        const accepted = new Set();
+        for (const [namespace, prove] of proofs) {
+          const group = batch.filter(row => row.ref.namespace === namespace);
+          if (!group.length) continue;
+          const visible = await prove(group);
+          if (stopped()) return interrupted;
+          for (const row of visible) accepted.add(row);
+        }
+        for (const row of batch) {
+          if (!accepted.has(row)) continue;
+          const { ref, distance } = row.match;
+          rows.push({ ref, distance });
+        }
+      }
+      if (stopped()) return interrupted;
+      return { rows, coverage: { eligible: rows.length, embedded: rows.length, complete: true } };
+    }
+
+    let kept;
+    if (options.rankFirst && tx.readOnly && depth > 0) {
+      const key = cache && await snapshotKey(tx, readSet, model, dimensions);
+      // A walk from another snapshot can hold vectors of cards forgotten since then.
+      if (cache && cache.key !== key) cache = undefined;
+      kept = cache?.progress;
+      if (!kept?.vectors || kept.phase !== readSet.namespaces.length) return ranked();
+    }
+    let progress = kept ?? (tx.readOnly ? await snapshot(tx, readSet, model, dimensions, options, stopped) : start(undefined, options));
     if (!tx.readOnly || (depth > 0 && progress.phase === readSet.namespaces.length && !progress.vectors)) {
       // Preserve streaming rank for writes and stores above the cache byte cap.
       progress = start(undefined, options);

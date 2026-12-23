@@ -23,8 +23,8 @@ const localProviderDisclosure = {
   zh: `新版的本機引擎${upgradedProviderDisclosure.zh}\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。`,
 };
 const localCaptureSetupNotice = {
-  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides conversations with messages within 30 minutes of its save time; this can include unrelated conversations and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off. If you chose off on first install, turn it on with setup --local --capture. Otherwise, before upgrading, you can turn capture back on with config --local-capture on. After upgrading, you cannot turn it back on.",
-  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的對話，可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
+  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides the messages recorded within 30 minutes of its save time, and in some cases the whole conversation; this can include unrelated text and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off. If you chose off on first install, turn it on with setup --local --capture. Otherwise, before upgrading, you can turn capture back on with config --local-capture on. After upgrading, you cannot turn it back on.",
+  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話，其中可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
 };
 
 export const messages = {
@@ -438,6 +438,10 @@ export const messages = {
     "zh": "需要 Node.js 22.16 以上。更新 Node.js 後再執行一次。",
     "en": "Node.js 22.16 or later is required. Update Node.js and retry."
   },
+  "node_windows": {
+    "zh": "這個 Node 版本在你的 Windows 上有問題，Cairn 會存不了。請更新 Node（22 版要 22.17 以上，24 版要 24.2 以上），再跑一次。",
+    "en": "This Node.js version has a problem on your Windows, and Cairn would not be able to save. Update Node.js (version 22 to 22.17 or later, version 24 to 24.2 or later), then run this again."
+  },
   "claude_missing": {
     "zh": "找不到 claude 指令。先安裝：https://code.claude.com/docs/en/setup",
     "en": "claude CLI not found on PATH. Install Claude Code: https://code.claude.com/docs/en/setup"
@@ -681,6 +685,36 @@ export const messages = {
   "codex_windows": {
     "zh": "Windows 上的 Codex 還不支援自動記憶。",
     "en": "Automatic memory is not supported for Codex on Windows yet."
+  },
+  "codex_macos": {
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。",
+    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools."
+  },
+  "codex_macos_privacy": {
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。\n" +
+      "  Codex 用到這些工具時，才會送出內容。完整說明：{privacy}",
+    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
+      "  Nothing is sent until Codex uses one of these tools. Details: {privacy}"
+  },
+  "codex_macos_setting": {
+    "zh": "設定已存好，目前在 macOS 上還不會生效。",
+    "en": "The setting is saved. It has no effect on macOS yet."
+  },
+  "codex_macos_skipped": {
+    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次不會改到 Codex。\n" +
+      "  要在 Codex 加入記憶工具：\n" +
+      "npx @cairn-ink/memory setup --client codex",
+    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
+      "  This run does not change Codex. To add the tools to it:\n" +
+      "npx @cairn-ink/memory setup --client codex"
+  },
+  "codex_macos_next": {
+    "zh": "Codex 接下來：登入後才能用記憶工具，然後重新開啟 Codex，輸入 /mcp 確認 cairn。\n" +
+      "  登入（只要一次）：\n" +
+      "codex mcp login cairn",
+    "en": "Next for Codex: the memory tools need a sign-in. Then reopen Codex and check\n" +
+      "  cairn in /mcp. Sign in once:\n" +
+      "codex mcp login cairn"
   },
   "codex_tmpdir": {
     "zh": "暫存目錄位於 Codex 專案設定下，請改用中立目錄。",
@@ -1823,6 +1857,10 @@ Object.assign(messages, {
     en: "Waiting for {client} to finish saving the current message...",
     zh: "正在等 {client} 存完目前這一則…",
   },
+  "local_saving_busy": {
+    en: "Waited 45 seconds, but {client} was still busy, so its saving setting was not changed. Run the same command again in a moment.",
+    zh: "等了 45 秒，{client} 還在忙，所以它的保存設定沒有改。請過一會再執行一次同一個指令。",
+  },
   "local_disable_abort": {
     en: "An upgrade is waiting for confirmation, so saving cannot be turned off yet. Cancel the upgrade, then turn saving off:",
     zh: "升級正在等待確認，現在還不能關閉對話儲存。請先取消升級，再關閉：",
@@ -1908,6 +1946,7 @@ Object.assign(messages, {
   "local_capture_qualification_status": {"en": "Codex format qualification: {state} ({reason}).", "zh": "Codex 格式驗證：{state}（{reason}）。"},
   "local_capture_last_qualified": {"en": "Last observed Codex format qualified. If capture stops after a Codex update, rerun setup.", "zh": "上次觀察到的 Codex 格式已通過驗證。若 Codex 更新後擷取停止，請重新執行 setup。"},
   "local_capture_qualification": {"en": "Codex capture waits for format qualification. After a Codex update, capture resumes once background qualification passes; rerun setup after a Codex update if it stays pending or failed.", "zh": "Codex 擷取正在等待格式驗證。Codex 更新後，背景驗證通過就會恢復擷取；若持續等待或驗證失敗，請重新執行 setup。"},
+  "local_setup_unfinished": {"en": "The last setup did not finish. Until it does, local memory is stopped: new messages are not saved, and nothing is recalled. Run the same command again, usually:", "zh": "上次安裝或更新沒有做完。做完以前，本機記憶是停的：新的對話不會保存，也讀不到記憶。請把上次的指令再執行一次，通常是："},
   "local_capture_unsaved": {"en": "{clients} conversations are not saved until the upgrade is finished.", "zh": "升級完成前，{clients} 的對話不會保存。"},
   "local_root_invalid": {"zh": "本機記憶目錄不安全，請檢查路徑、擁有者和權限。", "en": "The local memory directory is unsafe. Check its path, owner and permissions."},
   "local_lock_stale": {"zh": "找到已停止的安裝鎖檔。請確認沒有 npm 安裝仍在執行，再刪除鎖檔重試。", "en": "A stopped setup left a lock file. Confirm no npm install is running before removing it and trying again."},
@@ -1976,6 +2015,7 @@ Object.assign(messages, {
   "progress_local_engine": {"zh": "本機引擎已安裝", "en": "local engine installed"},
   "progress_local_claude": {"zh": "Claude Code 已連接本機記憶", "en": "Claude Code connected to local memory"},
   "progress_local_codex": {"zh": "Codex 已連接本機記憶", "en": "Codex connected to local memory"},
+  "local_setup_repeat": {"zh": "設定尚未完成。請把同樣的指令再執行一次。", "en": "Setup is incomplete. Run the same command again to continue."},
   "recovery_local_setup": {"zh": "設定尚未完成，重新執行可從中斷處繼續：", "en": "Setup is incomplete. Rerun to continue:"},
 });
 export function detectLanguage(env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale) {

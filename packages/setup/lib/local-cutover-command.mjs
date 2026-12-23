@@ -5,7 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -318,6 +318,13 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     }
   }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
+  // Hooks and memory tools refuse everything until an interrupted setup is finished.
+  if (current.state === 'active' && (descriptor.state === 'pending' || descriptor.state === 'installed' &&
+      await optionalJSON(join(current.maintenance, 'repair.json')).catch(() => true) !== undefined)) {
+    write(context.t('local_setup_unfinished'));
+    write.literal('npx @cairn-ink/memory setup --local');
+    return 2;
+  }
   writeCutoverState(current.state, context);
   if (current.state === 'paused') await writePausedRecovery(root, descriptor, context, current);
   if (current.state !== 'active') {
@@ -349,7 +356,12 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
       continue;
     }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    if (skippedOverLimitRecords > 0) {
+    // An armed hook still refuses a Codex program that has not passed its check.
+    const check = client === 'codex' && (context.platform ?? process.platform) === 'linux' ?
+      await currentCodexCheck(binding, descriptor.node, context) : undefined;
+    if (check && check.status !== 'qualified') {
+      showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
+    } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));

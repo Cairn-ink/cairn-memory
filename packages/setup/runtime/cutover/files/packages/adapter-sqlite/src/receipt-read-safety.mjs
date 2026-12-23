@@ -345,7 +345,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
    */
   function checkReceipt(cardRootWithheld, db, scope, policy, receipt, key, legacyKey, stored, memoryId,
     correctionFacts, onVisibleArchive, visibleSource, maskedRead, regroupText) {
-    const { client, sessionId, messageId, role, excerpt, occurredAtMs } = receipt;
+    const { client, sessionId, messageId, role, excerpt } = receipt;
     const textFacts = correctionFacts ? policy.facts.filter(stored => !correctionFacts.has(stored)) : policy.facts;
     if (!client || !sessionId || !messageId || (role !== "user" && role !== "assistant")) return false;
     if (excerpt !== undefined && (!key || receiptIdentityKey(receipt) !== key || receiptExcerpt(excerpt) !== excerpt)) return false;
@@ -390,7 +390,7 @@ export function createReceiptReadSafety(hashSession, lineage, migratedRaw) {
       // Raw ancestry. Legacy Raw time windows never applied to that excerpt.
       const independent = attested && stored?.legacyRawAncestryEmpty === true && !archived;
       if ((legacyKey || !archived) &&
-          migratedRaw.blocks(db, scope, receipt, [{ id: messageId, occurredAtMs }], !independent)) return false;
+          migratedRaw.blocksReceipt(db, scope, receipt, !independent)) return false;
     }
     /** @type {Array<[Scope, readonly StoredFact[], RawRow]> | undefined} */
     const sources = maskedRead ? [] : undefined;

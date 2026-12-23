@@ -143,6 +143,41 @@ export const captureImports = {
   "integrations/client/redact.mjs": {},
   "integrations/client/source-time.mjs": {},
   "integrations/codex/parser.mjs": {},
+  "integrations/codex/qualification.mjs": {
+    "builtins": {
+      "fs/promises": "lstat mkdir mkdtemp open readFile readdir readlink realpath rm stat unlink",
+      "crypto": "createHash",
+      "path": "basename delimiter dirname join resolve",
+      "os": "tmpdir",
+      "module": "createRequire"
+    },
+    "process": [
+      "arch",
+      "env",
+      "getuid",
+      "platform",
+      "ppid"
+    ],
+    "globals": [
+      "Boolean"
+    ]
+  },
+  "integrations/codex/schema-evidence.mjs": {
+    "builtins": {
+      "child_process": "spawn",
+      "fs/promises": "lstat mkdir readFile writeFile",
+      "crypto": "createHash",
+      "path": "join resolve"
+    },
+    "process": [
+      "getuid"
+    ],
+    "globals": [
+      "Buffer",
+      "clearTimeout",
+      "setTimeout"
+    ]
+  },
   "integrations/codex/session-source.mjs": {
     "globals": [
       "Buffer"
@@ -191,6 +226,25 @@ export const captureImports = {
       "AbortController"
     ]
   },
+  "packaging/core-local/capture-codex-check.mjs": {
+    "builtins": {
+      "child_process": "spawn",
+      "buffer": "Buffer",
+      "fs/promises": "lstat lutimes stat",
+      "path": "dirname join",
+      "perf_hooks": "performance",
+      "timers": "clearTimeout setTimeout",
+      "url": "fileURLToPath pathToFileURL"
+    },
+    "moduleURL": true,
+    "process": [
+      "argv",
+      "execPath",
+      "exitCode",
+      "getuid",
+      "stdin"
+    ]
+  },
   "packaging/core-local/capture-codex-qualification.mjs": {
     "builtins": {
       "fs/promises": "lstat readFile readdir readlink stat",
@@ -206,8 +260,8 @@ export const captureImports = {
   "packaging/core-local/capture-dispatch.mjs": {},
   "packaging/core-local/capture-hook.mjs": {
     "builtins": {
-      "fs/promises": "lstat realpath stat",
-      "path": "join relative",
+      "fs/promises": "lstat realpath",
+      "path": "dirname join relative",
       "timers": "clearTimeout setTimeout",
       "perf_hooks": "performance"
     },

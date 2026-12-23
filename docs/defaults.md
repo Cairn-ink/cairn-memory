@@ -18,9 +18,10 @@ locally. Re-enabling skips off-period text and,
 for an already-running Claude Code conversation, the first turn after re-enabling.
 
 
-Forgetting or correcting a memory hides conversations with messages within
-30 minutes before or after when it was saved. This can hide unrelated
-conversations and miss others about the same subject. To remove a conversation:
+Forgetting or correcting a memory hides the messages recorded within 30 minutes
+before or after it was saved, and in some cases the whole conversation. This can
+hide something unrelated and miss the same subject elsewhere, or in a message
+without a recorded time. To remove a conversation:
 
 ```sh
 npx @cairn-ink/memory raw list [--client claude|codex]
@@ -73,7 +74,10 @@ index. The MCP server exposes `find_memory_candidates`,
 `fetch_memory_candidate_evidence`, and `read_memory_context` alongside the old
 recall tools. Prefer these contextRead tools for memory reads. The default dated read
 combines Memory with eligible Raw evidence; its default budget is
-6,000 local tokens and 24 items.
+6,000 local tokens and 24 items. On the upgraded local engine, a default lookup of
+memories, with or without cards, uses the compact form described below and returns
+no Raw excerpts. A history lookup, or `representation:'representation-v2-dated'`,
+returns the dated read with them.
 
 These defaults apply to the ordinary local MCP server, including the shared
 background server used by eligible sessions from the same installation on Linux
@@ -198,7 +202,7 @@ Capabilities omit this option. The MCP schema and the product engine refuse it. 
 Card bundles use Memory content only with the Raw opt-in on or off. Without Raw
 spans, the feature is slightly weaker at telling that something is no longer true.
 
-For local Raw selections, forget/correct terminally hide every source session
+In the previous local engine, for local Raw selections, forget/correct terminally hide every source session
 whose event-time range overlaps ±30 minutes around an old receipt's creation
 time, plus every real receipt-named session. This includes concurrent sessions
 and can hide more than the affected memory. Permanent content-free namespace
@@ -207,6 +211,13 @@ Hiding anchors on when the memory was saved or corrected; the saving turn
 normally has a captured message nearby. A conversation with no captured message
 near that time, no range crossing the window and no named receipt is not hidden.
 Use `raw delete` to remove it. This is a known limit for delayed memory saves.
+
+The upgraded local engine hides less when the memory was saved on request: the
+messages recorded from 30 minutes before to 30 minutes after it was saved or
+corrected, but not the rest of their conversation, and not a message without a
+recorded time. Forgetting a memory that was taken from a conversation hides that
+whole conversation; correcting one does not. Windows recorded before the upgrade
+keep hiding whole conversations.
 
 If an existing attested layout cannot hold the Raw capabilities, `raw:true`
 opens Memory-only and reports `raw:'unsupported_store'` in Raw search status;

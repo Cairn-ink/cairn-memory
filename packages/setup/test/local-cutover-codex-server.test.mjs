@@ -1,7 +1,8 @@
 // Codex runs its conversations in a background server, which has its own copy
 // of the program. The hooks see that copy, not the command on PATH.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -29,6 +30,38 @@ const run = (f, args, entry = installer) => {
     { env: f.env, cwd: f.parent, encoding: 'utf8', timeout: 180000, killSignal: 'SIGKILL' });
   assert.ifError(error);
   return { status, output: stdout + stderr };
+};
+// Presses Ctrl-C when the command says that it waits.
+const interrupted = async (f, args, when = 'to finish saving the current message') => {
+  assertFixtureClients(f.env, f.parent);
+  const child = spawn(process.execPath, ['--import', f.preload, installer, ...args, '--lang', 'en'],
+    { env: f.env, cwd: f.parent, stdio: ['ignore', 'pipe', 'pipe'], timeout: 180000, killSignal: 'SIGKILL' });
+  let output = '', pressed;
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', text => {
+    output += text;
+    if (pressed || !output.includes(when)) return;
+    pressed = performance.now();
+    child.kill('SIGINT');
+  });
+  const [status] = await once(child, 'close');
+  return { status, output, seconds: (performance.now() - pressed) / 1000 };
+};
+// Another process keeps the lock of this tool for so many seconds, or until the command has ended.
+const whileSaving = async (f, client, seconds, command) => {
+  const hook = spawn(process.execPath, ['--input-type=module', '-e', `
+    const { stateLock } = await import(${JSON.stringify(pathToFileURL(join(repo, 'integrations/client/state-lock.mjs')).href)});
+    await stateLock(${JSON.stringify(join(f.root, 'capture', client, '.setup.lock'))}, () => new Promise(resolve => {
+      process.stdout.write('saving');
+      ${seconds ? `setTimeout(resolve, ${seconds * 1000})` : "process.stdin.on('end', resolve).resume()"};
+    }));`], { env: f.env, stdio: ['pipe', 'pipe', 'inherit'] });
+  const finished = once(hook, 'exit');
+  try {
+    assert.equal(String(await Promise.race([once(hook.stdout, 'data'), finished])), 'saving');
+    return await command();
+  } finally {
+    hook.stdin.end();
+    assert.deepEqual(await finished, [0, null]);
+  }
 };
 const ok = (f, args) => {
   const { status, output } = run(f, args);
@@ -225,6 +258,144 @@ for (const known of [true, false]) test(`an unknown server format does not stop 
   assert.match(output, /Local cutover active/u);
   assert.match(output, /Codex local capture: blocked \(qualification_required\)/u);
   assert.match(output, /Codex format qualification: failed \(serde_marker_missing\)/u);
+});
+
+test('a tool whose hooks could not be installed gets them before the upgrade', slow, async t => {
+  const f = fixture(t, { claude: true }), settings = join(f.home, '.claude/settings.json');
+  startServer(f, 'first', '0.162.0');
+  mkdirSync(dirname(settings), { mode: 0o700 });
+  writeFileSync(settings, '{ "hooks":\n', { mode: 0o600 });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const { status, output } = run(f, setup);
+    assert.equal(status, 2, output);
+    assert.match(output, /Claude Code: conversation saving is OFF/u);
+    assert.equal((await descriptor(f)).version, 'cairn-local-installation-v1');
+  }
+  writeFileSync(settings, '{}\n');
+  assert.match(ok(f, setup), /Next: run setup --local again\. It starts the upgrade/u);
+  assert.equal(readJSON(join(f.root, 'capture/claude/installation.json')).phase, 'active');
+  assert.match(ok(f, setup), /Local cutover verified/u);
+  assert.match(ok(f, confirm), /Local cutover active/u);
+  assert.match(JSON.stringify(readJSON(settings).hooks.Stop), /capture-cli\.mjs/u);
+});
+
+test('a tool that is turned off does not stop the upgrade', slow, async t => {
+  const f = fixture(t, { claude: true }), settings = join(f.home, '.claude/settings.json');
+  startServer(f, 'first', '0.162.0');
+  mkdirSync(dirname(settings), { mode: 0o700 });
+  writeFileSync(settings, '{ "hooks":\n', { mode: 0o600 });
+  assert.equal(run(f, setup).status, 2);
+  ok(f, ['config', '--local-capture', 'off', '--client', 'claude']);
+  assert.match(ok(f, setup), /Local cutover verified/u);
+});
+
+test('turning saving off and uninstalling wait for a conversation that is being saved', slow, async t => {
+  const f = fixture(t, { claude: true });
+  startServer(f, 'first', '0.162.0');
+  await currentEngine(f);
+  const { migration } = await descriptor(f), settingsLock = join(f.env.CODEX_HOME, 'hooks.json.cairn-local.lock');
+  // An engine change that is not finished stops the hooks of both tools.
+  const change = join(f.root, '.cutover-' + migration.cutover.id, 'repair.json');
+  writeFileSync(change, JSON.stringify({ version: 1, from: migration.targetEngineId, to: migration.targetEngineId }), { mode: 0o600 });
+  const busy = await whileSaving(f, 'codex', undefined, () => run(f, setup));
+  assert.equal(busy.status, 2, busy.output);
+  assert.match(busy.output, /^Waited 45 seconds, but Codex was still busy, so its saving setting was not\s+changed\. Run the same command again in a moment\.$/mu);
+  // Neither a wrong state nor a command without the user's options may be given.
+  assert.doesNotMatch(busy.output, /local capture: |OFF|configuration_conflict|^npx @cairn-ink\/memory setup --local$/mu);
+  assert.match(busy.output, unsaved('Claude Code and Codex'));
+  // Ctrl-C ends the wait at once, and the same command can run again.
+  const cancelled = await whileSaving(f, 'codex', undefined, () => interrupted(f, setup));
+  assert.equal(cancelled.status, 130, cancelled.output);
+  assert.ok(cancelled.seconds < 20, `setup went on for ${cancelled.seconds} seconds`);
+  assert.match(cancelled.output, /^Cancelled\.$/mu);
+  assert.match(cancelled.output, unsaved('Claude Code and Codex'));
+  assert.match(cancelled.output, /^Setup is incomplete\. Run the same command again to continue\.$/mu);
+  assert.doesNotMatch(cancelled.output, /^npx @cairn-ink\/memory setup/mu);
+  assert.equal(existsSync(join(f.root, '.setup.lock')), false);
+  // The same holds when a tool's settings were changed: no tool saves, so no tool is said to be on.
+  // Claude Code has its hooks here, but no record of the choice.
+  const hooks = join(f.env.CODEX_HOME, 'hooks.json'), { hooks: { Stop, ...events }, ...rest } = readJSON(hooks);
+  const choices = join(f.root, 'capture-settings.json'), recorded = readFileSync(choices);
+  writeFileSync(hooks, JSON.stringify({ ...rest, hooks: events }));
+  writeFileSync(choices, JSON.stringify({ version: 1, clients: { codex: readJSON(choices).clients.codex } }));
+  for (const args of [setup, [...setup, '--client', 'codex']]) {
+    const { status, output } = run(f, args);
+    assert.equal(status, 2, output);
+    assert.match(output, /Codex local capture: blocked \(configuration_changed\)/u);
+    assert.match(output, unsaved('Claude Code and Codex'));
+    assert.doesNotMatch(output, /local capture: on/u);
+  }
+  writeFileSync(hooks, JSON.stringify({ ...rest, hooks: { ...events, Stop } }));
+  writeFileSync(choices, recorded);
+  assert.match(ok(f, setup), /Claude Code local capture: on[^]*Codex local capture: on/u);
+  assert.equal(existsSync(change), false);
+  ok(f, ['uninstall', '--local', '--client', 'claude', '--yes']);
+  // Ctrl-C before the wait does not leave a change half done when nobody saves.
+  writeFileSync(change, JSON.stringify({ version: 1, from: migration.targetEngineId, to: migration.targetEngineId }), { mode: 0o600 });
+  const early = await interrupted(f, [...setup, '--client', 'codex'], 'connected to local memory');
+  assert.equal(early.status, 0, early.output);
+  assert.match(early.output, /Codex local capture: on/u);
+  assert.equal(existsSync(change), false);
+  writeFileSync(settingsLock, '', { mode: 0o600 });
+  const locked = run(f, setup);
+  unlinkSync(settingsLock);
+  assert.equal(locked.status, 2, locked.output);
+  assert.match(locked.output, /^Another Cairn setup is running\.$/mu);
+  assert.ok(locked.output.includes(settingsLock), locked.output);
+  assert.match(locked.output, /Claude Code local capture: on/u);
+  assert.doesNotMatch(locked.output, /Codex local capture: |OFF|configuration_conflict/u);
+  assert.ok((await descriptor(f)).clients.claude);
+  // Turning off is recorded first, so a tool that is still busy only delays the rest.
+  const off = [...setup, '--client', 'codex', '--no-capture'];
+  for (const command of [() => run(f, off), () => interrupted(f, off)]) {
+    const { status, output, seconds = 0 } = await whileSaving(f, 'codex', undefined, command);
+    assert.equal(status, 2, output);
+    assert.ok(seconds < 20, `setup went on for ${seconds} seconds`);
+    assert.match(output, /^Conversation saving for Codex could not be turned off yet\. Your choice is\s+saved\./mu);
+  }
+  for (const args of [off, ['uninstall', '--local', '--yes']])
+    assert.match(await whileSaving(f, 'codex', 25, () => ok(f, args)), /Waiting for Codex to finish saving the current message\.\.\.[^]*Codex local capture: off/u);
+});
+
+test('Ctrl-C while one tool is busy still turns the other one off', slow, async t => {
+  const f = fixture(t, { claude: true }), off = ['config', '--local-capture', 'off'];
+  startServer(f, 'first', '0.162.0');
+  assert.equal(run(f, setup, previousEngine).status, 0);
+  const phases = () => ['claude', 'codex'].map(client => readJSON(join(f.root, 'capture', client, 'installation.json')).phase);
+  assert.deepEqual(phases(), ['active', 'active']);
+  const { status, output, seconds } = await whileSaving(f, 'claude', undefined, () => interrupted(f, off));
+  assert.equal(status, 2, output);
+  assert.ok(seconds < 20, `the command went on for ${seconds} seconds`);
+  assert.match(output, /^Conversation saving for Claude Code could not be turned off yet\. Your choice is\s+saved\./mu);
+  assert.deepEqual(phases(), ['active', 'disabled']);
+  ok(f, off);
+  assert.deepEqual(phases(), ['disabled', 'disabled']);
+});
+
+test('a tool that waits for its own command does not stop the upgrade', slow, async t => {
+  const f = fixture(t, { claude: true });
+  assert.equal(run(f, [...setup, '--client', 'claude'], previousEngine).status, 0);
+  ok(f, ['config', '--local-capture', 'off', '--client', 'claude']);
+  startServer(f, 'first', '0.162.0');
+  // Saving was turned off before, so the new tool waits until the user turns it on.
+  const added = run(f, [...setup, '--client', 'codex'], previousEngine), turnOn = ['config', '--local-capture', 'on', '--client', 'codex'];
+  assert.equal(added.status, 0, added.output);
+  assert.ok(added.output.includes('npx @cairn-ink/memory ' + turnOn.join(' ')), added.output);
+  const { clients: { codex } } = readJSON(join(f.root, 'capture-settings.json'));
+  assert.deepEqual([codex.enabled, codex.retry], [true, true]);
+  assert.match(ok(f, setup), /Local cutover verified/u);
+  const confirmed = ok(f, confirm);
+  assert.match(confirmed, /Local cutover active/u);
+  assert.doesNotMatch(confirmed, /Codex local capture: on/u);
+});
+
+test('after a failed setup without saving, the command to repeat is the same one', slow, t => {
+  const f = fixture(t, { claude: true });
+  writeFileSync(join(f.parent, 'stage-previous-engine.mjs'), 'process.exit(1);\n');
+  const { status, output } = run(f, [...setup, '--no-capture']);
+  assert.notEqual(status, 0, output);
+  assert.match(output, /^Setup is incomplete\. Run the same command again to continue\.$/mu);
+  assert.doesNotMatch(output, /^npx @cairn-ink\/memory setup --local$/mu);
 });
 
 test('an upgrade that waits for a confirmation names every tool that is not saved', slow, async t => {

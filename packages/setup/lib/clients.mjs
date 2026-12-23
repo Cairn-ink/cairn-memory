@@ -76,13 +76,18 @@ export async function setupDetected(argv, context) {
       write(t('codex_inspection_skipped', { reason: error instanceof SetupError ? t(error.key, error.params) : t('codex_failed') }));
     }
   }
+  const macos = context.platform === 'darwin';
+  let macosSaid = false;
   write('');
   if (claudeReady) write(t('claude_connected'));
   if (codexVerdict?.installed?.enabled) write(t('codex_connected'));
   if (!claudeReady || (codexVerdict?.qualified && !codexVerdict.installed?.enabled)) {
     if (claudeReady || codexVerdict?.installed?.enabled) write('');
     const privacyKey = claudeReady || !clients.includes('claude') ? 'privacy_codex' : 'privacy_both';
-    write(t(privacyKey, { privacy: PRIVACY_URL }));
+    // On macOS, Codex saves nothing by itself. A version that changes this must ask again.
+    macosSaid = macos && privacyKey === 'privacy_codex';
+    write(t(macosSaid ? 'codex_macos_privacy' : privacyKey, { privacy: PRIVACY_URL }));
+    if (macos && !macosSaid && codexVerdict?.qualified && !codexVerdict.installed?.enabled) write(t('codex_macos'));
     write('');
   }
   const agreed = [];
@@ -99,9 +104,9 @@ export async function setupDetected(argv, context) {
     } else write(t('codex_windows_skipped'));
   } else if (codexVerdict) {
     if (!codexVerdict.qualified) {
-      if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t('codex_setup_skipped'));
+      if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t(macos ? 'codex_macos_skipped' : 'codex_setup_skipped'));
       else {
-        write(t('codex_fallback_disclosure'));
+        if (!macosSaid) write(t(macos ? 'codex_macos' : 'codex_fallback_disclosure'));
         if (affirmative(await prompt(t('connect_codex_mcp')))) {
           agreed.push('codex');
           fallback = true;
@@ -201,8 +206,14 @@ export async function setupDetected(argv, context) {
     if (shared) write(t('done_shared'));
     const next = shared ? (claudeReady && codexVerdict?.installed?.enabled ? 'next_reopen' : 'next_both') :
       agreed.includes('claude') ? 'claude_restart' : 'next_codex';
-    write(t(next));
-    if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
+    if (macos && agreed.includes('codex')) {
+      // Codex has only the memory tools here: nothing to allow in /hooks, and the tools need their own sign-in.
+      if (agreed.includes('claude')) write(t('claude_restart'));
+      if (!fallback) write(t(context.progress.codexToolsSignedIn ? 'codex_restart' : 'codex_macos_next'));
+    } else {
+      write(t(next));
+      if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
+    }
   }
   return code;
 }

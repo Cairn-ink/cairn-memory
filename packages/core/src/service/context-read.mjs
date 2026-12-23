@@ -207,12 +207,12 @@ function expandLinkedCards(packed, { now, deadline, fitsBytes }, { limitedTokens
  * find: CandidateMethods["findForAssembly"], startEmbedding?: CandidateMethods["startAssemblyEmbedding"],
  * fetch: ReturnType<typeof import("./context-read-assembly-evidence.mjs").fetchForAssembly>,
  * includeCompactItemRank?: boolean, compactOrder?: PackOptions["compactOrder"],
- * documentCardBody?: "excerpt" | "whole", sessionLinkedCards?: boolean,
+ * documentCardBody?: "excerpt" | "whole", sessionLinkedCards?: boolean, rankCardsFirst?: boolean,
  * calendarReading?: boolean,
  * counter?: KeylessMemoryServiceDeps["contextReadCounter"], format?: KeylessMemoryServiceDeps["contextReadFormat"] }} deps
  * @returns {NonNullable<MemoryService["readContext"]>} */
 export function readContextMethod({ storage, clock, find, startEmbedding, fetch, counter, format, calendarReading = false,
-  includeCompactItemRank = false, compactOrder = "date", documentCardBody = "excerpt", sessionLinkedCards = false }) {
+  includeCompactItemRank = false, compactOrder = "date", documentCardBody = "excerpt", sessionLinkedCards = false, rankCardsFirst = false }) {
   if (documentCardBody !== "excerpt" && documentCardBody !== "whole") throw new CoreError("invalid_input");
   const repeatable = counter?.repeatable === true;
   const compactBlockParts = counter?.compactBlockParts?.bind(counter);
@@ -408,7 +408,7 @@ export function readContextMethod({ storage, clock, find, startEmbedding, fetch,
           active();
           if (pickBySession && typeof storage.documentCards?.cardsForMemorySessions === "function") {
             const ranking = await find(readSet, { ...candidate, types: ["memory", "card"] },
-              { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON).catch(error => {
+              { ...options, deadlineAtMs: deadline }, embedding, false, CONTEXT_HORIZON, ...(rankCardsFirst ? [true] : [])).catch(error => {
                 // The mixed ranking is optional card work. An index that cannot serve it leaves the Memory pack as delivered.
                 throw error instanceof CoreError && (error.code === "index_unavailable" || error.code === "evidence_unavailable") &&
                   now() < deadline && !signal?.aborted ? skipLinkedCards : error;

@@ -20,7 +20,7 @@ export const adapterImports = {
   "memory-rows.mjs": { crypto: "randomUUID", core: "CoreError receiptExcerpt" },
   "migrate/capture-controls.mjs": { core: "CoreError" },
   "migrate/guard.mjs": { core: "CoreError", path: "basename" },
-  "migrate/raw-privacy.mjs": { crypto: "createHmac" },
+  "migrate/raw-privacy.mjs": { core: "placeholderReceipt", crypto: "createHmac" },
   "pause.mjs": { core: "CoreError pauseGenerationAfter" },
   "placement-input.mjs": { core: "CoreError decodeCursor encodeCursor memoryGuards placementOfferState placementProposal placementTopic" },
   "port-scope.mjs": { core: "CoreError" },
