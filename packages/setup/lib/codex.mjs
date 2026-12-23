@@ -273,9 +273,10 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     const installed=await readInstallation(installation).then(()=>true,()=>false);
     let hostVerdict={status:'pending'};
     if (cliHost) {
-      // What a check said before counts in a dry run too, which only writes nothing.
+      // What a check said about this version counts in a dry run too, which only writes nothing.
       hostVerdict=await cachedQualification(installation,cliHost);
-      if (!['qualified','changed'].includes(hostVerdict.status) && (action!=='status' || installed))
+      const known=['qualified','changed'].includes(hostVerdict.status) && hostVerdict.version===hostVersion;
+      if (!known && (action!=='status' || installed))
         hostVerdict=await qualifyBinary(installation,cliHost,{cache:!inspectOnly && !flags.includes('--dry-run')});
     }
     if (inspectOnly) {

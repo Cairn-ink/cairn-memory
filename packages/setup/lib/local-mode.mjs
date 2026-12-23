@@ -672,10 +672,10 @@ async function finishLocal(result, context, requestModel) {
   return { handled: true, code: await runFreshCutover(result, context, requestModel) };
 }
 // The installed-state half of the cutover route in routeLocalMode.
-async function cutoverRoutable(root, descriptor, context, options) {
+async function cutoverRoutable(root, descriptor, context) {
   return await executableNode(descriptor.node) &&
     Object.values(descriptor.clients).every(client => !client || client.vector.node === descriptor.node) &&
-    !(descriptor.clients.codex && await codexCaptureNeedsQualification(root, context, options).catch(() => true));
+    !(descriptor.clients.codex && await codexCaptureNeedsQualification(root, context).catch(() => true));
 }
 async function codexPrecheck(detection, context, { add = false, dryRun = false } = {}) {
   const { env, inspection, write, t } = context;
@@ -894,12 +894,10 @@ async function setupLocal(options, selection, detection, context, { requireAbsen
     descriptor.state = 'installed'; descriptor.operation = null; await writeDescriptor(root, descriptor);
     // Said only when the next setup --local prepares the upgrade (see routeLocalMode).
     const upgrade = finishUpgrade && !manual && isLegacyCutoverInstaller(descriptor.installerVersion) &&
-      !await absentCutoverStore(descriptor.database.path) &&
-      await cutoverRoutable(root, descriptor, context, { requireQualified: Boolean(fresh?.identity) });
-    if (fresh?.identity && upgrade && capture.every(outcome => outcome.goesOn || outcome.state === (optIn ? 'prepared' : 'on'))) {
+      !await absentCutoverStore(descriptor.database.path) && await cutoverRoutable(root, descriptor, context);
+    if (fresh?.identity && upgrade && capture.every(outcome => outcome.state === (optIn ? 'prepared' : 'on'))) {
       return { ...fresh, descriptor, capture, optIn, requireActiveCapture: context.requireActiveCapture };
     }
-    for (const { show } of capture) show?.();
     if (manual && context.requireActiveCapture) return 1;
     if (currentOnly && !optIn && !capture.some(outcome => outcome.offerCapture)) {
       write(t(capture.some(value => value.cannotPrepare) ? 'local_capture_disabled_handoff' : 'local_capture_use_setup'));

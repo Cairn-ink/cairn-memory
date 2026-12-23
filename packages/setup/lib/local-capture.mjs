@@ -124,15 +124,7 @@ export async function engineChild(node, args, { env = process.env, onChild = asy
 const engineRoot = (root, receipt) => dirname(dirname(executableFor(root, receipt.engineId)));
 const cli = (root, receipt) => join(engineRoot(root, receipt), 'integrations/client/raw/local-setup-cli.mjs');
 async function invoke(root, receipt, args, context) {
-  const outcome = await engineChild(receipt.node, [cli(root, receipt), ...args], context);
-  if (receipt.currentOnly) outcome.qualification = await currentVerdict(root, outcome);
-  return outcome;
-}
-// What the current engine makes of the Codex that the previous one reported.
-// It also saves with a program that was not checked yet.
-export async function currentVerdict(root, { qualification }) {
-  return qualification && qualification.reason !== 'unsafe_binary' ?
-    setupVerdict(join(root, 'capture-support/codex/installation.json')) : qualification;
+  return engineChild(receipt.node, [cli(root, receipt), ...args], context);
 }
 // This release's list of Codex formats. An engine from an earlier setup can
 // know fewer formats, and the current engine ignores its verdicts.
@@ -149,13 +141,10 @@ export async function codexCaptureNeedsQualification(root, context, { requireQua
     if (error.code === 'ENOENT') return [];
     throw error;
   })).filter(name => /^[a-f0-9]{64}\.json$/u.test(name)).map(name => name.slice(0, -5));
-  const saving = await setupVerdict(join(support, 'installation.json'));
   // A first qualification can remain pending during cutover. A newer pending
   // or failed observation after a successful verdict sends setup to repair.
   // An engine with an older list cannot be repaired. The upgrade replaces it.
   // Another check does not help while the server runs an unknown format.
-  // A fresh upgrade goes on with a program that was not checked yet: the
-  // current engine saves its conversations.
   const script = `const config = ${JSON.stringify(join(support, 'installation.json'))};
     const { localCodexQualificationStatus } = await import(${JSON.stringify(status)});
     const q = await import(${JSON.stringify(qualification)});
@@ -165,9 +154,9 @@ export async function codexCaptureNeedsQualification(root, context, { requireQua
     const hosts = await q.observedHosts(config), [host] = hosts;
     const server = hosts.find(({ kind }) => kind === 'app-server');
     const unknown = server && (await q.cachedQualification(config, server)).status === 'changed';
-    let needsRepair = ${requireQualified} && (older ? current.status !== 'qualified' :
-      ${JSON.stringify(['failed', 'changed'].includes(saving.status))} || current.reason === 'unsafe_binary');
-    if (!${requireQualified} && !older && !unknown && host && ['pending', 'failed'].includes(current.status)) {
+    let needsRepair = false;
+    if (${requireQualified} && current.status !== 'qualified') needsRepair = true;
+    if (!older && !unknown && host && ['pending', 'failed'].includes(current.status)) {
       for (const identity of ${JSON.stringify(verdicts)}) {
         const verdict = await q.cachedQualification(config, { ...host, identity });
         if (verdict.status === 'qualified') { needsRepair = true; break; }
@@ -256,8 +245,7 @@ export async function noteUnsavedConversations(root, context) {
       const script = `const { localCodexQualificationStatus } = await import(${JSON.stringify(module)});
         console.log(JSON.stringify(await localCodexQualificationStatus(${JSON.stringify(join(root, 'capture-support/codex/installation.json'))})));`;
       const verdict = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
-      stopped = receipt.currentOnly ? ['failed', 'changed'].includes(
-        (await setupVerdict(join(root, 'capture-support/codex/installation.json'))).status) : verdict.status === 'failed';
+      stopped = verdict.status === 'failed';
     }
     if (stopped) unsaved.push(client === 'claude' ? 'Claude Code' : 'Codex');
   }
@@ -437,7 +425,7 @@ async function createFreshStore(root, receipt, context, database, fresh) {
   }
 }
 
-export async function captureReady(root, clients, context, { handoffOnly = false, current = false } = {}) {
+export async function captureReady(root, clients, context, { handoffOnly = false } = {}) {
   const settings = await captureSettings(root);
   for (const { client } of clients) {
     const receipt = settings.clients[client];
@@ -445,8 +433,8 @@ export async function captureReady(root, clients, context, { handoffOnly = false
     const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)],
       { ...context, timeout: 10000 });
     if (outcome.status !== (receipt.currentOnly ? 'prepared' : 'active')) return false;
-    if (!handoffOnly && client === 'codex' && (process.platform !== 'linux' || !['qualified','unchecked'].includes(
-      (current ? await currentVerdict(root, outcome) : outcome.qualification)?.status))) return false;
+    if (!handoffOnly && client === 'codex' &&
+        (process.platform !== 'linux' || outcome.qualification?.status !== 'qualified')) return false;
   }
   return true;
 }
@@ -555,16 +543,11 @@ export async function configureCapture(root, descriptor, selected, context, { en
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
     if (receipt.currentOnly && outcome.status === 'prepared' && (client !== 'codex' ||
-        process.platform === 'linux' && ['qualified','unchecked'].includes(outcome.qualification?.status))) {
+        process.platform === 'linux' && outcome.qualification?.status === 'qualified')) {
       outcomes.push({ client, requested: true, prepared: true, state: 'prepared', qualification: outcome.qualification });
       continue;
     }
-    const skipped = await captureSkippedOverLimitRecords(root, client);
-    const show = () => showCapture(client, outcome, context, skipped);
-    // A new installation goes on to the current engine, which has its own answer.
-    const goesOn = Boolean(fresh) && client === 'codex' && process.platform === 'linux' && outcome.status === 'active' &&
-      (await currentVerdict(root, outcome))?.status === 'unchecked';
-    const summary = goesOn ? { state: 'blocked', reason: 'qualification_required', goesOn, show } : show();
+    const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
     outcomes.push({ client, requested: enable,
       cannotPrepare: currentOnly && record?.phase === 'disabled',
       offerCapture: kept ? currentOnly ? 'setup' : 'config' : undefined, prepared: outcome.status === 'prepared', ...summary });

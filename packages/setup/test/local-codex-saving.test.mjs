@@ -8,7 +8,7 @@ import { binaryIdentity } from '../../../integrations/codex/qualification.mjs';
 import { SERDE_MARKERS } from '../../../integrations/codex/schema-evidence.mjs';
 import { attemptName } from '../../../packaging/core-local/capture-codex-qualification.mjs';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
-import { codexCaptureNeedsQualification, showCapture } from '../lib/local-capture.mjs';
+import { showCapture } from '../lib/local-capture.mjs';
 import { engineCacheComplete, skipMissingEngineCache } from './engine-cache.mjs';
 import { assertFixtureClients, fixtureBinaryGuard } from './fixture-clients.mjs';
 import { installer, linux, operator, readJSON, setup } from './local-cutover-fix-support.mjs';
@@ -16,7 +16,7 @@ import { installer, linux, operator, readJSON, setup } from './local-cutover-fix
 const formats = fileURLToPath(new URL('../../../integrations/codex/test/fixtures/', import.meta.url));
 const evidence = readJSON(join(formats, 'binary-0.167.2/format.json'));
 
-function fixture(t, formatEvidence = formats) {
+function fixture(t) {
   const cache = process.env.CAIRN_SETUP_NPM_CACHE;
   if (!engineCacheComplete(cache)) return skipMissingEngineCache(t, 'A local install requires the offline engine cache.');
   const { path: parent } = createTestWorkspace(t, { prefix: 'codex-status-' });
@@ -24,7 +24,7 @@ function fixture(t, formatEvidence = formats) {
   for (const path of [home, bin]) mkdirSync(path, { mode: 0o700 });
   const env = { HOME: home, CODEX_HOME: join(home, '.codex'), TMPDIR: parent, PATH: bin, LANG: 'C.UTF-8',
     CAIRN_SETUP_NPM_CACHE: cache, CAIRN_SETUP_NPM_OFFLINE: '1' };
-  writeFileSync(state, JSON.stringify({ version: '0.167.2', formatEvidence }));
+  writeFileSync(state, JSON.stringify({ version: '0.167.2', formatEvidence: formats }));
   const codex = (path, markers) => writeFileSync(path, '#!' + process.execPath + '\n' + fixtureBinaryGuard(parent) +
     'process.env.FAKE_STATE=' + JSON.stringify(state) + ';process.env.FAKE_CALLS=' + JSON.stringify(state + 'l') + ';\n' +
     readFileSync(new URL('./fake-codex.mjs', import.meta.url), 'utf8') + '\n/*\n' +
@@ -52,18 +52,6 @@ function install(f) {
   return installed.stdout.replace(/\s+/gu, ' ');
 }
 
-test('a new installation saves with the current engine when Codex cannot be checked', { ...linux, timeout: 420000 }, async t => {
-  // This Codex gives no answer about its messages.
-  const f = fixture(t, join('/', 'synthetic-missing'));
-  if (!f) return;
-  for (const text of [install(f), operator(f, ['status']).replace(/\s+/gu, ' ')]) {
-    assert.match(text, /Codex local capture: on/);
-    assert.match(text, /not been checked yet/);
-    assert.doesNotMatch(text, /blocked|qualification_required|probe_failed/);
-  }
-  assert.ok(readdirSync(join(f.root, 'capture/codex')).some(name => name.startsWith('core-')), 'the current engine saves');
-});
-
 test('installed status follows the verdict, recent skips and causes of blocks', { ...linux, timeout: 420000 }, async t => {
   const f = fixture(t);
   if (!f) return;
@@ -82,7 +70,6 @@ test('installed status follows the verdict, recent skips and causes of blocks', 
   assert.match(initial, /Codex local capture: on/);
   assert.match(initial, /not been checked yet/);
   assert.doesNotMatch(initial, /probe_failed|qualification_required/);
-  assert.equal(await codexCaptureNeedsQualification(f.root, { env: f.env }, { requireQualified: true }), false);
   const other = join(cache, current.identity + '.json');
   write(other, { ...current, status: 'changed' });
   assert.match(status(), /Saving is paused until/);

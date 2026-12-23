@@ -260,8 +260,8 @@ function registeredHooks(text,config,path) {
 
 // Hooks of an earlier Cairn wait until a program passed its check. They are absent when
 // their folder is gone.
-const savesUnchecked = config => readFile(join(config.runtime,'integrations/codex/qualification.mjs'),'utf8')
-  .then(text => text.includes('export async function savingAllowed('),() => false);
+const savesUnchecked = config => readRuntime(join(config.runtime,'integrations/codex/qualification.mjs'))
+  .then(text => text?.includes('export async function savingAllowed(') === true,() => false);
 // What the website said last. Another state costs a request, so nobody asks for it here.
 async function lastHostedPause(config) {
   const bytes = await privateRead(join(config.root,'hosted-pause',hostedTargetId(config)+'.json'),{missing:true});
