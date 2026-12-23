@@ -414,7 +414,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         assertSourceContents = path => assertSupportedLegacyContents(path, { keyless: !model.keyed, fresh: automatic });
         if (action === 'prepare-activation') {
           await checkActivationClients({ root, descriptor, env, context });
-          if (fresh && !await captureReady(root, fresh.capture, { ...context, onChild: updateChild }, { current: true })) {
+          if (fresh && !await captureReady(root, fresh.capture, { ...context, onChild: updateChild })) {
             throw refuse('cutover_capture_changed');
           }
           if (consent && model.recordConsent) publishConsent = recordProviderConsent;

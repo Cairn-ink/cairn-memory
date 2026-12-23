@@ -5,7 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { currentCodexCheck, currentSavingStatus, currentVerdict, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -392,10 +392,8 @@ export async function runFreshCutover(fresh, context, requestModel) {
   const run = action => runInstalledCutover(action, { ...context, freshPrivacyShown: true },
     { fresh, requestModel: action === 'prepare-activation' && requestModel });
   if (await run('prepare-activation') === 0 && await run('confirm-activation') === 0) {
-    // The check can have ended in between, so ask once more.
-    for (const { client, goesOn, qualification } of fresh.capture) if (fresh.optIn || goesOn) {
-      showCapture(client, { status: 'active', qualification: client === 'codex' ?
-        await currentVerdict(fresh.root, { qualification: qualification ?? {} }) : qualification }, context);
+    if (fresh.optIn) for (const { client, qualification } of fresh.capture) {
+      showCapture(client, { status: 'active', qualification }, context);
     }
     write(t('local_fresh_active'));
     return 0;
@@ -403,7 +401,6 @@ export async function runFreshCutover(fresh, context, requestModel) {
   const code = await run('abort');
   if (code) return code;
   write(t('local_fresh_kept_legacy'));
-  for (const { show } of fresh.capture) show?.();
   if (fresh.optIn) {
     for (const { client } of fresh.capture) showCapture(client, { status: 'disabled' }, context);
     const prepared = await captureReady(fresh.root, fresh.capture, context, { handoffOnly: true });

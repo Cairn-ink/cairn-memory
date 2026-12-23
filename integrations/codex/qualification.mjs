@@ -147,10 +147,10 @@ function freezeTable(value) {
 // A schema as a list of cases, each a list of conditions that hold together. A definition
 // that only leads back to itself adds no case. One that cannot be found can be anything.
 const MAX_CASES = 10_000;
-function cases(schema, lookup, open = new Set()) {
+function cases(schema, lookup, above = new Set()) {
   if (schema === true) return [[]];
-  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || open.has(schema)) return [];
-  const within = new Set(open).add(schema), expand = child => cases(child, lookup, within);
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema) || above.has(schema)) return [];
+  const within = new Set(above).add(schema), expand = child => cases(child, lookup, within);
   const all = [[[schema]]];
   if ('$ref' in schema) all.push(expand(lookup(schema.$ref) ?? true));
   if ('allOf' in schema) all.push(...(Array.isArray(schema.allOf) ? schema.allOf : [null]).map(expand));
@@ -181,10 +181,10 @@ function matches(schema, need, lookup, writes = false) {
   if (need.variants) return need.variants.every(variant => matches(schema, variant, lookup, writes) === true);
   const found = cases(schema, lookup);
   if (need.literal || need.member) {
-    const open = found.map(values), given = open.flatMap(list => list ?? []);
+    const allowed = found.map(values), given = allowed.flatMap(list => list ?? []);
     const ours = ({ value }) => value === (need.literal ?? need.member);
     if (writes || need.member) return given.some(ours);
-    if (open.includes(undefined) || given.some(ours) && !given.every(ours)) return false;
+    if (allowed.includes(undefined) || given.some(ours) && !given.every(ours)) return false;
     return given.some(ours) || undefined;
   }
   const verdicts = found.map(conditions => readableCase(conditions, need, lookup, writes));
@@ -192,12 +192,12 @@ function matches(schema, need, lookup, writes = false) {
   return verdicts.length && !verdicts.includes(false) ? undefined : false;
 }
 function readableCase(conditions, need, lookup, writes) {
-  const open = values(conditions), type = need.properties ? 'object' : need.items ? 'array' : need;
-  if (need.only && !open?.every(value => need.only.includes(value.type))) return false;
-  if (open?.length === 0 || open?.every(value => value.type === 'null')) return undefined;
+  const allowed = values(conditions), type = need.properties ? 'object' : need.items ? 'array' : need;
+  if (need.only && !allowed?.every(value => need.only.includes(value.type))) return false;
+  if (allowed?.length === 0 || allowed?.every(value => value.type === 'null')) return undefined;
   const together = key => conditions.filter(schema => Object.hasOwn(schema, key)).map(schema => schema[key]);
   if (need.properties) {
-    if (open && !open.some(value => value.type === type)) return undefined;
+    if (allowed && !allowed.some(value => value.type === type)) return undefined;
     const property = ([key, child]) => {
       const given = together('properties').filter(list => list && Object.hasOwn(list, key)).map(list => list[key]);
       return given.length ? matches({ allOf: given }, child, lookup, writes) : null;
@@ -209,8 +209,8 @@ function readableCase(conditions, need, lookup, writes) {
       (!need.only || Object.keys(need.properties).every(key => always.includes(key))) &&
       Object.entries(need.optional ?? {}).every(entry => property(entry) !== false);
   }
-  if (!open || !need.only && !(writes ? open.some(value => value.type === type) :
-    open.every(value => ['null', type].includes(value.type)))) return false;
+  if (!allowed || !need.only && !(writes ? allowed.some(value => value.type === type) :
+    allowed.every(value => ['null', type].includes(value.type)))) return false;
   return need.items ? matches({ allOf: together('items') }, need.items, lookup, writes) === true : true;
 }
 

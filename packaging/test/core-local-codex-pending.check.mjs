@@ -16,7 +16,9 @@ for (const [name, content, evidence, sample = 'pending'] of [
   ['no matching version stops recovery', 'Synthetic opening.', false],
   ['released pending is finished although this version would leave it out', 'Synthetic answer.', true, 'pending-delivery'],
 ]) test(name, async t => {
-  const { path } = createTestWorkspace(t);
+  // The folder above the settings may be open to nobody else.
+  const path = join(createTestWorkspace(t).path, 'codex');
+  await mkdir(path, { mode: 0o700 });
   const { sessionId, messageId, occurredAt, projectId, ...projection } = JSON.parse(await readFile(fixture(sample + '.json')));
   const sourcePath = join(path, 'session.jsonl'), config = join(path, 'installation.json');
   await copyFile(fixture(sample + '.jsonl'), sourcePath);
