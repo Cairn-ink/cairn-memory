@@ -16,10 +16,10 @@ and a skill, and it runs no code on your computer.
   - `find_in_cairn`: searches your memories and your collections' cards.
   - `read_from_cairn`: opens one item in full.
   - `forget_in_cairn`: forgets a memory or deletes a card, with no undo. The longer text or saved
-    conversation it came from, the cards made from it, and any team card you wrote that says nearly
-    the same thing go with it. Your own card is deleted even when it is in a public collection of
-    yours. A team card is removed for the whole team, and only its author or the team owner can
-    remove it.
+    conversation it came from, the cards made from that text, the memories linked to a card, and any
+    team card you wrote that says nearly the same thing go with it. Your own card is deleted even
+    when it is in a public collection of yours. A team card is removed for the whole team, and only
+    its author or the team owner can remove it.
 - **AI messaging**, optional and part of the same connector: tools whose names start with `room_`,
   `handoff_` or `duet_` let your own AI assistants send each other messages and one-off tasks. They
   work only after you approve messaging for this connection on cairn.ink. Until then they send and
