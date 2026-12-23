@@ -16,6 +16,9 @@ export interface RawOptions extends Pick<CaptureOptions, "lineageSecret" | "hash
   /** Set it here and on the suppression store. A forget then keeps the other memories that cite the forgotten
    * memory's own message when that message has more sentences than the forgotten text. Default: they are hidden. */
   keepSiblingMemories?: boolean;
+  /** Set it when the database has the columns of migrations 0037 to 0039, together with the capability of the same
+   * name. A message then keeps its text as it was written beside the converted text. */
+  originalText?: boolean;
   /** Current and retained owner keys, identified by the pipeline that derived them. */
   fingerprintKeys?(owner: OwnerId): readonly {
     key: FingerprintKey;

@@ -2,7 +2,7 @@ import { CoreError, validateSuppressionFact } from "../../core/src/index.mjs";
 import { sha256Hex } from "../../core/src/privacy/fingerprint.mjs";
 import { factIncarnationBody } from "../../core/src/suppression-fact.mjs";
 import {
-  copyArray, copyKey, copyMessages, copyScope, decodeOutboxMessages, hostedTime, identifier, readInput,
+  blankMessage, copyArray, copyKey, copyMessages, copyScope, decodeOutboxMessages, hostedTime, identifier, readInput,
 } from "./capture-input.mjs";
 import { refreshFinishRevisions } from "./capture-finish.mjs";
 import { checkSourceLineage, createCaptureProofs, filterSources } from "./capture-source.mjs";
@@ -41,11 +41,12 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
  *   archive: (...args: Parameters<RawCapture["archive"]>) => Promise<{ archived: number, withheld?: number }>,
  * }} PostgresRaw */
 
-const ARCHIVE = `INSERT INTO raw_messages
-    (id, user_id, client, session_id, message_id, occurred_at, role, content)
-  SELECT id, $1, $2, $3, message_id, occurred_at, role, content
+/** @param {boolean} written */
+const archiveStatement = written => `INSERT INTO raw_messages
+    (id, user_id, client, session_id, message_id, occurred_at, role, content${written ? ", written" : ""})
+  SELECT id, $1, $2, $3, message_id, occurred_at, role, content${written ? ", written" : ""}
   FROM jsonb_to_recordset($4::jsonb) AS batch(
-    id text, message_id text, occurred_at timestamptz, role text, content text)
+    id text, message_id text, occurred_at timestamptz, role text, content text${written ? ", written text" : ""})
   ON CONFLICT (user_id, client, session_id, message_id) DO NOTHING RETURNING id`;
 
 const RECORD = `INSERT INTO capture_raw_lineage (user_id, client, session_id, message_mac, content_mac)
@@ -180,16 +181,16 @@ function rawScope(scope) {
   return scope;
 }
 
-/** @param {readonly CaptureMessage[]} messages */
-function copyArchiveMessages(messages) {
-  const batch = copyMessages(messages);
+/** @param {readonly CaptureMessage[]} messages @param {boolean} [originalText] */
+function copyArchiveMessages(messages, originalText) {
+  const batch = copyMessages(messages, originalText);
   if (!batch.every(rawMessageStorable)) throw new CoreError("invalid_input");
   return batch;
 }
 
 /** @param {CaptureMessage} message @param {string | null} occurred_at */
-function archiveRecord({ id, role, content }, occurred_at) {
-  return { id: crypto.randomUUID(), message_id: id, role, content, occurred_at };
+function archiveRecord({ id, role, content, original }, occurred_at) {
+  return { id: crypto.randomUUID(), message_id: id, role, content, occurred_at, ...(original !== undefined && { written: original }) };
 }
 
 /** @param {Tx} tx @param {Query} query @param {Run} run
@@ -198,7 +199,8 @@ function archiveRecord({ id, role, content }, occurred_at) {
  * @param {Parameters<typeof denyForgottenSources>[2][number][]} [deniedSources] */
 async function archiveRecords(tx, query, run, { scope, client, sessionId }, records, denies, deniedSources = []) {
   if (!records.length && !deniedSources.length) return 0;
-  const { rows } = records.length ? await query(ARCHIVE, [scope.owner, client, sessionId, JSON.stringify(records)]) : { rows: [] };
+  const { rows } = records.length ? await query(archiveStatement(records.some(({ written }) => written !== undefined)),
+    [scope.owner, client, sessionId, JSON.stringify(records)]) : { rows: [] };
   if (rows.length && denies) {
     // A conflicting copy belongs to the archived row. Only classify turns this write inserted.
     const inserted = new Set(rows.map(({ id }) => id));
@@ -296,7 +298,7 @@ async function recoverImportDenials(session, batch, candidates, storedById, orig
 
 /** @param {RawOptions} options @returns {{ raw: PostgresRaw, sessionLineage: SessionLineageStore }} */
 export function createPostgresRawPorts(options) {
-  const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards, keepSiblingMemories } = options ?? {};
+  const { lineageSecret, hashSessionKey, fingerprintKeys, purgeCards, keepSiblingMemories, originalText } = options ?? {};
   const denialKeys = archiveDenialKeys(fingerprintKeys);
   const recordOptions = { purgeCards, fingerprintKeys: denialKeys.fingerprintKeys };
   const captureProofs = createCaptureProofs(lineageSecret);
@@ -336,7 +338,7 @@ export function createPostgresRawPorts(options) {
               }
               for (const message of batch) {
                 const { id, content } = message;
-                if (blankIds.has(id) && !nonEmptyPairs.has(JSON.stringify([id, content]))) message.content = "";
+                if (blankIds.has(id) && !nonEmptyPairs.has(JSON.stringify([id, content]))) blankMessage(message);
               }
             }
             await blankForgottenMessages(query, capture, batch);
@@ -367,7 +369,7 @@ export function createPostgresRawPorts(options) {
       return pauseLockedWrite(tx, () => {
         const capture = copyKey(tx, key);
         rawScope(capture.scope);
-        const batch = copyArchiveMessages(messages);
+        const batch = copyArchiveMessages(messages, originalText);
         return async (query, run) => {
           if (!batch.length) return { archived: 0 };
           const { candidates, withheld, facts } = await archiveCandidates(query, capture, batch, captureProofs, hashSessionKey);
@@ -392,7 +394,7 @@ export function createPostgresRawPorts(options) {
     importArchive(tx, scope, session, messages, options) {
       return pauseLockedWrite(tx, () => {
         const source = { scope: rawScope(copyScope(tx, scope)), ...copySession(session) };
-        const batch = copyArchiveMessages(messages);
+        const batch = copyArchiveMessages(messages, originalText);
         const withheld = copyWithheldPositions(options, batch.length);
         const { forgotten } = withheld;
         return async (query, run) => {

@@ -31,6 +31,7 @@ import { createDeferredRawVisibility } from "./raw-visibility.mjs";
 /** @import { RawReadOptions } from "./raw-visibility.mjs" */
 /** @typedef {Partial<RawReadOptions> & {
  *   textMarks?: boolean,
+ *   originalText?: boolean,
  *   sessionKey?: (client: string, sessionId: string) => string,
  *   fingerprintKey?: (owner: string) => FingerprintKey | null | Promise<FingerprintKey | null>,
  * }} DocumentCardOptions */

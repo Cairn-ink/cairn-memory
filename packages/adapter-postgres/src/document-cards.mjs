@@ -1,4 +1,5 @@
 import { CoreError } from "../../core/src/index.mjs";
+import { writtenText } from "./capture-input.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import { DOCUMENT_CARD_SEARCH_TEXT_VERSION, documentCardStaleness } from "../../core/src/routing/index.mjs";
 import { CARD_COLUMNS, LIVE_CARD, PERSONAL_CARD, cardRow, copyCard, copyMessage, copySelector, copyStale,
@@ -233,6 +234,7 @@ async function readAmendments(query, owner, ids, purge) {
 /** @param {DocumentCardOptions} [options] */
 export function createPostgresDocumentCardStore(options = {}) {
   const visibility = createCardVisibility(options);
+  const { originalText = false } = options;
 
   /** @param {Query} query @param {string} owner @param {Iterable<string>} ids */
   async function visibilityRows(query, owner, ids) {
@@ -269,7 +271,7 @@ export function createPostgresDocumentCardStore(options = {}) {
   async function readCards(tx, scope, id) {
     const owner = personalOwner(tx, scope);
     return runOperation(tx, async query => {
-      const { rows } = await query(`SELECT ${CARD_COLUMNS} FROM document_cards c
+      const { rows } = await query(`SELECT ${CARD_COLUMNS}${originalText ? ", c.written_title, c.written_body" : ""} FROM document_cards c
         WHERE ${PERSONAL_CARD} AND ${LIVE_CARD} AND ($2::text IS NULL OR c.id = $2)
         ORDER BY c.updated_at DESC, c.id COLLATE "C" DESC`, [owner, id ?? null]);
       const reader = visibility(query, { owner, namespace: null });
@@ -330,19 +332,22 @@ export function createPostgresDocumentCardStore(options = {}) {
           card.body !== previous.body, !!(previous.sourceMessage && card.sourceMessage)) : card.sourceMemories;
         const values = [owner, card.id, card.contentHash, card.title, card.body, card.date, origin,
           ...messageValues(card.sourceMessage), JSON.stringify(links), JSON.stringify(card.sentences), JSON.stringify(card.stale),
-          vector, model, model === null ? null : DOCUMENT_CARD_SEARCH_TEXT_VERSION, model === null ? null : card.contentHash];
+          vector, model, model === null ? null : DOCUMENT_CARD_SEARCH_TEXT_VERSION, model === null ? null : card.contentHash,
+          ...(originalText ? [card.original?.title ?? null, writtenText(card.body, card.original?.body)] : [])];
         if (existing) {
           await query(`UPDATE document_cards c SET
             (content_hash, title, body, date_ms, origin, source_client, source_session_id, source_message_id,
-              source_memories, sentences, stale, embedding, embedding_model, embedding_text_version, embedding_content_hash)
-            = ($3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17), updated_at = clock_timestamp()
+              source_memories, sentences, stale, embedding, embedding_model, embedding_text_version, embedding_content_hash
+              ${originalText ? ", written_title, written_body" : ""})
+            = ($3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17${originalText ? ", $18, $19" : ""}), updated_at = clock_timestamp()
             WHERE ${PERSONAL_CARD} AND c.id = $2`, values);
           await dropMemberships(query, owner, [card.id]);
         } else {
           const { rows } = await query(`INSERT INTO document_cards
             (user_id, scope_id, id, content_hash, title, body, date_ms, origin, source_client, source_session_id, source_message_id,
-              source_memories, sentences, stale, embedding, embedding_model, embedding_text_version, embedding_content_hash)
-            VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+              source_memories, sentences, stale, embedding, embedding_model, embedding_text_version, embedding_content_hash
+              ${originalText ? ", written_title, written_body" : ""})
+            VALUES ($1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17${originalText ? ", $18, $19" : ""})
             ON CONFLICT DO NOTHING RETURNING id`, values);
           // Either unique key can collide, including with a row outside the personal scope.
           if (!rows.length) throw new CoreError("revision_conflict");

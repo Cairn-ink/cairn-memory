@@ -1,4 +1,5 @@
 import { CoreError } from "../../core/src/index.mjs";
+import { writtenText } from "./capture-input.mjs";
 import { copyArray, guardOwner, inputText, invalid } from "./memory-input.mjs";
 
 /** @import { DocumentCardHideSelector, DocumentCardRecord, DocumentCardSourceMessage, ItemRef, Scope, StoredDocumentCardRecord, Tx } from "../../core/src/ports/index.d.ts" */
@@ -50,11 +51,21 @@ export function unionLinks(links) {
   return Array.from(revisions, ([id, revision]) => ({ id, revision }));
 }
 
+/** The title and the body as they were written, while they still convert to the stored ones.
+ * @param {string} title @param {string} body @param {{title?: unknown, body?: unknown} | null | undefined} original */
+function cardOriginal(title, body, original) {
+  const writtenTitle = writtenText(title, original?.title);
+  const writtenBody = writtenText(body, original?.body);
+  if (writtenTitle === null && writtenBody === null) return;
+  return { ...(writtenTitle !== null && { title: writtenTitle }), body: writtenBody ?? body };
+}
+
 /** @param {string} owner @param {CardWrite} input @returns {CardWrite} */
 export function copyCard(owner, input) {
   if (input?.scope?.owner !== owner || input.scope.namespace !== null) invalid();
   const { date, sourceMessage, origin = "router" } = input;
   if ((date !== null && !Number.isSafeInteger(date)) || !["router", "manual", "import"].includes(origin)) invalid();
+  const original = cardOriginal(input.title, input.body, input.original);
   return /** @type {CardWrite} */ ({
     id: nonempty(input.id), scope: { owner, namespace: null }, origin,
     title: inputText(input.title), body: inputText(input.body), contentHash: nonempty(input.contentHash), date,
@@ -65,6 +76,7 @@ export function copyCard(owner, input) {
       return { start, end, source: copyMessage(source) };
     }),
     stale: copyArray(input.stale).map(entry => copyStale(entry)),
+    ...(original && { original }),
   });
 }
 
@@ -82,6 +94,7 @@ export function decodeCard(row, owner) {
     title: row.title, body: row.body, date: row.date_ms === null ? null : Number(row.date_ms),
     contentHash: row.content_hash, sourceMessage: source,
     sourceMemories: row.source_memories, sentences: row.sentences, stale: row.stale,
+    original: { title: row.written_title, body: row.written_body },
   });
 }
 

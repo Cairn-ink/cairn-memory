@@ -16,6 +16,8 @@ export interface CaptureOptions {
   textMarks?: boolean;
   nearDuplicate?: boolean;
   allowNonNullNamespace?: boolean;
+  /** See `RawOptions.originalText`. */
+  originalText?: boolean;
 }
 
 export function createPostgresCapturePorts(options: CaptureOptions): Required<CaptureClaim> & SourceFilter & Required<CaptureFinish>;

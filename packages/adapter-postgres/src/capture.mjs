@@ -2,8 +2,8 @@ import { createCapturePreparation, createWithheldMarker } from "../../core/src/p
 import { CoreError, isErrorCode } from "../../core/src/index.mjs";
 import { copyFinishItems, finishMemories, readIndexRevision, refreshFinishRevisions, trackFinish } from "./capture-finish.mjs";
 import {
-  clockMs, copyKey, copyMessages, copyPositions, copyScope, decodeOutboxMessages, hostedTime, identifier, jsonbSource, pgText, readFailure,
-  readInput, readLease, readSelection, readToken,
+  blankMessage, clockMs, copyKey, copyMessages, copyPositions, copyScope, decodeOutboxMessages, hostedTime, identifier, jsonbSource, pgText, readFailure,
+  readInput, readLease, readSelection, readToken, writtenText,
 } from "./capture-input.mjs";
 import { pauseLockedWrite } from "./capture-lock.mjs";
 import { createCaptureProofs, filterSources, hasRawFence } from "./capture-source.mjs";
@@ -49,7 +49,8 @@ const LEGACY_FAILED = `core_payload_digest IS NULL AND status <> 'completed' AND
 const SELECT_EVENT = `SELECT session_id, status, raw_archive_from, core_namespace, core_payload_digest, core_admitted,
     core_failure_code, core_result, core_lease_expires_at_ms::text, core_lease_sources, ${LEGACY_FAILED} AS legacy_failed
   FROM capture_events WHERE ${IDENTITY}`;
-const LOAD = `SELECT raw_request, core_payload_digest, core_outbox_metadata FROM capture_events
+/** @param {boolean} [originalText] */
+const loadStatement = originalText => `SELECT raw_request, core_payload_digest, core_outbox_metadata${originalText ? ", written" : ""} FROM capture_events
   WHERE ${IDENTITY} AND session_id = $4 AND core_namespace IS NOT DISTINCT FROM $5 AND core_admitted`;
 const LOCK_LEASE_SOURCE = `SELECT session_id, core_namespace, core_payload_digest, core_admitted,
     core_lease_token, core_lease_expires_at_ms::text, core_lease_sources, raw_request, core_outbox_metadata
@@ -62,10 +63,11 @@ const STATUS = `SELECT core_failure_code,
     AND (core_admitted OR core_payload_digest IS NULL) AND ($4::text IS NULL OR client = $4)
   ORDER BY status_rank, arrival_order
   LIMIT 1`;
-const INSERT_EVENT = `INSERT INTO capture_events
+/** @param {boolean} written */
+const insertEvent = written => `INSERT INTO capture_events
     (user_id, client, event_id, session_id, core_namespace, core_payload_digest, received_at,
-     raw_request, core_admitted, core_outbox_metadata)
-  VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7::jsonb, $8, $9::jsonb)
+     raw_request, core_admitted, core_outbox_metadata${written ? ", written" : ""})
+  VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp(), $7::jsonb, $8, $9::jsonb${written ? ", $10::jsonb" : ""})
   ON CONFLICT (user_id, client, event_id) DO NOTHING RETURNING 1`;
 const SET_LEASE = `UPDATE capture_events SET core_lease_token = $4, core_lease_expires_at_ms = $5,
     core_lease_sources = $6::jsonb, core_dispatched = false WHERE ${IDENTITY}`;
@@ -138,7 +140,7 @@ export async function blankForgottenMessages(query, { scope, client, sessionId }
   const { rows } = await query(FORGOTTEN_MESSAGE_IDS, [scope.owner, client, sessionId, ids]);
   const forgotten = new Set(rows.map(({ message_id }) => message_id));
   for (const message of batch) {
-    if (forgotten.has(message.id)) message.content = "";
+    if (forgotten.has(message.id)) blankMessage(message);
   }
 }
 
@@ -232,11 +234,12 @@ async function reserveEvent(tx, run, fingerprintKeys, query, key, fenced, batch,
   if (batch && batch.length > 24) throw new CoreError("invalid_input");
   // Keep the caller's digest for redelivery and scrub the copied outbox before persisting it.
   if (batch?.length) await blankForgottenMessages(query, key, batch);
-  const { raw, metadata } = encodeRequest(key, batch ?? []);
+  const { raw, metadata, written } = encodeRequest(key, batch ?? []);
   // A direct claim also reserves an event. Refuse an unwired ring before either insert.
   const snapshot = await captureForgetFilter(query, key, fingerprintKeys);
-  const { rows } = await query(INSERT_EVENT, [
+  const { rows } = await query(insertEvent(written !== null), [
     ...params, key.sessionId, key.scope.namespace, key.payloadDigest, raw, batch !== undefined, metadata,
+    ...(written === null ? [] : [written]),
   ]);
   if (rows.length) {
     if (batch && snapshot) await denyAdmissionSources(tx, query, run, key, batch, snapshot, preparation);
@@ -261,7 +264,8 @@ async function requireLiveToken(query, owner, token, now, columns = "") {
 
 /** @param {CaptureOptions} options @returns {CapturePorts} */
 export function createPostgresCapturePorts(options) {
-  const { now = Date.now, lineageSecret, fingerprintKeys, hashSessionKey, textMarks, nearDuplicate, allowNonNullNamespace } = options ?? {};
+  const { now = Date.now, lineageSecret, fingerprintKeys, hashSessionKey, textMarks, nearDuplicate, allowNonNullNamespace,
+    originalText } = options ?? {};
   const captureProofs = createCaptureProofs(lineageSecret);
   const memories = createPostgresMemoryStore({ textMarks, nearDuplicate, allowNonNullNamespace, hashSessionKey });
   /** @type {WeakMap<Tx, Map<string, { lease: string, positions: Set<number> }>>} */
@@ -512,7 +516,7 @@ export function createPostgresCapturePorts(options) {
     async admit(tx, key, messages, preparation) {
       return pauseLockedWrite(tx, () => {
         const copy = copyKey(tx, key);
-        const batch = copyMessages(messages);
+        const batch = copyMessages(messages, originalText);
         return async (query, run) => {
           const fenced = batch.some(({ content }) => content !== "") && await hasRawFence(query, copy);
           const row = await reserveEvent(tx, run, fingerprintKeys, query, copy, fenced, batch, preparation ?? byBatch.get(messages));
@@ -535,7 +539,7 @@ export function createPostgresCapturePorts(options) {
         if (scope?.owner !== tx.owner) throw new CoreError("internal_error");
         return readSelection(tx, selection);
       });
-      return runOperation(tx, (query) => loadAdmission(query, copy, copy.scope.namespace));
+      return runOperation(tx, (query) => loadAdmission(query, copy, copy.scope.namespace, originalText));
     },
 
     async status(tx, scope, eventId, client) {
@@ -642,6 +646,7 @@ function encodeRequest(key, batch) {
     }
     return { id: storedId, role, content, ...(occurredAt === null ? {} : { occurred_at: occurredAt }) };
   });
+  const written = batch.map(({ content, original }) => writtenText(content, original));
   const request = {
     client: requestIdentifier(key.client), event_id: requestIdentifier(key.eventId).padEnd(8, "-"),
     session_id: requestIdentifier(key.sessionId), messages,
@@ -650,14 +655,16 @@ function encodeRequest(key, batch) {
   return {
     raw: jsonbSource(request),
     metadata: Object.keys(metadata).length ? jsonbSource(metadata) : null,
+    written: written.some(text => text !== null) ? JSON.stringify(written) : null,
   };
 }
 
-/** @param {Query} query @param {Omit<CaptureKey, "payloadDigest">} selection @param {string | null} namespace */
-async function loadAdmission(query, selection, namespace) {
-  const { rows: [row] } = await query(LOAD, [...identity(selection), selection.sessionId, namespace]);
+/** @param {Query} query @param {Omit<CaptureKey, "payloadDigest">} selection @param {string | null} namespace
+ * @param {boolean} [originalText] */
+async function loadAdmission(query, selection, namespace, originalText) {
+  const { rows: [row] } = await query(loadStatement(originalText), [...identity(selection), selection.sessionId, namespace]);
   if (!row) return null;
-  const { raw_request: raw, core_payload_digest: payloadDigest, core_outbox_metadata: extra } = row;
+  const { raw_request: raw, core_payload_digest: payloadDigest, core_outbox_metadata: extra, written } = row;
   return { key: { ...selection, scope: { owner: selection.scope.owner, namespace }, payloadDigest },
-    messages: decodeOutboxMessages(raw, extra) };
+    messages: decodeOutboxMessages(raw, extra, written) };
 }

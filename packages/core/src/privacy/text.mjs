@@ -58,13 +58,20 @@ export function prepareCaptureText(raw) {
   return original === undefined ? { content } : { content, original };
 }
 
+/** The text as it was written, for a store that keeps it beside `content`: null unless it is another spelling of `content`.
+ * @param {string} content @param {unknown} original */
+export function keptOriginal(content, original) {
+  return typeof original === "string" && original !== content && original.normalize("NFKC") === content ? original : null;
+}
+
 /** The text to show a person: as it was written, while the stored text is still its converted form.
  * @param {string} content @param {unknown} original
  * @param {(text: string) => string} [mask] A masking rule that the caller applies to everything it shows.
  */
 export function displayText(content, original, mask = text => text) {
   const shown = mask(content);
-  return shown === content && typeof original === "string" && original.normalize("NFKC") === content ? mask(original) : shown;
+  const kept = shown === content ? keptOriginal(content, original) : null;
+  return kept === null ? shown : mask(kept);
 }
 
 /** @param {string} text */

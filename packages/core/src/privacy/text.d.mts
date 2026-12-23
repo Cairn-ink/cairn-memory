@@ -11,6 +11,8 @@ export declare function prepareHostedCaptureText(text: string): string;
 export declare function originalTextOf(raw: string, content: string): string | undefined;
 /** Captured text: the converted form that is stored, compared and searched, and the text as it was written if it differs. */
 export declare function prepareCaptureText(raw: string): { content: string; original?: string };
+/** The text as it was written, for a store that keeps it beside `content`: null unless it is another spelling of `content`. */
+export declare function keptOriginal(content: string, original: unknown): string | null;
 /** The text to show a person: as it was written, while the stored text is still its converted form.
  * `mask` is a masking rule that the caller applies to everything it shows. */
 export declare function displayText(content: string, original: unknown, mask?: (text: string) => string): string;

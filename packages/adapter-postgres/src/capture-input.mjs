@@ -1,4 +1,4 @@
-import { CoreError, isErrorCode } from "../../core/src/index.mjs";
+import { CoreError, isErrorCode, keptOriginal } from "../../core/src/index.mjs";
 import { toPostgresError } from "./errors.mjs";
 
 /** @import { CaptureKey, CaptureMessage, Scope } from "../../core/src/ports/index.d.ts" */
@@ -83,15 +83,28 @@ export function copyArray(values) {
   }
 }
 
-/** @param {readonly CaptureMessage[]} messages */
-export function copyMessages(messages) {
+/** A text as it was written, for the column beside the stored text. @param {string} stored @param {unknown} original */
+export function writtenText(stored, original) {
+  return pgText(original) ? keptOriginal(stored, original) : null;
+}
+
+/** @param {readonly CaptureMessage[]} messages @param {boolean} [originalText] Keep the texts as they were written.
+ * @returns {CaptureMessage[]} */
+export function copyMessages(messages, originalText = false) {
   return copyArray(messages).map((message) => {
     if (!message) invalid();
     const { id, role, content, occurredAtMs } = message;
     if (typeof id !== "string" || id.length > 512 || (role !== "user" && role !== "assistant") ||
         typeof content !== "string" || (occurredAtMs !== null && !Number.isSafeInteger(occurredAtMs))) invalid();
-    return { id, role, content, occurredAtMs };
+    const original = originalText ? writtenText(content, message.original) : null;
+    return { id, role, content, occurredAtMs, ...(original !== null && { original }) };
   });
+}
+
+/** Empty a message that must not be stored. @param {CaptureMessage} message */
+export function blankMessage(message) {
+  message.content = "";
+  delete message.original;
 }
 
 /** @param {readonly number[]} positions */
@@ -143,15 +156,16 @@ export function decodeRequest(raw) {
   return typeof raw === "string" ? JSON.parse(raw) : raw;
 }
 
-/** @param {unknown} raw @param {unknown} extra */
-export function decodeOutboxMessages(raw, extra) {
+/** @param {unknown} raw @param {unknown} extra @param {unknown} [written] The texts as they were written, in the order of the messages. */
+export function decodeOutboxMessages(raw, extra, written) {
   const { messages } = /** @type {{messages: OutboxMessage[]}} */ (decodeRequest(raw));
   const metadata = decodeRequest(extra);
+  const originals = Array.isArray(written) && written.length === messages.length ? written : undefined;
   // Older Core outboxes stored message times directly in milliseconds.
   return copyMessages(messages.map(({ id, role, content, occurred_at, occurredAtMs }, index) => ({
     id, role, content, occurredAtMs: occurredAtMs ?? (occurred_at === undefined ? null : Date.parse(occurred_at)),
-    ...metadata?.[index],
-  })));
+    ...metadata?.[index], original: originals?.[index],
+  })), originals !== undefined);
 }
 
 /** @param {number} time */
