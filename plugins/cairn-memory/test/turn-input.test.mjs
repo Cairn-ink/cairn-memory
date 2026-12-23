@@ -304,6 +304,7 @@ test('the answer is recognised by its hash only when it is the last thing said',
   assert.equal(ends([q, said('one'), said('two')], 'one\ntwo'), true);
   assert.equal(ends([q, said('one', 'a'), said('two', 'b')], 'one\ntwo'), false);
   assert.equal(ends([before, said('Synthetic answer'), q]), false, 'the turn before');
+  assert.equal(ends([user('q'), said('Synthetic answer'), user('q2')]), false, 'the turn before, in an older Claude Code');
   assert.equal(ends([before, said('Synthetic answer')]), false, 'the same words in the turn before');
   assert.equal(ends([q, said('Synthetic answer'), { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }]), false, 'a comment before a tool');
   assert.equal(ends([q, said('Synthetic answer'), said('side', 's', { isSidechain: true })]), true);

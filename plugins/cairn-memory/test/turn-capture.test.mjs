@@ -200,6 +200,34 @@ for (const frozen of [true, false]) test(`a program that was cut off sends nothi
   assert.deepEqual(f.texts().flat(), ['First question', 'First answer', 'Last question', 'Last answer']);
 });
 
+test('what Claude Code adds to close the turn of a program that was cut off is not saved', { timeout: 60000 }, async t => {
+  const f = await computer(t), program = { entrypoint: 'sdk-cli' };
+  // Every record names the one before it.
+  const chain = (records, parentUuid = null) => records.map(record => {
+    const next = { ...record, parentUuid };
+    parentUuid = record.uuid;
+    return next;
+  });
+  await f.start();
+  await f.write(chain([
+    user('First question'), assistant('First answer'),
+    user('Program question', program), assistant('Program part', 'tool_use', program),
+    { type: 'attachment', uuid: 'synthetic-attachment', entrypoint: 'cli', attachment: { type: 'date' } },
+    user([{ type: 'tool_result', tool_use_id: 'synthetic-tool', is_error: true, content: 'cut off' }], { promptSource: undefined, origin: undefined }),
+    assistant('No response requested.', 'stop_sequence', { message: { role: 'assistant', model: '<synthetic>',
+      content: [{ type: 'text', text: 'No response requested.' }], stop_reason: 'stop_sequence' } }),
+    user('Second question'), assistant('Second answer'),
+  ]));
+  await f.save(await f.size());
+  // While the person's turn runs in one window, a program writes into the same conversation.
+  const [question, part, answer] = chain([user('Third question'), assistant('Third, on the way', 'tool_use'), assistant('Third answer')]);
+  const script = chain([user('Another program question', program), assistant('Another program answer', 'end_turn', program)], part.uuid);
+  await f.write([question, part, ...script, answer]);
+  await f.save(await f.size());
+  assert.deepEqual(f.texts(), [['First question', 'First answer', 'Second question', 'Second answer'],
+    ['Third question', 'Third, on the way', 'Third answer']]);
+});
+
 test('a fork sends nothing of what was said in the turns it copied', { timeout: 60000 }, async t => {
   const f = await computer(t);
   await f.start('fork'); await f.ask();

@@ -1912,7 +1912,7 @@ not reuse of these six.
   second before it writes the last lines of the turn. The save waits for them, for
   about three seconds at most. It does not wait when Claude Code does not name its
   last answer to hooks (older versions), or when the length of the file could not be
-  read at that moment. Lines that the save did not see come with the next turn.
+  read at that moment. Lines that the save did not see normally come with the next turn.
 - **Where the next turn begins.** Versions of Claude Code before 2.1.319 do not say
   which turn a line belongs to. There, a next message that is written while the save
   still waits can go with this save, or can end it before the answer is there.
@@ -1921,7 +1921,9 @@ not reuse of these six.
   two windows under two accounts, and the second one takes over while Claude still
   writes an answer in the first, the rest of that answer goes to the second account
   with its next turn. A save of the first account that only begins after that saves
-  nothing.
+  nothing, and can cost the second account the turn that is running. A turn stays with
+  the first account when nothing could note the change: not the start, not the prompt,
+  and the save could not read the length of the file.
 - **Not saved:** what you type after a slash command, and the reason you type
   when you refuse an ordinary action.
 - **A pause between a question and its answer** leaves out both.

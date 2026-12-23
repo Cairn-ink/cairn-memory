@@ -111,12 +111,12 @@ export async function endOfTurn(file, { turn_size: measured, prompt_id: prompt, 
 /**
  * Like `transcriptWindow` with `includeOffsets`, and:
  * - what the person says during a turn, marked `during_turn`;
- * - records from a run that a program started are withheld;
+ * - the turns of a run that a program started are withheld;
  * - what a subagent wrote is left out, also when it is in the same file;
  * - `turnState.finished` tells whether the assistant ended the last turn.
  */
 export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}) {
-  const messages = [], questions = new Map(), sent = new Set();
+  const messages = [], questions = new Map(), sent = new Set(), byProgram = new Set();
   const read = (line) => transcriptWindow(line, sessionId, { turnState, pluginRoot })[0];
   // What is said during a turn never ends one of our own skills. In such a turn
   // it is withheld like the rest, for example the words given to a forget.
@@ -137,8 +137,12 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
     let record;
     try { record = JSON.parse(line); } catch { continue; }
     if (!record || typeof record !== "object" || record.isSidechain === true) continue;
+    // When a person goes on after a program that was cut off, Claude Code first closes
+    // the program's turn with records of its own, which no longer name the program.
+    const program = writtenForProgram(record) || (byProgram.has(record.parentUuid) && !opensTurn(record));
+    if (program && record.uuid) byProgram.add(record.uuid);
     const add = (...found) => messages.push(...found.map((message) => ({ ...message, recordOffset,
-      withheld: message.withheld || writtenForProgram(record) || sent.has(message.id) })));
+      withheld: message.withheld || program || sent.has(message.id) })));
 
     const typed = interjection(record);
     if (typed) {
@@ -153,7 +157,7 @@ export function turnWindow(jsonl, sessionId, { turnState = {}, pluginRoot } = {}
       // The question or the answer alone would say something else.
       if (both.every((message) => message && !message.withheld)) add(...both);
     }
-    if (!writtenForProgram(record)) noteQuestions(record, questions);
+    if (!program) noteQuestions(record, questions);
 
     const message = ["user", "assistant"].includes(record.type) ? read(line) : undefined;
     if (message) {

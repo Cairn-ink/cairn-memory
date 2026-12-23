@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readdir, rm, writeFile } from 'node:fs/promises';
+import { appendFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -107,6 +107,18 @@ test('an older conversation that was never saved goes on from this prompt', { ti
   await f.write(before);
   const { offset, startOffset } = await ask(f, began);
   assert.deepEqual([offset, startOffset], [bytes(before), bytes(before)]);
+  await f.write(turn('First'));
+  await f.save();
+  assert.deepEqual(words(f), said('First'));
+});
+
+test('a line that was only half written at this prompt takes nothing with it', { timeout: 60000 }, async t => {
+  const f = await computerAfterPause(t), [question, answer] = old(turn('Unsaved'));
+  await f.write([question]);
+  const line = JSON.stringify(answer) + '\n';
+  await appendFile(f.transcript, line.slice(0, 40));
+  await ask(f, began);
+  await appendFile(f.transcript, line.slice(40));
   await f.write(turn('First'));
   await f.save();
   assert.deepEqual(words(f), said('First'));

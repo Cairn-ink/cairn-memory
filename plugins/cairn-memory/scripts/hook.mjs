@@ -749,11 +749,11 @@ async function recordFirstPrompt(hookInput) {
       if (underOtherAccount(current, account)) return;
     }
     if (!current || typeof current !== "object" || Array.isArray(current)) return;
+    const goesOn = Object.hasOwn(current, "firstPromptAt") || current.captureSeen === true;
+    if (goesOn && underNoAccount(current, account)) await writeCaptureCursor(path, { ...current, ...account });
+    if (Object.hasOwn(current, "firstPromptAt")) return;
     // A later prompt cannot retroactively classify bytes from an earlier capture.
-    if (Object.hasOwn(current, "firstPromptAt") || current.captureSeen === true) {
-      if (underNoAccount(current, account)) await writeCaptureCursor(path, { ...current, ...account });
-      return;
-    }
+    if (current.captureSeen === true) return;
     // A save that got no further can have noted the account, and nothing else.
     if (Object.keys(current).every((key) => key === "hostedAccount") && !portableHosted()) {
       await beginAtPrompt(path, hookInput.transcript_path, account).catch(() => {});
@@ -980,12 +980,11 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
     ...markers } = markersFromState(captureExtension);
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
   if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
-  const size = (await stat(transcriptPath)).size; // Without a transcript nothing was looked at.
-  // This pre-decision marker must preserve authority, never refresh it. A record
-  // without an account is this one's from here on, whatever becomes of the save.
+  await stat(transcriptPath); // Without a transcript nothing was looked at.
+  // This pre-decision marker must preserve authority, never refresh it.
   if (!markers.captureSeen) {
     markers.captureSeen = true;
-    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...account, ...markers,
+    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...markers,
       ...(Object.hasOwn(captureExtension, 'hostedGeneration') ? { hostedGeneration: captureExtension.hostedGeneration } : {}),
       ...(Object.hasOwn(captureExtension, 'hostedTarget') ? { hostedTarget: captureExtension.hostedTarget } : {}),
       ...(ownSkillTurn === true ? { ownSkillTurn: true } : {}),
@@ -993,11 +992,11 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       ...(windowMarked ? { windowMarked } : {}), ...(windowBoundary ? { windowBoundary } : {}),
     });
   }
+  const size = (await stat(transcriptPath)).size;
   // A save ends where its turn ended, or where its frozen window did.
   const end = Math.min(size, Math.max(dueEnd ?? turnEnd ?? size, cursor?.pendingEnd ?? 0));
-  const fallback = (!cursor && markers.startOffset === undefined) || markers.prefixCutoff !== undefined;
-  const initial = cursor?.pendingEnd !== undefined ? windowInitial === true :
-    fallback && markers.startOffset === undefined;
+  const fallback = markers.startOffset === undefined && (!cursor || markers.prefixCutoff !== undefined);
+  const initial = cursor?.pendingEnd !== undefined ? windowInitial === true : fallback;
 
   // Only portable hosted cursors carry remote authority. Missing/invalid tags
   // cannot establish that an old range belongs to this active target, even at
@@ -1067,6 +1066,7 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       await writeCursor(statePath, { ...markers, offset, generation, discardUntilNewline: false });
       return;
     }
+    cursor.discardUntilNewline = false; // The rest of a line that began before was skipped, too.
   }
   if (cursor.discardUntilNewline) {
     const boundary = slice.indexOf(0x0a);

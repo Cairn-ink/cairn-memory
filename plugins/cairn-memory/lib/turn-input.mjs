@@ -6,7 +6,7 @@
 // a menu or a plan too, and Claude Code then writes the very same words ("User
 // has approved your plan"), so an answer counts only when the record says that
 // the person gave it. A menu or plan written in any other way than the one known
-// here is left out.
+// here is left out. The caller leaves out what a subagent wrote.
 
 const MENU = "AskUserQuestion";
 const PLAN = "ExitPlanMode";
@@ -21,7 +21,7 @@ const decided = (record, decision, source) =>
 
 /** Text that the person typed while the assistant was working, or undefined. */
 export function interjection(record) {
-  if (record?.type !== "attachment" || record.isSidechain === true) return undefined;
+  if (record?.type !== "attachment") return undefined;
   const queued = record.attachment;
   if (queued?.type !== "queued_command" || queued.commandMode !== "prompt" || queued.isMeta === true) return undefined;
   // The terminal names the person. An editor names nobody; there the record
@@ -34,8 +34,7 @@ export function interjection(record) {
 
 /** Remembers the menus and plans in this record until their answer comes. */
 export function noteQuestions(record, questions) {
-  if (record?.type !== "assistant" || record.isSidechain === true || !isText(record.uuid) ||
-      !Array.isArray(record.message?.content)) return;
+  if (record?.type !== "assistant" || !isText(record.uuid) || !Array.isArray(record.message?.content)) return;
   const calls = record.message.content.filter((block) =>
     block?.type === "tool_use" && [MENU, PLAN].includes(block.name) && isText(block.id));
   // Should one record hold two of them, their questions still need ids of their own.
@@ -87,7 +86,7 @@ function planSentBack(record, input) {
  * wrote, as theirs. An empty list for every other record.
  */
 export function answeredQuestions(record, questions) {
-  if (record?.type !== "user" || record.isSidechain === true || !Array.isArray(record.message?.content)) return [];
+  if (record?.type !== "user" || !Array.isArray(record.message?.content)) return [];
   const results = record.message.content.filter((block) => block?.type === "tool_result");
   const asked = results.length === 1 ? questions.get(results[0].tool_use_id) : undefined;
   // The answer names the record that asked. It comes once.

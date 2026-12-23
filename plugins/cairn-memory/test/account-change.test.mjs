@@ -7,9 +7,9 @@ import test from 'node:test';
 import { setTimeout as pause } from 'node:timers/promises';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
 import { answerHash } from '../lib/turn-window.mjs';
-import { assistant, computer, plugin, user } from './turn-capture-harness.mjs';
+import { assistant, bytes, computer, plugin, user } from './turn-capture-harness.mjs';
 
-const first = { CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-first' }, second = { CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-second' };
+const [first, second, third] = ['first', 'second', 'third'].map(name => ({ CLAUDE_PLUGIN_OPTION_API_TOKEN: 'synthetic-' + name }));
 const turn = name => [user(`${name} question`), assistant(`${name} answer`)];
 
 // On a busy computer a hook can run out of time before it has written its record.
@@ -53,6 +53,7 @@ for (const [name, before, { env = {}, noticed = 'start', portable = false, hooks
   ['in a new conversation', async f => { await recordedStart(f, first); f.offline = true; }],
   ['in a new conversation on Windows', async f => { await recordedStart(f, first); f.offline = true; }, { portable: true }],
   ['when only the start was recorded', async f => { await recordedStart(f, first); }, { hooks: false }],
+  ['when only the first prompt was recorded', async f => { await until(f, () => f.ask(first), has('firstPromptAt')); }, { hooks: false }],
   ['when the start was not recorded', async f => { f.offline = true; }],
   ['when the start was not recorded, with one thread-pool worker', async f => { f.offline = true; }, { env: { UV_THREADPOOL_SIZE: '1' } }],
   ['in a conversation that began before the plugin', async f => { await f.write(turn('Old')); await f.start('resume', first); f.offline = true; }],
@@ -157,6 +158,18 @@ for (const portable of [false, true]) for (const hook of ['prompt', 'save']) tes
   assert.deepEqual(wordsOf(f).slice(-2), [['synthetic-first', 'Back question'], ['synthetic-first', 'Back answer']]);
 });
 
+// Starts a hook that leaves this file on its way. A busy computer can end the hook before that.
+async function reached(file, hook) {
+  for (let tries = 0; tries < 30; tries++) {
+    let ended = false;
+    const running = hook().finally(() => { ended = true; });
+    while (!ended) {
+      if (await access(file).then(() => true, () => false)) return { running };
+      await pause(5);
+    }
+  }
+  assert.fail('the hook never got that far');
+}
 // The second account comes right after a hook of the first one has looked whose position it is.
 const stall = `--import=data:text/javascript,${encodeURIComponent(`
   import fs from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
@@ -170,19 +183,20 @@ const stall = `--import=data:text/javascript,${encodeURIComponent(`
 for (const portable of [false, true]) for (const hook of ['start', 'prompt', 'save', 'save without a size']) test(`a ${hook} that looked just before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 60000 }, async t => {
   const f = await computer(t, { portable }), path = captureCursorPath(f.dataDir, f.session);
   await f.write(turn('Old'));
-  await until(f, () => f.start('startup', first), has('hostedAccount'));
+  // The hook would take the conversation over from another account that it saw.
+  await until(f, () => f.start('startup', third), has('hostedAccount'));
   const before = await readFile(path), { hostedAccount } = JSON.parse(before);
   await f.write(turn('Private'));
   await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
-  const after = await readFile(path);
-  await writeFile(path, before);
-  const env = { ...first, NODE_OPTIONS: stall, STALL: path };
-  const late = { start: () => f.start('resume', env), prompt: () => f.ask(env), save: async () => f.save(await f.size(), 'Stop', env),
-    'save without a size': () => f.save(undefined, 'Stop', env) }[hook]();
-  while (!(await access(`${path}.seen`).then(() => true, () => false))) await pause(5);
+  const after = await readFile(path), rest = { type: 'system', subtype: 'turn_duration' };
+  const env = { ...first, NODE_OPTIONS: stall, STALL: path }, end = await f.size() + bytes([rest]);
+  const late = { start: () => f.start('resume', env), prompt: () => f.ask(env), save: () => f.save(end, 'Stop', env),
+    'save without a size': () => f.save(undefined, 'Stop', env) }[hook];
+  const { running } = await reached(`${path}.seen`, async () => { await writeFile(path, before); await late(); });
   await writeFile(path, after);
+  await f.write([rest]);
   await writeFile(`${path}.go`, '');
-  await late;
+  await running;
   assert.deepEqual(await f.state(), JSON.parse(after));
   for (const words of ['Next', 'Later']) await say(f, words, second);
   assert.deepEqual(wordsOf(f), [...next, ...later]);
@@ -202,9 +216,8 @@ test('a save that waited for its answer while the second account came changes no
     await f.start('startup', first);
     await f.write([user('Private question')]);
     const { hostedAccount } = await f.state().catch(() => ({}));
-    const saving = f.save(await f.size(), 'Stop', { ...first, NODE_OPTIONS: lookout, LOOKOUT: f.transcript },
-      { answer: answerHash('Private answer') });
-    while (!(await access(`${f.transcript}.seen`).then(() => true, () => false))) await pause(5);
+    const size = await f.size(), { running: saving } = await reached(`${f.transcript}.seen`, () => f.save(size, 'Stop',
+      { ...first, NODE_OPTIONS: lookout, LOOKOUT: f.transcript }, { answer: answerHash('Private answer') }));
     const up = performance.now();
     await until(f, () => f.start('resume', second), state => state.hostedAccount !== undefined && state.hostedAccount !== hostedAccount);
     const state = await f.state();
@@ -251,9 +264,11 @@ test('making up for the first account leaves the position of the second one', { 
   // The second account goes on in the same window, so no start drops what the first one owes.
   await until(f, () => f.ask(second), state => state.hostedAccount !== hostedAccount);
   await say(f, 'Next', second, { prompt: false }); f.offline = false;
-  const state = await f.state();
+  const state = await f.state(), owed = async () => (await readdir(join(f.dataDir, 'capture-due'))).length;
+  assert.equal(await owed(), 2);
   await f.run('hook.mjs', ['start'], { hook_event_name: 'SessionStart', source: 'startup', session_id: 'synthetic-new' }, first);
-  assert.deepEqual(await f.state(), state);
+  // Nothing is owed any more: the first account's turn was looked at, and a start drops what others owe.
+  assert.deepEqual([await f.state(), await owed()], [state, 0]);
   await say(f, 'Later', second, { prompt: false });
   assert.deepEqual(wordsOf(f).slice(2), [...next, ...later]);
 });
