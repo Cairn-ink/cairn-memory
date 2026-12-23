@@ -77,7 +77,7 @@ export async function setupDetected(argv, context) {
     }
   }
   // On macOS an earlier version was set up without automatic memory for Codex: ask before it starts.
-  const starts = codexVerdict?.qualified && codexVerdict.installed?.enabled && codexVerdict.startsOnMac;
+  const starts = codexVerdict?.qualified && codexVerdict.startsOnMac && codexVerdict.installed?.enabled !== false;
   const codexReady = codexVerdict?.installed?.enabled && !starts;
   write('');
   if (claudeReady) write(t('claude_connected'));
@@ -110,7 +110,9 @@ export async function setupDetected(argv, context) {
           fallback = true;
         }
       }
-    } else if (codexReady || affirmative(await prompt(t(starts ? 'codex_macos_start' : claudeReady ? 'connect_codex_shared' : 'connect_codex')))) {
+    // Whoever had the memory tools alone has not agreed to share Claude Code's memory yet.
+    } else if (codexReady || affirmative(await prompt(t(starts && (codexVerdict.installed || !claudeReady) ? 'codex_macos_start' :
+      claudeReady ? 'connect_codex_shared' : 'connect_codex')))) {
       agreed.push('codex');
     }
   }

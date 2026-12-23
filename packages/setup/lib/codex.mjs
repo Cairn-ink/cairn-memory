@@ -283,7 +283,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       const qualified=hostVerdict.status==='qualified' && hostVerdict.version===hostVersion;
       // Setup then says that this Codex has no automatic memory, although its hooks stay.
       if(!qualified && installedConfig && !flags.includes('--dry-run'))await markFailedCheck(installation,cliHost);
-      return {qualified,startsOnMac:await startsOnMac(installedConfig,platform),
+      return {qualified,startsOnMac:await startsOnMac(installedConfig,platform,Boolean(usable && existing.enabled)),
         endpoint:usable?new URL(transport.url).origin:undefined,installed:installedConfig,before,hostVersion,
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};

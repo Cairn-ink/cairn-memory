@@ -698,9 +698,9 @@ export const messages = {
       "npx @cairn-ink/memory setup"
   },
   "codex_macos_new": {
-    "zh": "Codex：自動記憶現在支援 macOS。之前在這台電腦上只有記憶工具。",
-    "en": "Codex: automatic memory now works on macOS. So far, this computer had only\n" +
-      "  the memory tools."
+    "zh": "Codex：自動記憶現在支援 macOS。這台電腦上目前只有記憶工具。",
+    "en": "Codex: automatic memory now works on macOS. Right now, this computer has\n" +
+      "  only the memory tools."
   },
   "codex_macos_start": {
     "zh": "? 打開 Codex 的自動記憶？ (y/N) ",

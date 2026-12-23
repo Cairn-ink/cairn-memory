@@ -234,9 +234,10 @@ async function rotateBoundary(root) {
 }
 
 // Before this version, the hooks found the running Codex through /proc only: on macOS they
-// saved and recalled nothing, and setup said so. That ends when setup runs again.
-export const startsOnMac = async (config,platform=process.platform) => platform==='darwin' && config!==undefined &&
-  !await lstat(join(config.runtime,'integrations/codex/running-host-darwin.mjs')).then(()=>true,()=>false);
+// saved and recalled nothing, and setup said so. That ends when setup runs again. Codex from npm
+// got no hooks there at all: tools says that this Codex has the memory tools.
+export const startsOnMac = async (config,platform=process.platform,tools=false) => platform==='darwin' && (config===undefined ? tools :
+  !await lstat(join(config.runtime,'integrations/codex/running-host-darwin.mjs')).then(()=>true,()=>false));
 
 export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform,dryRun=false}) {
   const earlier=await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined);
@@ -534,7 +535,7 @@ export async function setupInstalledCodex(context) {
   // All consent/identity questions precede runtime copies and authorization.
   if(!context.coordinated){
     const earlier=await readInstallation(join(home,'cairn','installation.json')).catch(error=>{if(error.code!=='ENOENT')throw error;});
-    const starts=await startsOnMac(earlier,context.platform);
+    const starts=await startsOnMac(earlier,context.platform,Boolean(existing));
     if(starts)write(t('codex_macos_new'));
     write(t('privacy_codex',{privacy:PRIVACY_URL}));
     if(starts && !/^(?:y|yes)$/iu.test((await prompt(t('codex_macos_start'))).trim())){write(t('clients_declined'));return 0;}

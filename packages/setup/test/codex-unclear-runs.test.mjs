@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { recordUnclearRun } from '../../../integrations/codex/unclear-runs.mjs';
@@ -28,6 +28,9 @@ test('cloud status says how many Codex conversations stayed unsaved because nobo
     home, root, pairingRecord: null, usesClaude: false, endpoint: 'https://example.invalid', runtime: path, dailyCap: 200, captureExec: false };
   await privateWrite(installation, JSON.stringify(config));
   await writeCredential(installation, config.endpoint, 'synthetic');
+  // On a Mac, a program without this part is from before automatic memory for Codex.
+  await mkdir(join(path, 'integrations/codex'), { recursive: true });
+  await writeFile(join(path, 'integrations/codex/running-host-darwin.mjs'), '');
   await privateWrite(policyPath(root, config.endpoint), JSON.stringify({ version: 1, dailyCap: 200, concurrency: 2 }));
   const hooks = Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'PreCompact'].map(event =>
     [event, [{ hooks: [{ command: hookCommand(config, installation, event) }] }]]));
