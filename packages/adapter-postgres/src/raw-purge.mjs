@@ -12,7 +12,7 @@ import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { deniedReceiptAddress, forgottenReceiptAtAddress, readEntry, visibilityColumns } from "./memory-rows.mjs";
 import { createRowFactCheck, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
-import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
+import { deleteRawCorrections, everCorrected, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawFactVerdict } from "./raw-visibility.mjs";
@@ -399,13 +399,13 @@ async function keepUnrelatedMemories(query, scope, facts, fresh, denies, copies)
     }
   }
   if (!cited.size) return;
-  const { rows: messages } = await query(selectPostgresCorrectionHistory(RAW_TEXTS), [owner, [...wanted]]);
+  const { rows: messages } = await query(`${RAW_TEXTS} AND NOT ${everCorrected("r")}`, [owner, [...wanted]]);
   /** @type {Map<string, string>} */
   const texts = new Map();
   for (const row of messages) {
     // A memory can come from another text of its message: before a correction, or captured later with the same ID.
     const captured = new Set(copies.get(addressKey(row))).add(await sha256Hex(row.content));
-    if (!row.steps.length && !row.applied && captured.size === 1) texts.set(row.id, row.content);
+    if (captured.size === 1) texts.set(row.id, row.content);
   }
   const { rows: memories } = await query(`SELECT ${visibilityColumns(false)} FROM memories
     WHERE user_id = $1 AND id = ANY($2::text[])`, [owner, [forgottenId, ...cited.keys()]]);

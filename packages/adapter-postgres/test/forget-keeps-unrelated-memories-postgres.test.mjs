@@ -187,6 +187,10 @@ test("a memory goes when its own message is empty, withheld, or corrected", dbTe
     fenced: "INSERT INTO capture_raw_fences (user_id, client, session_id) VALUES ($1, 'capture', 'talk')",
     corrected: `INSERT INTO core_raw_applied_text (user_id, raw_id, client, session_id, message_id, applied_text, applied_hash, version)
       SELECT user_id, id, client, session_id, message_id, 'The party moved.', repeat('a', 64), 1 FROM raw_messages WHERE user_id = $1 AND message_id = 'q3'`,
+    "corrected, with only the step stored": `INSERT INTO core_raw_corrections (user_id, correction_id, group_id, client, session_id,
+        message_id, raw_id, raw_digest, start_utf16, end_utf16, after_text, created_at_ms, state, version)
+      SELECT user_id, gen_random_uuid(), gen_random_uuid(), client, session_id, message_id, id, repeat('a', 64), 0, 3, 'One', 0, 'active', 1
+      FROM raw_messages WHERE user_id = $1 AND message_id = 'q3'`,
     partly: null,
   };
   for (const [name, sql] of Object.entries(changes)) {
