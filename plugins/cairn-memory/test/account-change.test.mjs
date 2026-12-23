@@ -68,6 +68,7 @@ for (const [name, before, { env = {}, noticed = 'start', portable = false, hooks
   ['when the start was not recorded, with one thread-pool worker', async f => { f.offline = true; }, { env: { UV_THREADPOOL_SIZE: '1' } }],
   ['in a conversation that began before the plugin', async f => { await f.write(turn('Old')); await f.start('resume', first); f.offline = true; }],
   ['after turns that were saved', async f => { await f.start('startup', first); await say(f, 'Saved', first); f.offline = true; }],
+  ['after a saved turn, when no hook ran for it', async f => { await f.start('startup', first); await say(f, 'Saved', first); }, { hooks: false }],
   ['after turns that were saved on Windows', async f => { await f.start('startup', first); await say(f, 'Saved', first); f.offline = true; }, { portable: true }],
   ['when only the save itself was refused', async f => { await f.start('startup', first); f.up = false; }],
   ['when no start noticed the change', async f => { await f.start('startup', first); f.up = false; }, { noticed: 'prompt' }],
