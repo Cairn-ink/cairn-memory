@@ -33,8 +33,8 @@ before(async () => {
   uow = pg.createPostgresUnitOfWork({ async connect() {
     const connection = await source.connect();
     return { ...connection, query(statement, ...rest) {
-      // What finds copies, and what marks them.
-      if (/capture_raw_lineage copy\b|INSERT INTO core_memory_receipts\b/.test(statement.text ?? statement)) lookups++;
+      // What looks for copies, and what marks them.
+      if (/\) elsewhere\b|capture_raw_lineage copy\b|INSERT INTO core_memory_receipts\b/.test(statement.text ?? statement)) lookups++;
       return connection.query(statement, ...rest);
     } };
   } });
@@ -202,11 +202,14 @@ test("only the same client branches a conversation", dbTest, async () => {
 // A host can use one of these without the others.
 const session = { client: "capture", sessionId: "branch" };
 const stored = talk.map((message, at) => ({ ...message, content: message.content.normalize("NFKC"), occurredAtMs: 5000 + at }));
-for (const [way, store, result, marks] of [
+const [settled, watering, ...answers] = stored, copies = [settled, ...answers];
+for (const [way, store, result, marks, left = rest("branch")] of [
   ["an admission", ({ storage }, tx, key) => storage.capture.admit(tx, key, stored), { status: "admitted" }, gone("branch")],
   ["an archive", ({ storage }, tx, key) => storage.raw.archive(tx, key, stored), { archived: 1, withheld: 3 }, []],
   ["an import", ({ storage, scope }, tx) => storage.raw.importArchive(tx, scope, session, stored),
     { archived: 1, existing: 0, withheld: 3 }, gone("branch")],
+  ["an import with nothing new in it", ({ storage, scope }, tx) => storage.raw.importArchive(tx, scope, session, copies),
+    { archived: 0, existing: 0, withheld: 3 }, gone("branch"), []],
 ]) {
   test(`${way} alone finds the copies too`, dbTest, async () => {
     const f = await saidTwice();
@@ -214,7 +217,7 @@ for (const [way, store, result, marks] of [
     const revision = async () => (await pool.query("SELECT index_revision::int AS now FROM core_owner_state WHERE user_id = $1", [f.owner])).rows[0].now;
     const before = await revision(), key = { scope: f.scope, ...session, eventId: "event", payloadDigest: "0".repeat(64) };
     assert.deepEqual(await uow.run(f.owner, { pauseLock: true }, tx => store(f, tx, key)), result);
-    assert.deepEqual([...await f.raw(), ...await f.ledger()].filter(address => address.startsWith("branch")), rest("branch"));
+    assert.deepEqual([...await f.raw(), ...await f.ledger()].filter(address => address.startsWith("branch")), left);
     assert.deepEqual((await f.marks()).filter(address => address.startsWith("branch")), marks);
     assert.equal(await revision(), before + 1);
   });
@@ -264,19 +267,31 @@ test("a card that comes from a copy goes with it", dbTest, async () => {
     { id: "card of m3", tombstoned: true, body: "" }, { id: "card of m4", tombstoned: true, body: "" }]);
 });
 
-test("a host that admits messages itself asks which ones were forgotten", dbTest, async () => {
+test("a host that admits messages itself asks which ones were forgotten", dbTest, async t => {
   const f = await saidTwice(), other = { ...stored[0], content: "Something else." };
-  const query = (text, values) => pool.query(text, values);
+  let statements = 0;
+  const query = (text, values) => {
+    statements++;
+    return pool.query(text, values);
+  };
   const ask = async (sessionId, ...messages) =>
     [...await pg.withholdForgottenMessages(query, f.owner, { client: "capture", sessionId }, messages, lineageSecret)].sort();
   const marks = async sessionId => (await f.marks()).filter(address => address.startsWith(sessionId));
   assert.deepEqual(await ask("branch", ...stored), []);
   assert.equal(await f.forget(harbor), "forgotten");
-  assert.deepEqual([await ask("branch", other, stored[1]), await marks("branch")], [[], []]);
+  const sign = t.mock.method(globalThis.crypto.subtle, "sign");
+  statements = 0;
+  assert.deepEqual([await ask("branch", watering), statements, sign.mock.callCount()], [[], 1, 0]);
+  assert.deepEqual([await ask("branch", other, watering), await marks("branch")], [[], []]);
   assert.deepEqual([await ask("branch", ...stored), await marks("branch")], [["m1", "m3", "m4"], gone("branch")]);
   // Now they are marked here. The text does not matter any more.
-  assert.deepEqual(await ask("branch", other, stored[1]), ["m1"]);
+  assert.deepEqual(await ask("branch", other, watering), ["m1"]);
+  [statements] = [0, sign.mock.resetCalls()];
+  assert.deepEqual([await ask("branch", other), statements, sign.mock.callCount()], [["m1"], 1, 0]);
 
   assert.equal(await f.forget(plants), "forgotten");
   assert.deepEqual([await ask("next", ...stored), await marks("next")], [["m1", "m2", "m3", "m4"], [...gone("next"), "next:m2 user"].sort()]);
+  const forgotten = async sessionId => (await query(`SELECT message_id, memory_id FROM core_memory_receipts
+    WHERE user_id = $1 AND session_id = $2 AND forgotten_at IS NOT NULL ORDER BY message_id`, [f.owner, sessionId])).rows;
+  assert.deepEqual(await forgotten("next"), await forgotten("second"));
 });

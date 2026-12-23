@@ -12,7 +12,7 @@ import { copyReceipts, guardOwner, inputText, namespaceKey } from "./memory-inpu
 import { advanceIndex, canonicalReceiptId, decodeReceipts, memoryReceiptsSql, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createPostgresMemoryStore } from "./memory-store.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
-import { forgottenMessages, markCopies } from "./message-copies.mjs";
+import { markForgottenMessages } from "./message-copies.mjs";
 import { denyForgottenSources, forgottenSourceFilter, readArchivedSources } from "./raw-purge.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
@@ -135,15 +135,11 @@ export async function terminateDirectClaims(query, owner, { client, sessionId })
 /** @param {Query} query @param {Run} run @param {Pick<CaptureKey, "scope" | "client" | "sessionId">} key
  * @param {CaptureMessage[]} batch @param {Signer} signer */
 export async function blankForgottenMessages(query, run, key, batch, signer) {
-  const proofs = await signer(key, batch);
-  if (proofs === null) throw new CoreError("fingerprint_unavailable");
-  const { forgotten, unmarked } = await forgottenMessages(query, key, batch, proofs);
+  const { forgotten, copies } = await markForgottenMessages(query, key, batch, signer);
   for (const message of batch) {
     if (forgotten.has(message.id)) message.content = "";
   }
-  if (!unmarked.length) return;
-  await markCopies(query, key.scope.owner, unmarked);
-  await advanceIndex(query, key.scope.owner, run);
+  if (copies.size) await advanceIndex(query, key.scope.owner, run);
 }
 
 /** A missing domain is a retryable configuration problem, never evidence about a source.
