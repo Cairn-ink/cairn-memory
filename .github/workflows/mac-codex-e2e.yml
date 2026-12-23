@@ -1,9 +1,10 @@
 name: mac codex end to end
 # Three branches, so that the few macOS machines are only asked for when the rest is right. The fourth, cut, is one case alone.
+# The fifth, next, only goes from the release before this one to this one.
 # The build refuses a temporary folder behind a link, which is what macOS has: it gets another one.
 on:
   push:
-    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple, ci/mac-codex-cut]
+    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple, ci/mac-codex-cut, ci/mac-codex-next]
 permissions:
   contents: read
 concurrency:
@@ -124,6 +125,42 @@ jobs:
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
       - name: run
         run: bash probe/checks/run-list.sh source probe/checks/control-list.txt 1 1
+  # What CI runs last on its Macs: the whole setup test, natively. After the two others, so that one machine is enough.
+  setup:
+    name: setup tests on macOS
+    if: always() && github.ref_name == 'ci/mac-codex-next'
+    needs: run
+    runs-on: macos-15-intel
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: probe
+      - id: source
+        run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          path: source
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.2'
+      - name: packages
+        working-directory: source
+        run: |
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev | tail -1
+          CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/setup-engine-cache"
+      - name: run
+        working-directory: source
+        env:
+          CAIRN_SETUP_TEST_GROUP: local
+          CAIRN_SETUP_NPM_CACHE: ${{ runner.temp }}/setup-engine-cache
+          CAIRN_SETUP_NPM_OFFLINE: '1'
+          CAIRN_SETUP_REQUIRE_CACHE: '1'
+        run: node tools/testing/run.mjs --script packages/setup/test/setup.test.mjs
   run:
     name: ${{ matrix.os }} ${{ matrix.mode }}
     runs-on: ${{ matrix.os }}
@@ -132,8 +169,8 @@ jobs:
       fail-fast: false
       max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 1 }}
       matrix:
-        os: ${{ fromJSON((github.ref_name == 'ci/mac-codex-linux' || github.ref_name == 'ci/mac-codex-cut') && '["ubuntu-latest"]' || github.ref_name == 'ci/mac-codex-mac' && '["macos-15-intel"]' || '["macos-latest"]') }}
-        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-cut' && '["local"]' || '["local", "upgrade", "cloud"]') }}
+        os: ${{ fromJSON((github.ref_name == 'ci/mac-codex-linux' || github.ref_name == 'ci/mac-codex-cut') && '["ubuntu-latest"]' || (github.ref_name == 'ci/mac-codex-mac' || github.ref_name == 'ci/mac-codex-next') && '["macos-15-intel"]' || '["macos-latest"]') }}
+        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-cut' && '["local"]' || github.ref_name == 'ci/mac-codex-linux' && '["local", "upgrade", "next", "cloud"]' || github.ref_name == 'ci/mac-codex-next' && '["next", "cloud-next"]' || '["next", "cloud-next", "local", "upgrade", "cloud"]') }}
     env:
       # A terminal that is closed so many seconds after the answer, while the reply is being saved.
       PROBE_CUT: ${{ github.ref_name == 'ci/mac-codex-cut' && '0.4,0.8,1.2,1.6,2,2.5,3' || '' }}
@@ -161,12 +198,25 @@ jobs:
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
           TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
+          # From one release to the next, as a person has it: this one gets the version after it.
+          case '${{ matrix.mode }}' in *next) node ../probe/e2e/next-version.mjs packages/setup 0.8.1;; esac
           (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP" | tail -1)
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      # The release that comes before this one, packed from its own commit until it is on npm.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: endsWith(matrix.mode, 'next')
+        with:
+          ref: 29e388e5fd32345d1cec613b15ad3ba50b62b641
+          path: before
       - name: programs
         run: |
-          npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 | tail -1
-          mkdir -p "$RUNNER_TEMP/earlier" && npm pack @cairn-ink/memory@0.7.8 --pack-destination "$RUNNER_TEMP/earlier" | tail -1
+          claude=(); [ '${{ matrix.mode }}' != next ] || claude=(@anthropic-ai/claude-code@2.1.357)
+          npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 ${claude[@]+"${claude[@]}"} | tail -1
+          mkdir -p "$RUNNER_TEMP/earlier"
+          case '${{ matrix.mode }}' in
+            *next) (cd before/packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/earlier" | tail -1);;
+            *) npm pack @cairn-ink/memory@0.7.8 --pack-destination "$RUNNER_TEMP/earlier" | tail -1;;
+          esac
       - name: more programs on macOS
         if: runner.os == 'macOS'
         run: |
@@ -179,7 +229,12 @@ jobs:
           export PROBE_BASE="$RUNNER_TEMP" PROBE_PYTHON="$(command -v python3)" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
           export PROBE_NATIVE="$(find "$RUNNER_TEMP/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"
           # The released installer needs its own packages, so an upgrade uses the network as a person does.
-          if [ '${{ matrix.mode }}' != upgrade ]; then export CAIRN_SETUP_NPM_CACHE="$RUNNER_TEMP/engine-cache" CAIRN_SETUP_NPM_OFFLINE=1; fi
+          case '${{ matrix.mode }}' in
+            upgrade) ;;
+            next) export PROBE_SHORT=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude"; "$PROBE_CLAUDE" --version;;
+            cloud-next) export PROBE_SHORT=1;;
+            *) export CAIRN_SETUP_NPM_CACHE="$RUNNER_TEMP/engine-cache" CAIRN_SETUP_NPM_OFFLINE=1;;
+          esac
           others=(); if [ "$RUNNER_OS" = macOS ]; then others=("homebrew=$(brew --prefix)/bin/codex" "extension=$RUNNER_TEMP/extension/codex"); fi
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/cairn-ink-memory-*.tgz ${{ matrix.mode }} "$RUNNER_TEMP/tools/node_modules/.bin/codex" "$RUNNER_TEMP/report.json" ${others[@]+"${others[@]}"}
       - name: details

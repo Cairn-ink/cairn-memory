@@ -4,10 +4,24 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 const listen = async handler => { const server = createServer(handler); await new Promise(done => server.listen(0, '127.0.0.1', done)); return server; };
 const read = async request => { const parts = []; for await (const part of request) parts.push(part); return Buffer.concat(parts).toString(); };
 
+// The same short answer in the form that Claude Code asks for.
+function claude({ model, stream }, response, serial) {
+  const head = { id: 'msg_' + serial, type: 'message', role: 'assistant', model, stop_sequence: null }, block = { type: 'text', text: `Lantern answer ${serial}.` };
+  const usage = { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 5 };
+  if (!stream) return response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...head, content: [block], stop_reason: 'end_turn', usage }));
+  response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  for (const [type, fields] of [['message_start', { message: { ...head, content: [], stop_reason: null, usage: { ...usage, output_tokens: 1 } } }], ['content_block_start', { index: 0, content_block: { type: 'text', text: '' } }],
+    ['content_block_delta', { index: 0, delta: { type: 'text_delta', text: block.text } }], ['content_block_stop', { index: 0 }],
+    ['message_delta', { delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 5 } }], ['message_stop', {}]]) response.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`);
+  response.end();
+}
+
 export async function model() {
   let serial = 0;
   const server = await listen(async (request, response) => {
-    await read(request);
+    const asked = await read(request), path = new URL(request.url, 'http://x').pathname;
+    if (request.method === 'POST' && path.endsWith('/messages/count_tokens')) return response.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":10}');
+    if (request.method === 'POST' && path.endsWith('/messages')) return claude(JSON.parse(asked), response, ++serial);
     if (request.method !== 'POST' || !/\/responses$/u.test(request.url)) return response.writeHead(404).end();
     const id = 'resp_' + ++serial, text = `Lantern answer ${serial}.`;
     const item = { type: 'message', id: 'msg_' + serial, role: 'assistant', status: 'completed', phase: 'final_answer', content: [{ type: 'output_text', text, annotations: [] }] };

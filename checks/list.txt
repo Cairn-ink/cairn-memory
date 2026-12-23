@@ -262,6 +262,7 @@ node packaging/test/core-local-session-default.check.mjs
 node packaging/test/core-local-shared-open.check.mjs
 node packaging/test/core-local-shared-stdio.check.mjs
 node packaging/test/core-local-stage-models.check.mjs
+node packaging/test/core-local-tool-texts.check.mjs
 node packaging/test/core-local-v2-memory-pair.check.mjs
 node core/test/content-safety-s2h-write-acknowledgements.test.mjs
 node core/test/context-read-product-artifact.test.mjs

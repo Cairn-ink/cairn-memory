@@ -1,6 +1,8 @@
 // From the packed installer to what is saved: real setup, real Codex, a stand-in model and (for cloud) a stand-in memory service.
-// Usage: node run.mjs <packed installer.tgz> <local|upgrade|cloud> <Codex launcher> <out.json> [<label>=<another Codex program> ...]
-// upgrade: local mode, set up by a released installer (PROBE_EARLIER) first.
+// Usage: node run.mjs <packed installer.tgz> <local|upgrade|next|cloud|cloud-next> <Codex launcher> <out.json> [<label>=<another Codex program> ...]
+// upgrade, next: local mode, set up by an earlier installer (PROBE_EARLIER) first: one with the former engine, one with the current engine.
+// PROBE_SHORT: only the cases that depend on how the computer was set up before.
+// PROBE_CLAUDE (with next): the real Claude Code, used in a terminal beside Codex, without an account.
 // The programs after the launcher are started like the editor extension starts its own one. No account, no key, synthetic words only.
 import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -8,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import * as standIn from './servers.mjs';
-const [tgz, asked, launcher, out, ...others] = process.argv.slice(2), mode = asked === 'upgrade' ? 'local' : asked, mac = process.platform === 'darwin', here = dirname(fileURLToPath(import.meta.url)), sleep = ms => new Promise(done => setTimeout(done, ms));
+const [tgz, asked, launcher, out, ...others] = process.argv.slice(2), mode = { upgrade: 'local', next: 'local', 'cloud-next': 'cloud' }[asked] ?? asked, mac = process.platform === 'darwin', here = dirname(fileURLToPath(import.meta.url)), sleep = ms => new Promise(done => setTimeout(done, ms));
 const root = mkdtempSync(join(realpathSync(process.env.PROBE_BASE ?? '/var/tmp'), 'codex-e2e.')), at = name => join(root, name);
 const home = at('home'), codexHome = join(home, '.codex'), work = at('work'), spaced = join(work, 'some one'), bin = at('bin'), config = join(codexHome, 'config.toml');
 for (const path of [home, codexHome, work, spaced, bin, at('tmp')]) mkdirSync(path, { recursive: true, mode: 0o700 });
@@ -26,6 +28,14 @@ const clean = text => String(text ?? '').replaceAll(root, '$ROOT').replace(/synt
 writeFileSync(config, ['model = "synthetic-offline"', 'model_provider = "offline"', 'approval_policy = "never"', 'sandbox_mode = "read-only"', 'check_for_update_on_startup = false',
   '[model_providers.offline]', 'name = "Offline"', `base_url = "http://127.0.0.1:${model.port}/v1"`, 'wire_api = "responses"', 'requires_openai_auth = false', 'supports_websockets = false', 'request_max_retries = 0', 'stream_max_retries = 0',
   '[analytics]', 'enabled = false', '[feedback]', 'enabled = false', ...[work, spaced].flatMap(path => [`[projects.${JSON.stringify(path)}]`, 'trust_level = "trusted"']), ''].join('\n'), { mode: 0o600 });
+
+const claudeCode = asked === 'next' && process.env.PROBE_CLAUDE;
+if (claudeCode) {
+  const key = 'not-a-real-key-000000000000'; symlinkSync(process.env.PROBE_CLAUDE, join(bin, 'claude'));
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true, theme: 'dark', customApiKeyResponses: { approved: [key.slice(-20)], rejected: [] },
+    projects: { [work]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }), { mode: 0o600 });
+  Object.assign(env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${model.port}`, ANTHROPIC_API_KEY: key, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ENABLE_CLAUDEAI_MCP_SERVERS: 'false' });
+}
 
 const run = (file, args, { extra = {}, timeout = 400000, cwd = work } = {}) => new Promise(done => {
   const child = spawn(file, args, { cwd, env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] }); let text = '';
@@ -69,14 +79,16 @@ async function approve(program) {
 }
 
 const files = (folder, found = []) => { for (const entry of existsSync(folder) ? readdirSync(folder, { withFileTypes: true }) : []) { const path = join(folder, entry.name); if (entry.isDirectory()) files(path, found); else if (/\.(sqlite|db)$/u.test(entry.name)) found.push(path); } return found; };
-function saved(word) {
-  if (service) return service.saved.some(text => text.includes(word));
-  for (const file of files(join(home, '.cairn-memory'))) { let db; try { db = new DatabaseSync(file, { readOnly: true });
+function holds(file, word) {
+  let db; try { db = new DatabaseSync(file, { readOnly: true });
     for (const { name } of db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'").all()) for (const column of db.prepare(`PRAGMA table_info("${name}")`).all())
       if (db.prepare(`SELECT count(*) AS n FROM "${name}" WHERE CAST("${column.name}" AS TEXT) LIKE ?`).get('%' + word + '%').n) return true;
-  } catch { /* a file that something else is using */ } finally { db?.close(); } }
+  } catch { /* a file that something else is using */ } finally { db?.close(); }
   return false;
 }
+const store = join(home, '.cairn-memory'), saved = word => service ? service.saved.some(text => text.includes(word)) : files(store).some(file => holds(file, word));
+// Which of the local stores has it.
+const kept = word => files(store).filter(file => holds(file, word)).map(file => file.slice(store.length + 1));
 async function wait(words, seconds) { for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(500)) if (words.every(saved)) return true; return false; }
 // The Codex programs that the hooks saw last. Codex runs a terminal conversation in a background server with its own copy of the program.
 function seen(folder = home, depth = 0, found = []) {
@@ -130,14 +142,35 @@ const editor = (program, count) => server(program, async api => {
 });
 
 const flags = mode === 'cloud' ? ['--cloud', '--endpoint', service.url, '--no-browser', '--client', 'codex'] : ['--local'];
-if (asked === 'upgrade' || (mode === 'cloud' && mac && process.env.PROBE_EARLIER)) {
+let early; const before = [];
+if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.env.PROBE_EARLIER)) {
   // A released installer: with it, a Mac saves nothing from Codex.
   const question = 'Turn on automatic memory for Codex?', folder = at('earlier'); mkdirSync(folder);
   if (spawnSync('tar', ['-xzf', process.env.PROBE_EARLIER, '-C', folder]).status !== 0) throw new Error('the earlier installer does not unpack');
-  const earlier = await setup({ program: join(folder, 'package/bin/memory.mjs') }, 'setup', ...flags, '--lang', 'en');
+  const old = { program: join(folder, 'package/bin/memory.mjs') };
+  const earlier = await setup({ ...old }, 'setup', ...flags, '--lang', 'en');
   console.log(`EARLIER exit ${earlier.code}, hooks ${await approve(launcher).catch(error => clean(error.message))}`);
-  if (earlier.code !== 0) console.log(earlier.text.slice(-1200));
-  await check('set up by an earlier installer', mac ? [false] : null, () => talk(1));
+  if (earlier.code !== 0 || asked === 'next') console.log('EARLIER says ' + earlier.text.slice(-2600));
+  if (asked === 'next') {
+    // What a person reads there, and what is true: both tools, after the first run and after what it leads to.
+    const look = async label => {
+      const from = report.cases.length;
+      if (claudeCode) await check(`Claude Code ${label}`, [true, true], () => talk(2, [], { program: join(bin, 'claude') }));
+      await check(`Codex ${label}`, mac ? [false] : null, () => talk(1));
+      const { text } = await setup({ ...old }, 'status', '--lang', 'en'); console.log(`EARLIER status ${label}: ${text.slice(0, 2000)}`);
+      for (const row of report.cases.slice(from)) for (const value of row.words ?? []) console.log(`EARLIER kept ${row.label}: ${value} ${JSON.stringify(kept(value))}`);
+      return text;
+    };
+    const told = await look('after the first run of the earlier installer');
+    if (!told.includes('Local cutover active')) {
+      // The first run can stay on the former engine. This is what a person does then.
+      const again = await setup({ ...old }, 'setup', ...flags, '--lang', 'en'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
+      if (again.text.includes('local-cutover --confirm')) { const last = await setup({ ...old }, 'local-cutover', '--confirm', '--lang', 'en'); console.log(`EARLIER confirm: exit ${last.code} ${last.text.slice(0, 1200)}`); }
+      console.log('EARLIER hooks now ' + await approve(launcher).catch(error => clean(error.message)));
+      await look('after the second run of the earlier installer');
+    }
+  } else await check('set up by an earlier installer', mac ? [false] : null, () => talk(1));
+  early = JSON.parse(readFileSync(under(join(codexHome, 'sessions'), /^rollout-.*\.jsonl$/u)[0], 'utf8').split('\n', 1)[0]).payload.id;
   if (mode === 'cloud') {
     // In cloud mode the new one asks before that changes, however it is run, and a no keeps it.
     // Codex from npm got no hooks from the earlier one, only the memory tools.
@@ -148,6 +181,7 @@ if (asked === 'upgrade' || (mode === 'cloud' && mac && process.env.PROBE_EARLIER
       return talk(1);
     });
   }
+  before.push(...report.cases.filter(row => !row.label.startsWith('Claude Code')).flatMap(row => row.words ?? []));
 }
 // Codex's own background servers of this run, with their managers.
 const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number(line.trim().split(' ')[0]));
@@ -161,6 +195,7 @@ const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,a
 
 // Local mode without --client: with it, a first install gets the former engine.
 let first = await setup('setup', ...flags, '--lang', 'en');
+if (asked === 'next') console.log('NOW says ' + first.text.slice(-2600));
 if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(first.text)) {
   // The terminal is closed. Its background server goes on, and with it the memory tools of the earlier engine.
   console.log('BUSY ' + first.text.slice(0, 260) + '\n' + tree());
@@ -215,9 +250,21 @@ if (process.env.PROBE_CUT) {
 await check('the very first conversation', null, () => talk(2));
 for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
 await check('terminal, two turns', [true, true], () => talk(2));
+// What was said while Cairn told this person that Codex is not saved must not come later, also not when that conversation goes on.
+if (early) {
+  await check('a conversation from before the update, opened again', [true], () => talk(1, ['resume', early], { typed: true }));
+  await check('what was said before the update', mac ? before.map(() => false) : null, async () => ({ words: before }));
+}
+if (claudeCode) await check('Claude Code, two turns', [true, true], () => talk(2, [], { program: join(bin, 'claude') }));
 await check('terminal, first question typed', [true], () => talk(1, [], { typed: true }));
 await check('codex exec', [false], () => single());
 await check('codex e', [false], () => single([], 'e'));
+if (process.env.PROBE_SHORT) {
+  await check('codex exec resume', [false], async () => { await stopServers(); return single([], 'exec', join(bin, 'codex'), ['resume', '--last']); });
+  report.status = await status(); console.log(`STATUS ${asked} ` + report.status.slice(0, 1800)); writeFileSync(out, JSON.stringify(report, null, 2));
+  if (mode === 'local') await run(process.execPath, [memory, 'daemon', 'stop', '--local']);
+  model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
+}
 await check('one-word setting', [true], () => talk(1, ['-c', 'model_reasoning_effort=high']));
 await check('resumed in the terminal', [true], () => talk(1, ['resume', '--last'], { typed: true }));
 // A program continues the conversation of a person. Its header still says that a person began it.
