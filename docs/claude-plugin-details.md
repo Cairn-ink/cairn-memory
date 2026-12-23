@@ -16,7 +16,7 @@ npx @cairn-ink/memory setup
 ```
 
 This checkout prepares installer **0.5.3**; publication is a separate step.
-Try it with `node packages/setup/bin/memory.mjs setup`. The plugin is 0.3.13.
+Try it with `node packages/setup/bin/memory.mjs setup`. The plugin is 0.3.14.
 Setup asks about new tools, updates connected tools, and uses one browser sign-in
 when connecting both. The default server is cairn.ink. Conflicting servers or
 memory IDs present a choice; non-interactive conflicts change nothing.
@@ -103,7 +103,8 @@ history, when the synchronous start hook finishes within its budget and validate
 active local control. If the transcript is missing at start, this also requires locally
 published active hosted authority; unknown pending starts remain conservative after a
 pause. Existing transcripts still use only local control for their start boundary.
-Native Windows retains its existing portable first-prompt authority.
+On native Windows, from 0.3.14, a new conversation can be captured from its start too, by the
+rules in the native Windows section below.
 Known gaps, which skip a turn and never send paused text: the first new session after
 a hosted resume, started before another session on this computer has seen the resume,
 loses its first turn (a one-turn `claude -p` right after a resume is not captured); and on
@@ -151,6 +152,18 @@ first capture's EOF, even at generation zero. Before any capture and only when
 hosted tags are absent, the first prompt can instead authorize bytes appended
 after one transcript-size snapshot at hook entry. Authority comes only from that
 recall's validated active observation; a later prompt never adds or refreshes it.
+From 0.3.14, a new conversation is captured from its first turn. When it begins
+(session start `startup` or `clear`) and its transcript does not exist yet, the start
+hook records three things: a hash of the endpoint and token, the website pause
+generation last seen for that account, and the local pause generation. The first
+capture begins at the first byte only when all three are still the same. It begins at
+EOF, as before, after any pause, under another account, for a resumed or forked
+conversation or an unknown source, for a transcript that already existed, and when the
+start hook ran out of its one second. Generations only go up, so an unchanged number
+means that no pause happened in between. The number comes from `hosted-pause-seen.json`,
+which captures keep up to date; only the first use of an account on a computer asks the
+service once, inside the start hook's budget. A start is recorded only while automatic
+memory is on and not paused, and never with `CAIRN_MEMORY_CAPTURE=off`.
 The prompt path adds at most one stat, with no transcript read or extra network call.
 A prompt record already on disk at that snapshot is conservatively omitted.
 A denied observation, busy capture lock, unknown byte boundary or insufficient
@@ -165,11 +178,48 @@ content-free journal recovery rules.
 
 Capture is handed to a detached worker so it survives both interactive sessions and `claude -p`
 teardown without delaying Claude's response. The launcher pipes only session id, transcript path,
-working directory, and a content-free control generation directly to the worker, without a queue
-file. The worker environment adds `CAIRN_MEMORY_STATE_DIR` and, when supplied by the launcher, the
+working directory, and a content-free control generation directly to the worker. From 0.3.14
+Claude Code waits up to ten seconds for the launcher (`timeout` in `hooks.json`) instead of one:
+on a busy computer Node alone can need longer than a second to start, and the save was then lost.
+It normally takes a fraction of a second. The worker environment adds `CAIRN_MEMORY_STATE_DIR` and, when supplied by the launcher, the
 pairing-record option; it does not carry conversation text. See the repository security policy
 before reporting a possible privacy issue. Unpaired hooks ignore that state-directory value; only
 paired launcher handoffs validate it.
+
+### Saves that did not get through
+
+Before the launcher starts the worker it leaves a record that this turn is due, and the worker
+removes it once the turn is saved. When it could not be saved, for example because the service did
+not answer or the computer was shut down, the record stays and the turn is made up: by the next
+save of the same conversation, which goes on from its last position, or when you start a new
+conversation in the same project folder (at most five conversations per start, newest first; records
+end after 30 days). A new conversation reads only the text that was due then. What you typed after
+it, for example with `CAIRN_MEMORY_CAPTURE=off`, is not part of it. It makes up nothing after a
+pause, on the website or here, under another account or token, or after you turned automatic memory
+off.
+
+The records are empty directories in `capture-due`. A name holds a hash of the session id, the
+transcript's size, and a hash of the pause generation and account; there is no text, path or session
+id. A launcher that never received its input leaves an empty directory with only the time in
+`capture-missed`. That turn is saved with the next turn of the conversation.
+`/cairn-memory:status` shows how many conversations still have a turn to be saved, and how many
+saves could not start in the last seven days.
+
+### When the token is missing
+
+Signing out of Claude Code deletes every plugin's saved secrets, including Cairn's token, and signing
+in again does not bring them back. From 0.3.14 a conversation that starts without a token says so in
+one line, in English or Chinese, with what to do. It says it at most once in 24 hours (the empty
+directory `automatic-memory-reminder` keeps the time). It says nothing with
+`CAIRN_MEMORY_CAPTURE=off`, in runs that a program starts (`claude -p` or the Agent SDK), or after
+you turned automatic memory off yourself.
+
+If automatic memory was in use before 0.3.13, the update to 0.3.13 or later saves the
+**Automatic memory** option as on, once. From 0.3.14 this also works when the token was missing at
+the update and came back later, and when there is no `claude` command on the search path, as with
+only the editor extension: the plugin then asks the program that runs the session. It never turns
+the option on for someone who has chosen a value, has had it on and turned it off, or has never used
+automatic memory.
 
 ### Turn off capture for a session
 
