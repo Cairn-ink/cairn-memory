@@ -146,11 +146,12 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory runs on Linux and WSL for now, and only for Codex
-  versions the installer has verified; `npx @cairn-ink/memory status` shows
-  whether yours is one. On macOS only the memory tools are supported: nothing is
-  saved or recalled automatically. Automated `codex exec` runs are not saved unless you
-  opt in.
+- **Codex.** Automatic memory runs on Linux and WSL for now. Cairn checks every
+  new Codex version by itself and goes on saving while it checks. If Codex
+  changed something that Cairn reads, saving stops, and Codex tells you to update
+  Cairn. `npx @cairn-ink/memory status` shows how it stands. On macOS only the
+  memory tools are supported: nothing is saved or recalled automatically.
+  Automated `codex exec` runs are not saved unless you opt in.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.
@@ -224,8 +225,9 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   agree, `find_memory_candidates` and `read_memory_context` send the query only
   if the search can use stored memory or card vectors: at most once per search,
   and at most once more per further page of `find_memory_candidates` results.
-  Memory, card and query requests share one allowance per running Cairn server,
-  an estimated US$1 per day.
+  The query is usually your whole message, because the tools ask your assistant
+  to pass it on. Memory, card and query requests share one allowance per running
+  Cairn server, an estimated US$1 per day.
 
   With a key, interactive `setup --local` asks you to agree and asks again on
   later runs until you do. Press Enter to leave card embeddings off. In scripts,

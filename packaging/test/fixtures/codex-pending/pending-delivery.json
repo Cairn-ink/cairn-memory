@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "profile": "raw-producer-v1",
+  "client": "codex",
+  "sessionId": "synthetic",
+  "wireSessionId": "localv2_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "projectId": null,
+  "generation": "initial",
+  "epoch": 0,
+  "range": {
+    "start": 144,
+    "end": 357
+  },
+  "messageOrdinal": 1,
+  "role": "assistant",
+  "sourceIdentity": "f7e7c4a1d5ce304fc13599bd9b737f5e79231ba5699a9ff7280ff426171a1c0f",
+  "contentIdentity": "ecbd9dd74a0de0402557118d42c4c94ff83fffeae78905ef04317e3372fa9cb9",
+  "totalUnits": 17,
+  "totalBytes": 17,
+  "part": {
+    "index": 0,
+    "start": 0,
+    "end": 17
+  },
+  "eventId": "e78c1bf07c41cdc63396f7b1d1002ef0624f416d4276a03c67faf5ab2ff3f65b",
+  "messageId": "59cd5529402ab19a741fb2e6faca8e4e990717ecd813ec73a92fa67fda94c73d",
+  "occurredAt": null
+}

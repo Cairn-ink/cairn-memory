@@ -11,6 +11,7 @@ const entryPaths = {
   files: 'integrations/client/raw/local-setup-files.mjs',
   request: 'integrations/client/raw/local-setup-input.mjs',
   settings: 'integrations/client/raw/local-settings-lock.mjs',
+  codexVerdicts: 'packaging/core-local/capture-codex-qualification.mjs',
   binding: 'packaging/core-local/capture-binding.mjs',
   provider: 'packaging/core-local/provider-config.mjs',
   providerStatus: 'packaging/core-local/provider-status.mjs',

@@ -8,8 +8,11 @@ export async function sessionSourceMetadata(path, sessionId, options = {}) {
   let file;
   try {
     if (options.signal?.aborted) return null;
-    file = await (options.openSource ?? openSource)(path);
-    const size = (await file.stat()).size;
+    let stat;
+    file = await (options.openSource ?? openSource)(path, value => { stat = value; });
+    stat ??= await file.stat();
+    options.onStat?.(stat);
+    const size = stat.size;
     const parts = [];
     for (let start = 0; start < Math.min(size, MAX_LINE); start += 4096) {
       if (options.signal?.aborted) return null;
@@ -18,18 +21,21 @@ export async function sessionSourceMetadata(path, sessionId, options = {}) {
       parts.push(newline < 0 ? bytes : bytes.subarray(0, newline));
       if (newline < 0) continue;
       const header = Buffer.concat(parts);
-      let qualifiedCreatorVersion = options.qualifiedCreatorVersion ?? null;
-      try { verifyHeader(header, sessionId, options); }
+      // A creator policy also applies when the creator happens to be the running host.
+      let format;
+      try { format = verifyHeader(header, sessionId, options.qualifyCreator ? {} : options); }
       catch (error) {
+        if (error.formatProblem) {
+          await options.onFormatProblem?.();
+          return null;
+        }
         if (error.message !== 'creator_unqualified' || await options.qualifyCreator?.(error.version) !== true) return null;
-        verifyHeader(header, sessionId, { qualifiedCreatorVersion: error.version });
-        qualifiedCreatorVersion = error.version;
+        format = verifyHeader(header, sessionId, { qualifiedCreatorVersion: error.version });
       }
       const meta = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(header)).payload;
       if (options.signal?.aborted) return null;
       return { source: meta.source, interactive: interactiveSession(meta),
-        formatAuthority: { format:verifyHeader(header,sessionId,{ qualifiedCreatorVersion:qualifiedCreatorVersion ?? undefined }),
-          sessionId,creatorVersion:meta.cli_version,qualifiedCreatorVersion } };
+        formatAuthority: { format, sessionId, creatorVersion: meta.cli_version, qualifiedCreatorVersion: meta.cli_version } };
     }
   } catch { /* Refuse capture and injection without verified source evidence. */ }
   finally { await file?.close(); }

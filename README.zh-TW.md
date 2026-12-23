@@ -134,9 +134,10 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
   `/cairn-memory:pause` 和 `/cairn-memory:resume`。暫停期間的內容事後不會補存。
 - **兩個工具。** 第一次一起設定只要用瀏覽器登入一次。先裝 Claude Code、後加
   Codex，需要用同一個帳號再登入一次。
-- **Codex。** 自動記憶目前只支援 Linux 和 WSL，而且只有安裝器驗證過的 Codex
-  版本會開啟，`npx @cairn-ink/memory status` 會顯示你的版本有沒有通過。在 macOS
-  上只支援記憶工具，不會自動保存，也不會自動帶入記憶。`codex exec`
+- **Codex。** 自動記憶目前只支援 Linux 和 WSL。Codex 換了新版本，Cairn 會自己
+  檢查，檢查的時候照常保存。如果 Codex 改掉了 Cairn 要讀的東西，就先停止保存，
+  並在 Codex 裡提醒你更新 Cairn。`npx @cairn-ink/memory status` 會顯示目前的狀況。
+  在 macOS 上只支援記憶工具，不會自動保存，也不會自動帶入記憶。`codex exec`
   這類自動執行的工作預設不會保存，要另外開啟。
 
 在工作對話上開啟之前，請先讀
@@ -196,8 +197,8 @@ Codex 的規則，以及外掛的隱私約定。
   機密的內容，但遮蔽是盡力而為。背景作業也可能送出你同意之前就已保存的訊息做成的卡片。
   同意後，`find_memory_candidates` 和 `read_memory_context` 只有在搜尋能用上已存的
   記憶或卡片向量時才送出查詢：每次搜尋最多一次，`find_memory_candidates` 的結果每往下
-  翻一頁最多再一次。記憶、卡片和查詢的請求共用每個執行中 Cairn server 的額度，每天
-  預估上限約 US$1。
+  翻一頁最多再一次。查詢通常就是你那則訊息的全文，因為工具會請 AI 直接帶過去。
+  記憶、卡片和查詢的請求共用每個執行中 Cairn server 的額度，每天預估上限約 US$1。
 
   有金鑰時，互動式的 `setup --local` 會問你是否同意，之後再跑也會問，直到你同意為止。
   直接按 Enter 就會維持關閉。在腳本中可以用 `--agree-card-embeddings` 表示同意。非互動式

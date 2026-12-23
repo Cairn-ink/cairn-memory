@@ -256,8 +256,9 @@ before you agreed.
 After you agree, `find_memory_candidates` and `read_memory_context` send the
 query to OpenAI for embeddings only if the search can use stored memory or card
 vectors. They send it at most once per search, with at most one more request per
-further page of `find_memory_candidates` results. You can set `semantic: false`
-for a keyword-only search in either tool.
+further page of `find_memory_candidates` results. The query is usually your whole
+message, because the tools ask your assistant to pass it on. You can set
+`semantic: false` for a keyword-only search in either tool.
 
 The memory, card and query requests all use `text-embedding-3-small` and share
 one embedding allowance per running Cairn server. The estimated cost limit is

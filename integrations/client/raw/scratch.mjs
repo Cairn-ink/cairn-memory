@@ -8,6 +8,8 @@ export const SCRATCH_BUFFER_BYTES = 16384;
 
 // UTF-16LE scratch permits bounded positional reads by original JS code unit.
 // These files are private plaintext scratch, never retained Raw or a cursor.
+// Each one loses its name before the first text is written, so a process that
+// is stopped at any point leaves no text behind, at most an empty folder.
 export async function scratch(state) {
   const directory = await mkdtemp(join(tmpdir(),'cairn-raw-prepare-'));
   let identity, directoryHandle;
@@ -40,7 +42,13 @@ export async function scratch(state) {
       state.check(); await checkDirectory();
       if (files.size>=2) refuse('raw_source_resource_limit');
       const path = join(directory,'stage-'+serial++), handle = await open(path,constants.O_RDWR|constants.O_CREAT|constants.O_EXCL|constants.O_NOFOLLOW,0o600);
-      let stat, size = 0, removed = false, handleClosed = false;
+      let stat, size = 0, named = true, removed = false, handleClosed = false;
+      async function dropName() {
+        stat ??= await handle.stat(); await checkDirectory();
+        const current = await lstat(path);
+        if (!current.isFile() || current.isSymbolicLink() || current.dev!==stat.dev || current.ino!==stat.ino) refuse('raw_source_unavailable');
+        await unlink(path); named = false;
+      }
       const file = { get units() { return size/2; },
         async append(bytes) {
           for (let offset=0;offset<bytes.length;) {
@@ -72,15 +80,13 @@ export async function scratch(state) {
         },
         async remove() {
           if (removed) return;
-          try {
-            stat ??= await handle.stat(); await checkDirectory();
-            const current = await lstat(path);
-            if (!current.isFile() || current.isSymbolicLink() || current.dev!==stat.dev || current.ino!==stat.ino) refuse('raw_source_unavailable');
-          } finally { if (!handleClosed) { await handle.close(); handleClosed = true; } }
-          await unlink(path); total -= size; removed = true; files.delete(file);
+          // The name is still there only when dropping it failed at creation.
+          try { if (named) await dropName(); }
+          finally { if (!handleClosed) { await handle.close(); handleClosed = true; } }
+          total -= size; removed = true; files.delete(file);
         },
       };
-      files.add(file); stat = await handle.stat(); return file;
+      files.add(file); await dropName(); return file;
     },
     close() {
       return closing ??= (async () => {

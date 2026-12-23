@@ -56,14 +56,15 @@ test('lost-reply replay freezes the same partial/final request and receiver coun
   assert.ok(f.calls.every(body => Number.isFinite(Date.parse(body.sent_at))));
   assert.deepEqual(contents(f), ['Synthetic question.', 'First stable section.', 'Second terminal section.']);
 });
-test('unknown phase fails the scan closed before any finished content is dispatched', async t => {
+test('a record with an unknown phase is left out, and its start is ignored', async t => {
   const text = await readFile(new URL('partial-unknown-0.162.0.jsonl', fixtures), 'utf8');
   const f = await fixture(t, { text }); const result = await run(f);
-  assert.equal(result.status, 'unsupported_format'); assert.equal(f.calls.length, 0);
+  assert.equal(result.status, 'idle'); assert.deepEqual(contents(f), ['Synthetic question.']);
   const row = text.trimEnd().split('\n').map(JSON.parse).find(row => row.payload?.item?.phase === 'future_answer');
-  assert.throws(() => parseLine(Buffer.from(JSON.stringify(row)), context), /unsupported_format/);
+  const parsed = () => parseLine(Buffer.from(JSON.stringify(row)), context), left = { start: 0, end: 1, reason: 'non_conversation' };
+  assert.deepEqual(parsed(), { ...left, unread: true });
   row.payload.type = 'item_started';
-  assert.throws(() => parseLine(Buffer.from(JSON.stringify(row)), context), /unsupported_format/);
+  assert.deepEqual(parsed(), left);
 });
 test('interrupted partial with no item_completed never becomes a message', async t => {
   const text = await readFile(new URL('partial-interrupted-0.162.0.jsonl', fixtures), 'utf8');

@@ -356,13 +356,20 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
       continue;
     }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    // An armed hook still refuses a Codex program that has not passed its check.
     const check = client === 'codex' && (context.platform ?? process.platform) === 'linux' ?
-      await currentCodexCheck(binding, descriptor.node, context) : undefined;
+      await currentCodexCheck(binding, descriptor.node, context, join(root, 'capture', client, 'core-' + journal.generation)) : undefined;
     if (check && check.status !== 'qualified') {
       showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
+    }
+    if (check?.diagnostics) {
+      if (check.diagnostics.skips >= 3) write(context.t('local_capture_codex_skips'));
+      // The text about the last kind promises that new conversations are saved.
+      for (const kind of ['format', 'refused', ...(check.status === 'changed' ? [] : ['stopped'])]) {
+        const count = check.diagnostics[kind];
+        if (count > 0) write(context.t('local_capture_codex_' + kind, { count }));
+      }
     }
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {

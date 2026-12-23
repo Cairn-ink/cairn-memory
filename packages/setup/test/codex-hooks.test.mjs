@@ -382,12 +382,12 @@ for(const originator of ['codex_exec','vibe-codex-executor',null])test(`app-serv
   assert.equal(f.requests.filter(r=>r.route.endsWith('/recall')).length,1);
 });
 
-// Every real install has left the "initial" generation: a rerun, upgrade or resume
+// Many real installs have left the "initial" generation: a new sign-in or a resume
 // rotates it. Codex writes the rollout header and runs UserPromptSubmit before it
 // records the prompt, so the first hook a session sees comes before its first turn.
 async function activeRuntime(t) {
   const f=await memoryRuntime(t,{sessionSource:'vscode',observed:false});f.host.kind='app-server';
-  const again=await f.run(['setup','--client','codex','--no-browser']);assert.equal(again.code,0,again.stdout);
+  for(const action of ['pause','resume']){const done=await f.run([action,'--client','codex']);assert.equal(done.code,0,done.stdout);}
   assert.match((await readControlState(f.installed.root)).generation,/^[a-f0-9-]{36}$/);
   const lines=(await readFile(f.path,'utf8')).trimEnd().split('\n').map(line=>line+'\n');
   assert.ok(lines[0].includes('"timestamp":"2026-10-08T07:38:37.287Z"'));
@@ -505,11 +505,16 @@ test('CX-5 prompt recall injects receipt framing and shares project identity aft
   assert.equal(f.requests.filter(r=>r.route.endsWith('/capture')).length,0);
 });
 
-test('CX-5 host upgrade refuses before fetching pause state or reading capture source',async t=>{
-  const f=await memoryRuntime(t,{observed:false});
+test('CX-5 a host upgrade that is not checked yet saves, and recalls nothing',async t=>{
+  const f=await memoryRuntime(t);
   const state=JSON.parse(await readFile(f.statePath,'utf8'));state.version='0.162.0';await writeFile(f.statePath,JSON.stringify(state));
   await appendFile(f.host.binaryPath,'\n// binary upgraded\n');f.host.identity=await binaryIdentity(f.host.binaryPath);
-  assert.equal(await f.invoke('Stop'),'');assert.equal(f.requests.length,0);assert.equal(await f.cursor(),null);
+  // The marker of a running check keeps this one from starting another.
+  await writeFile(join(f.codexHome,'cairn/qualification',f.host.identity+'.pending'),'',{mode:0o600});
+  assert.equal(await f.invoke('UserPromptSubmit',{prompt:'Preferences?'}),'');
+  assert.equal(await f.invoke('Stop'),'{}');await f.invoke('worker');
+  assert.deepEqual(f.requests.filter(r=>r.route.endsWith('/capture')).map(r=>r.body.messages.map(m=>m.content)),[['Prefer diagrams.','Understood.']]);
+  assert.equal(f.requests.filter(r=>r.route.endsWith('/recall')).length,0);
 });
 
 test('CX-5 hosted pause/resume generation sets durable EOF; local pause is preserved',async t=>{
@@ -529,9 +534,9 @@ test('CX-5 missing/unenforced/regressing hosted pause state and unknown transcri
   const f=await memoryRuntime(t);f.pause({paused:false,generation:0,enforced:false});
   await f.invoke('Stop');await assert.rejects(()=>f.invoke('worker'),/pause_unavailable/);assert.ok((await f.cursor()).pending);
   f.pause({paused:false,generation:0,enforced:true});
-  const text=await readFile(f.path,'utf8');await writeFile(f.path,text.replace('"cli_version":"0.160.1"','"cli_version":"0.160.2"'));
+  const text=await readFile(f.path,'utf8');await writeFile(f.path,text.replace('"cli_version":"0.160.1"','"cli_version":"0.150.0"'));
   const cursor=await f.cursor();await f.invoke('Stop');assert.deepEqual(await f.cursor(),cursor);
-  // Missing creator qualification is retryable and preserves the frozen range.
+  // A creator too old to be read is retryable and preserves the frozen range.
   assert.equal(f.requests.filter(r=>r.route.endsWith('/capture')).length,0);
 });
 
@@ -915,7 +920,15 @@ test('CX-5 unpair never mints a lost Claude key or exits successfully with disab
 
 
 for(const version of ['0.161.0','0.162.0','0.999.0'])test('CX-5 status qualifies known format and enables capture/recall for '+version,async t=>{
-  const f=await memoryRuntime(t,{state:{version}});
+  const state={version};
+  if(version==='0.999.0') {
+    // A later Codex has a later format. The fake reads a version that it does not know from this folder.
+    state.formatEvidence=createTestWorkspace(t,{prefix:'cx5-later-'}).path;
+    await mkdir(join(state.formatEvidence,'binary-0.160.1'));
+    await cp(new URL('../../../integrations/codex/test/fixtures/binary-0.178.0/format.json',import.meta.url),
+      join(state.formatEvidence,'binary-0.160.1/format.json'));
+  }
+  const f=await memoryRuntime(t,{state});
   assert.equal(f.installed.hostVersion,version);
   const status=await f.run(['status','--client','codex']);
   assert.equal(status.code,0,status.stdout);assert.ok(status.stdout.includes(`Codex ${version}`));
@@ -944,7 +957,7 @@ test('CX-5 app-server format verdict controls recall independently of install-ti
   const daemonHost={identity:await binaryIdentity(daemon),binaryPath:daemon,kind:'app-server'};
   const {qualifyBinary,observeHost}=await import('../../../integrations/codex/qualification.mjs');
   const changed=JSON.parse(await readFile(new URL('../../../integrations/codex/test/fixtures/binary-0.162.0/format.json',import.meta.url)));
-  changed.appServer.MessagePhase.oneOf.push({type:'string',enum:['future_answer']});
+  changed.appServer.ThreadHistoryMode.enum=['future_mode'];
   await qualifyBinary(f.installation,daemonHost,{collect:async()=>({version:'0.163.0',evidence:changed,binarySha256:'a'.repeat(64)})});
   await observeHost(f.installation,daemonHost);
   const stream=new PassThrough();stream.end(JSON.stringify({hook_event_name:'UserPromptSubmit',session_id:session,cwd:f.project,
@@ -952,7 +965,7 @@ test('CX-5 app-server format verdict controls recall independently of install-ti
   assert.equal(await runInstalled(f.installation,'UserPromptSubmit',stream,{signal:AbortSignal.timeout(2000),detectHost:async()=>daemonHost}),'');
   assert.equal(f.requests.length,0);
   const status=await f.run(['status','--client','codex']);assert.equal(status.code,0,status.stdout);
-  assert.match(status.stdout,/Codex 0\.163\.0 changed its transcript format/);
+  assert.match(status.stdout,/Codex 0\.163\.0 changed its format\.\s+Saving is paused/);
   assert.match(status.stdout,/Find memories when you ask: on for verified hosts only/);
 });
 
@@ -974,7 +987,7 @@ for (const version of ['0.163.0','0.164.0','0.165.0','0.166.0','0.167.0','0.167.
   assert.equal(f.requests.filter(row=>row.route.endsWith('/recall')).length,1);
 });
 
-for (const prior of ['qualified','changed']) test(`Q06/Q07 installed hook stays closed on stale ${prior}, then runs after qualification`,async t=>{
+for (const prior of ['qualified','changed']) test(`Q06/Q07 installed hook saves but recalls nothing on stale ${prior}, then recalls after qualification`,async t=>{
   const f=await memoryRuntime(t,{state:{version:'0.166.0'}});
   const {qualifyBinary,finishQualification}=await import('../../../integrations/codex/qualification.mjs');
   const evidence=JSON.parse(await readFile(new URL('../../../integrations/codex/test/fixtures/binary-0.166.0/format.json',import.meta.url)));
@@ -985,12 +998,14 @@ for (const prior of ['qualified','changed']) test(`Q06/Q07 installed hook stays 
   // the test inspects observing hooks. The scheduler's concurrency is Q06 above.
   const pending=join(f.codexHome,'cairn/qualification',f.host.identity+'.pending');
   await writeFile(pending,'',{mode:0o600});
-  for (const event of ['Stop','UserPromptSubmit']) assert.equal(await f.invoke(event,{prompt:'Preferences?'}),'');
-  assert.equal(f.requests.length,0); assert.equal(f.handoff(),undefined);
+  const sent=route=>f.requests.filter(row=>row.route.endsWith(route)).length;
+  assert.equal(await f.invoke('UserPromptSubmit',{prompt:'Preferences?'}),'');
+  assert.equal(await f.invoke('Stop'),'{}'); await f.invoke('worker');
+  assert.deepEqual([sent('/capture'),sent('/recall')],[1,0]);
   assert.equal((await qualifyBinary(f.installation,f.host,{collect:async()=>({version:'0.166.0',evidence,binarySha256:'a'.repeat(64)})})).status,'qualified');
   await finishQualification(f.installation,f.host);
-  assert.equal(await f.invoke('Stop'),'{}'); await f.invoke('worker');
-  assert.equal(f.requests.filter(row=>row.route.endsWith('/capture')).length,1);
+  await f.invoke('UserPromptSubmit',{prompt:'Preferences?'});
+  assert.deepEqual([sent('/capture'),sent('/recall')],[1,1]);
 });
 
 for (const gate of ['changed','unavailable','replaced-binary','disabled-recall','excluded-source']) test(`Q07 ${gate} performs no recall or injection`,async t=>{
@@ -1007,8 +1022,9 @@ for (const gate of ['changed','unavailable','replaced-binary','disabled-recall',
   else await writeFile(f.path,(await readFile(f.path,'utf8')).replace('"source":"cli"','"source":"exec"'));
   const result=await f.invoke('UserPromptSubmit',{prompt:'Preferences?'}); assert.equal(result,'');
   assert.equal(f.requests.filter(row=>row.route.endsWith('/recall')).length,0);
+  // A program whose check gave no result still saves.
   if (['changed','unavailable','excluded-source'].includes(gate)) {
-    assert.equal(await f.invoke('Stop'),''); assert.equal(f.handoff(),undefined);
+    assert.equal(await f.invoke('Stop'),gate==='unavailable'?'{}':''); assert.equal(f.handoff()!==undefined,gate==='unavailable');
   }
 });
 
@@ -1105,21 +1121,26 @@ test('CX-5 installed status distinguishes a retryable probe failure from changed
   await writeFile(f.statePath,JSON.stringify(state));
   await appendFile(f.host.binaryPath,'\n// replacement binary identity\n');
   const status=await f.run(['status','--client','codex']);assert.equal(status.code,0,status.stdout);
-  assert.match(status.stdout,/could not be verified/);
-  assert.doesNotMatch(status.stdout,/format changed|until a plugin update/);
+  assert.match(status.stdout,/This Codex version \(0\.160\.1\)\s+has\s+not\s+been\s+checked\s+yet\.\s+Conversations\s+are\s+saved\s+as\s+usual\./);
+  assert.doesNotMatch(status.stdout,/changed\s+its\s+format|[Pp]aused/);
   state.failSchema=false;
   await writeFile(f.statePath,JSON.stringify(state));
   const retry=await f.run(['status','--client','codex','--verbose']);assert.equal(retry.code,0,retry.stdout);
   assert.match(retry.stdout,/format qualified/);
 });
 
-test('CX-5 installed status reports pending qualification with a retry hint',async t=>{
+test('CX-5 installed status reports a program that could not be checked with a retry hint, and none that is gone',async t=>{
   const f=await fixture(t);assert.equal(f.code,0,f.stdout);
   const {observeHost}=await import('../../../integrations/codex/qualification.mjs');
-  await observeHost(f.installation,{identity:'c'.repeat(64),binaryPath:join(f.ws.path,'missing-codex'),kind:'app-server'});
+  const binaryPath=join(f.ws.path,'other-codex');
+  await observeHost(f.installation,{identity:'c'.repeat(64),binaryPath,kind:'app-server'});
+  const gone=await f.run(['status','--client','codex']);assert.equal(gone.code,0,gone.stdout);
+  assert.doesNotMatch(gone.stdout,/unknown|not\s+been\s+checked/);
+  await writeFile(binaryPath,'#!/bin/sh\nexit 1\n',{mode:0o700});
+  await observeHost(f.installation,{identity:await binaryIdentity(binaryPath),binaryPath,kind:'app-server'});
   const status=await f.run(['status','--client','codex']);assert.equal(status.code,0,status.stdout);
-  assert.match(status.stdout,/Codex unknown has not been verified/);
-  assert.doesNotMatch(status.stdout,/format changed|format probe failed/);
+  assert.match(status.stdout,/This Codex version \(unknown\)\s+has\s+not\s+been\s+checked\s+yet\.[^]*Check again:\s+npx @cairn-ink\/memory status --client codex/);
+  assert.doesNotMatch(status.stdout,/changed\s+its\s+format|[Pp]aused/);
 });
 
 for(const legacy of [false,true])test(`exec default skips every installed hook without capture, recall or quota use (legacy=${legacy})`,async t=>{

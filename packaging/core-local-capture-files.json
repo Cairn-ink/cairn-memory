@@ -34,6 +34,7 @@
   "packaging/core-local/capture-hook.mjs",
   "packaging/core-local/capture-input.mjs",
   "packaging/core-local/capture-lock.mjs",
+  "packaging/core-local/capture-look-ahead.mjs",
   "packaging/core-local/capture-progress.mjs",
   "packaging/core-local/capture-slot.mjs",
   "packaging/core-local/capture-source.mjs",
