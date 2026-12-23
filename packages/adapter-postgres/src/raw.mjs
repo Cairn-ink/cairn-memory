@@ -12,8 +12,9 @@ import { blankForgottenMessages, preparedArchive, terminateDirectClaims } from "
 import { toPostgresError } from "./errors.mjs";
 import { buildFactStorage } from "./facts.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { advanceIndex, FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
+import { advanceIndex } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { forgottenMessages, markCopies } from "./message-copies.mjs";
 import { archiveCandidates, rawMessageStorable } from "./raw-archive.mjs";
 import { createImportTextFilter, copyWithheldPositions, rawSpanFilter } from "./raw-import.mjs";
 import { LATE_PROVEN_CLOSURE, MAX_LINEAGE_SESSIONS, MAX_LINEAGE_VERTICES, PROVEN_CLOSURE } from "./raw-lineage-query.mjs";
@@ -341,7 +342,7 @@ export function createPostgresRawPorts(options) {
                 if (blankIds.has(id) && !nonEmptyPairs.has(JSON.stringify([id, content]))) blankMessage(message);
               }
             }
-            await blankForgottenMessages(query, capture, batch);
+            await blankForgottenMessages(query, run, capture, batch, captureProofs);
           }
           const proofs = await captureProofs(capture, matches ? stored : batch);
           if (proofs === null) throw new CoreError("fingerprint_unavailable");
@@ -405,10 +406,12 @@ export function createPostgresRawPorts(options) {
           const positions = new Set(proofs === null ? [] :
             await filterSources(query, source, times, proofs, "import", captureProofs, hashSessionKey, false, batch));
 
-          const params = [source.scope.owner, source.client, source.sessionId];
-          const { rows: tombstones } = positions.size ? await query(FORGOTTEN_MESSAGE_IDS,
-            [...params, Array.from(positions, position => batch[position].id)]) : { rows: [] };
-          const tombstoned = new Set(tombstones.map(({ message_id }) => message_id));
+          const { forgotten: tombstoned, unmarked } = proofs && positions.size ?
+            await forgottenMessages(query, source, batch, proofs) : { forgotten: new Set(), unmarked: [] };
+          if (unmarked.length) {
+            await markCopies(query, source.scope.owner, unmarked);
+            await advanceIndex(query, source.scope.owner, run);
+          }
           const facts = await readVisibilityFacts(query, source.scope.owner, { rawSpans: true });
           const spanBlocked = rawSpanFilter(facts, source, hashSessionKey);
           const denies = forgottenSourceFilter(source.scope, facts, denialKeys);
@@ -523,7 +526,7 @@ export function createPostgresRawPorts(options) {
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
           const { rawDeleted, ledgerBlanked, ledgerChanged, denied, forgotten } = await purgeRawText(query, target, selected,
-            { fingerprintKeys, forgetTexts, scanFingerprints, keepSiblingMemories },
+            { fingerprintKeys, forgetTexts, scanFingerprints, keepSiblingMemories, signer: captureProofs },
             deletedSources, ledgerSources);
           run.forgottenText = forgotten;
           if (purgeCards && deletedSources && ledgerSources) {

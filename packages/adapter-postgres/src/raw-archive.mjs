@@ -1,7 +1,7 @@
 import { decodeRequest, hostedTime, pgText } from "./capture-input.mjs";
 import { filterSources } from "./capture-source.mjs";
-import { FORGOTTEN_MESSAGE_IDS } from "./memory-rows.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { forgottenMessages } from "./message-copies.mjs";
 import { rawSpanFilter } from "./raw-import.mjs";
 
 /** @import { CaptureKey, CaptureMessage } from "../../core/src/ports/capture.d.ts" */
@@ -23,13 +23,14 @@ export function rawMessageStorable({ id, content }) {
  * @param {RawOptions["hashSessionKey"]} hashSessionKey @param {boolean} [requireOutbox] */
 export async function archiveCandidates(query, capture, batch, signer, hashSessionKey, requireOutbox = false) {
   const { scope, client, sessionId, eventId } = capture;
-  const { rows: tombstones } = await query(FORGOTTEN_MESSAGE_IDS, [scope.owner, client, sessionId, batch.map(({ id }) => id)]);
-  const forgotten = new Set(tombstones.map(({ message_id }) => message_id));
+  const proofs = await signer(capture, batch);
+  // Without proofs the filter below lets nothing through.
+  const { forgotten } = await forgottenMessages(query, capture, batch, proofs ?? []);
   const times = batch.map(({ occurredAtMs }) => occurredAtMs);
   // An unrepresentable time cannot be archived as an unknown time.
   const hostedTimes = times.map(time => time === null ? null : hostedTime(time) ?? undefined);
   const withheld = batch.filter(({ id }, index) => forgotten.has(id) || hostedTimes[index] === undefined).length;
-  const positions = await filterSources(query, capture, times, await signer(capture, batch),
+  const positions = await filterSources(query, capture, times, proofs,
     "raw", signer, hashSessionKey, false, batch);
   if (!positions.length) return { candidates: [], withheld, facts: [] };
 

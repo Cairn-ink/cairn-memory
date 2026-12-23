@@ -189,11 +189,11 @@ A forget also denies every message whose text matches the forgotten memory, whic
 hides all memories that cite the message. Set `keepSiblingMemories: true` on both
 `createPostgresSuppressionStore` and `createPostgresRawPorts` to keep the ones that
 only share a message with it. The exception applies to a message that the forgotten
-memory cites itself, from any conversation, when the match is certain and the
-message has more sentences than the forgotten text. A space between two Chinese
-characters ends a sentence there, and a comma does not. The message itself is still
-deleted. Every other match denies its message as before, also when the message is
-captured again later, and earlier denials stay. A denied message hides every memory
+memory cites itself, from any conversation, or to a copy of it, when the match is
+certain and the message has more sentences than the forgotten text. A space between
+two Chinese characters ends a sentence there, and a comma does not. The message itself
+is still deleted. Every other match denies its message as before, also when the message
+is captured again later, and earlier denials stay. A denied message hides every memory
 that cites it, whatever else the memory cites. The default is off.
 
 A memory often tells in other words what the person said, so the same message in
@@ -205,6 +205,15 @@ like "yes, do it the way you said" stays wherever it was said. A repeat is not
 denied, and other memories that cite it stay. It is recorded as a forgotten source,
 so it is not stored when a client sends it again. If the memory is in another
 language than the message, any word that says something is enough.
+
+A client that branches a conversation sends the earlier messages again, with the same
+IDs and the same text. A forget deletes these copies of the messages that the forgotten
+memory cites, whatever they say and whoever said them. A copy that arrives after the
+forget is not stored, and no model reads it. Each copy is recorded as a forgotten source
+where it is, and nothing else in the branch changes. The rows in `capture_raw_lineage`
+show what is a copy: a message with the same ID and another text is not one. This needs
+no option. A host that admits messages with its own SQL calls `withholdForgottenMessages`
+first, in the same transaction.
 
 The helper returns validated facts with the supplied owner and `actionId: "legacy"`.
 The copy supplies storage IDs and epochs. A read matches a legacy edit by
