@@ -148,7 +148,7 @@ for (const client of Object.keys(formats)) test(`${client}: what the assistant f
     await asked(50, 'What grows in the garden?', [], 'Tomatoes and beans.');
     const [before, again] = await e.serve(async (call, instructions) => {
       // The second read is the one that the instructions of the server ask for when the first one has no answer.
-      assert.match(instructions, /call read_memory_context once more with types \["memory"\] and representation "representation-v2-dated"/u);
+      assert.match(instructions, /call it once more with types \["memory"\] and representation "representation-v2-dated"/u);
       const read = async args => JSON.stringify(await call('read_memory_context', { query, intent: 'current', ...args }));
       return [await read({ types: ['memory', 'card'] }), await read({ types: ['memory'], representation: 'representation-v2-dated' })];
     });
