@@ -1,10 +1,11 @@
 import { parseOptions, selectEndpoint, validEndpoint } from './options.mjs';
 export { validEndpoint } from './options.mjs';
 import { detectLanguage, translator } from './messages.mjs';
-import { dispatchClient, parseClient } from './codex.mjs';
+import { dispatchClient, parseClient, spawnClient } from './codex.mjs';
 import { terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
 import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { routeLocalMode, localStatus, writeLocalResume } from './local-mode.mjs';
+import { boundedJSON } from './local-descriptor.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
 import { setupDetected } from './clients.mjs';
 import { spawn } from 'node:child_process';
@@ -13,6 +14,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { release } from 'node:os';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import { SetupError, AuthError } from './errors.mjs';
 import { browserAuthorize, credentialCheck, collectToken, recordInstallation } from './auth.mjs';
 
@@ -29,7 +31,7 @@ const recoveryByKind = {
 const recoveryByKey = {
   authorization_credential_unavailable: 'recovery_reauthorize', credential_endpoint_unset: 'recovery_reauthorize',
   codex_lock: 'lock_retry', authorization_endpoint_conflict: 'conflict_retry', identity_conflict: 'conflict_retry',
-  tty_required: 'retry_setup', tty_confirmation_required: 'confirmation_retry',
+  tty_required: 'retry_setup', tty_confirmation_required: 'confirmation_retry', node_windows: 'retry_setup',
 };
 
 const installerVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -72,9 +74,9 @@ export async function ask(question, { secret = false, input = process.stdin, out
   }
 }
 
-function execute(command, args, { input, timeout = 120000, discard = false, signal, env } = {}) {
+function execute(command, args, { input, timeout = 120000, discard = false, signal, env, start = spawn } = {}) {
   return new Promise(resolve => {
-    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
+    const child = start(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     let stdout = '', stderr = '', error;
     const terminate = () => { child.kill(); setTimeout(() => child.kill('SIGKILL'), 1000).unref(); };
     const abort = () => { error = new AuthError('interrupted'); terminate(); };
@@ -104,7 +106,7 @@ export const localClaudeRunner = (run, env) => (args, input) => run(args, input,
 function runClaude(args, input, options) {
   // Never forward child output: MCP details, configure errors and even plugin
   // lists can contain credentials. Never put a token in argv or the environment.
-  return execute('claude', args, { input, ...options });
+  return execute('claude', args, { input, start: spawnClient, ...options });
 }
 
 function checked(result, args) {
@@ -257,6 +259,13 @@ export async function main(argv, {
       if (!coordinated && ['setup', 'status'].includes(selection.argv[0]))
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
+    // Can Cairn save with this Node? Opening any file tells: one that every Windows has, and one of setup's own.
+    if (process.platform === 'win32' && ['setup', 'status'].includes(selection.argv[0])) {
+      for (const path of [`${process.env.SystemRoot}\\System32\\cmd.exe`, fileURLToPath(new URL('../package.json', import.meta.url))]) {
+        try { await boundedJSON(path, 4 * 1024 * 1024); }
+        catch (error) { if (error.key === 'node_windows') throw error; }
+      }
+    }
     let desktopOnly = false;
     if (!coordinated && !disableLocalMode) {
       const runLocalClaude = localClaudeRunner(run, env);

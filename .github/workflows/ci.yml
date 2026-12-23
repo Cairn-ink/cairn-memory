@@ -130,6 +130,8 @@ jobs:
       # The POSIX suite runner is unsupported here. This focused native test
       # owns its scratch and never reads provider keys or makes model calls.
       - run: node --test packaging/test/build-command.test.mjs packaging/test/windows-preview.test.mjs
+      # Fake clients in a scratch folder; no network, keys or real home.
+      - run: node --test packages/setup/test/windows-client-launch.test.mjs
 
   live-evidence-offline:
     runs-on: ubuntu-latest

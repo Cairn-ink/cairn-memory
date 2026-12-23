@@ -5,7 +5,7 @@ import { constants, accessSync } from 'node:fs';
 import { lstat, mkdir, open, readFile, rename, rm, mkdtemp, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve, dirname, basename } from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { resolveCLI, qualifyBinary, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 import { readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
 import { setupInstalledCodex, installedStatus, controlCodex } from './codex-runtime.mjs';
@@ -32,6 +32,28 @@ export function availableClient(name) {
     try { accessSync(join(directory || '.', name + extension), constants.X_OK); return true; }
     catch { return false; }
   }));
+}
+
+// npm installs Claude Code and Codex on Windows as .cmd files, which only cmd.exe can start.
+export function spawnClient(name, args, options) {
+  if (process.platform !== 'win32') return spawn(name, args, options);
+  // Not installed: this fails like a missing program. The bare name would also be looked for in the current folder.
+  if (!availableClient(name)) return spawn(join(process.execPath, name), args, options);
+  // One line of fixed words: cmd.exe gives other characters a meaning of their own.
+  if (args.some(word => !/^[\w@./-]+$/u.test(word))) throw new Error('unsupported_argument');
+  const child = spawn([name, ...args].join(' '), { ...options, shell: true,
+    env: { ...options.env ?? process.env, NoDefaultCurrentDirectoryInExePath: '1' } });
+  const end = child.kill.bind(child);
+  child.kill = () => {
+    if (!child.pid || child.exitCode !== null || child.signalCode !== null) return false;
+    // Ending cmd.exe alone would leave the program that it started running.
+    const { status } = spawnSync(join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/taskkill.exe'),
+      ['/pid', String(child.pid), '/t', '/f'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+    // The program may live on and keep these open. Setup must not wait for it.
+    if (status !== 0) { end(); child.stdout?.destroy(); child.stderr?.destroy(); }
+    return true;
+  };
+  return child;
 }
 
 export async function dispatchClient(argv, context) {
@@ -92,7 +114,8 @@ export async function snapshot(path) {
   try {
     const stat = await lstat(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 ||
-        (process.getuid && stat.uid !== process.getuid()) || (stat.mode & 0o022)) throw new Error('unsafe_config');
+        // Windows has neither: every file that can be written there has mode 0666.
+        (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) throw new Error('unsafe_config');
     return { text: await readFile(path, 'utf8'), stat };
   } catch (error) {
     if (error.code === 'ENOENT') return { text: '', stat: null };
@@ -113,7 +136,7 @@ export async function privateWrite(path, text) {
 
 export function runCodex(args, { env = process.env, cwd, onChild } = {}) {
   return new Promise(resolveResult => {
-    const child = spawn('codex', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env, cwd });
+    const child = spawnClient('codex', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, env, cwd });
     let stdout = '', stderr = '', error, escalation;
     const stop = () => {
       child.kill();
@@ -406,11 +429,14 @@ export const codexEnvironmentCause = error => ['codex_tmpdir', 'codex_managed'].
 
 // Internal seams keep tests away from the system fallback and managed files.
 // A fresh attempt is selected for every probe, including post-write verification.
-export async function withCodexInspectionEnvironment({ env = process.env, fallbackParent = '/tmp',
+export async function withCodexInspectionEnvironment({ env = process.env, home = codexHome(env), fallbackParent = '/tmp',
   managedPaths = ['/etc/codex/config.toml', '/etc/codex/managed_config.toml'],
   platform = process.platform, plannedConfigPath } = {}, work = async () => {}) {
   const parents = [env.TMPDIR || tmpdir()];
   if (platform !== 'win32') parents.push(fallbackParent);
+  // Windows keeps temporary files in the user's own folder, below the very settings file that is inspected.
+  const resolved = path => platform === 'win32' ? realpath(path).catch(() => undefined) : undefined;
+  const inspected = await resolved(join(home, 'config.toml'));
   const seen = new Set();
   for (const parent of parents) {
     let attempt;
@@ -428,7 +454,7 @@ export async function withCodexInspectionEnvironment({ env = process.env, fallba
       for (let directory = neutral; ; directory = dirname(directory)) {
         const path = join(directory, '.codex/config.toml');
         if (path === plannedConfigPath) { usable = false; break; }
-        try { await lstat(path); usable = false; break; }
+        if (!inspected || await resolved(path) !== inspected) try { await lstat(path); usable = false; break; }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (directory === dirname(directory)) break;
       }
@@ -452,7 +478,7 @@ function launchOptionNames(transport) {
 }
 export async function inspectCodexServers({ home = codexHome(), env = process.env, includeLaunchOptions = false, ...inspection } = {}) {
   const before = await snapshot(join(home, 'config.toml'));
-  return withCodexInspectionEnvironment({ ...inspection, env }, async neutral => {
+  return withCodexInspectionEnvironment({ ...inspection, env, home }, async neutral => {
     const inspectionHome = join(neutral, 'user-file'); await mkdir(inspectionHome, { mode: 0o700 });
     if (before.stat) await privateWrite(join(inspectionHome, 'config.toml'), before.text);
     const path = env.PATH?.split(delimiter).map(directory => resolve(directory || '.')).join(delimiter);
