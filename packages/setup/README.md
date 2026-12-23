@@ -60,9 +60,9 @@ If you first opted out and Codex is still awaiting verification when you opt in,
 setup prepares capture without publishing hooks. Run `setup --local` again
 and follow the upgrade instructions. Saving still requires a supported format.
 
-Forgetting or correcting a memory hides what was said within 30 minutes before or
-after its save time, and in some cases the whole conversation. This can include
-unrelated text and miss other conversations about the same subject. To remove a
+Forgetting or correcting a memory hides the messages recorded within 30 minutes
+before or after its save time, and in some cases the whole conversation. This can
+include unrelated text and miss other conversations about the same subject. To remove a
 conversation, use the commands below. A fork or resume of a hidden conversation stays hidden.
 Codex forks aren't saved locally. New Claude Code sessions are captured from
 their first turn, including when the transcript appears after session start.
@@ -132,8 +132,10 @@ Known limits in this release:
 - From 0.6.8, Claude Code runs started by scripts or the Agent SDK (for example `claude -p`) are not saved. Interactive sessions keep being saved as before. In 0.6.6 and 0.6.7, these runs are still saved; to keep them out of the store on those versions, run `npx @cairn-ink/memory config --local-capture off --client claude`. This also stops saving interactive Claude Code sessions until you run `npx @cairn-ink/memory config --local-capture on --client claude`.
 - Deleting a conversation or forgetting a memory removes that text from Cairn's database at once, and it is never shown again; conversations a forget only hides stay saved until you delete them. Search never returns deleted text, but local search index files can keep word lists (and, with semantic search, vectors) from deleted items until background cleanup removes them. Cleanup runs only while Cairn is running, can take a while on a large store, and never covers index files for a search setup you no longer use. As with most databases, deleted text can also remain in unused file space until it is overwritten.
 - Recall that asks for sources or reasons can be refused (`source_unavailable`) after you forget or correct a memory, until the other memories that came from a conversation it hid are corrected or forgotten. This needs a model key and is unchanged from 0.6.7; ordinary recall keeps working.
+- The next two points are about the previous engine.
 - After you forget something, the conversation it came from and any resumed or forked copy of it (for example `claude --resume`) are not saved from then on. Any conversation that tries to save a message dated within 30 minutes of the forgotten message is not saved from then on either, including one you start right after the forget. To resume saving, start a new conversation more than 30 minutes after the forgotten message was written.
 - After any local forget, correct, conversation delete or Episode forget, conversations whose message times are unknown are hidden from Raw search, and a conversation that saves a message without a time is not saved from then on, including new conversations. Memories are kept. Claude Code and Codex normally record message times, so this only affects messages whose transcript entry has no timestamp.
+- On the current engine, the conversation keeps being saved after a forget. Messages recorded within 30 minutes of when the forgotten or corrected memory was saved stay hidden, including ones that arrive later. Messages without a recorded time are not hidden.
 - When capture resumes after being turned off, Cairn reads up to the last 4 KiB of the conversation file, and for Codex up to the first 4 KiB to find its session header; some of those bytes may have been written while capture was off. They are used only to identify the session and check the file wasn't replaced, never saved or sent.
 
 Going back to 0.6.5: an **attested base-33 store with card lineage revision 1**
@@ -182,7 +184,7 @@ Codex 請到 `/hooks` 核准新增的 hooks。裝好 hooks 後，擷取會等到
 安裝程式只會準備擷取，不會寫入 hooks。請重跑 `setup --local` 並依照提示升級。
 儲存對話仍需要支援的格式。
 
-忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內說的話，有時會隱藏整段對話。
+忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話。
 這可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
 隱藏對話的分支或續接仍會保持隱藏。Codex 分支對話不會存進本機。
 Claude Code 新對話從第一輪開始保存，包含逐字稿在 session start 之後才建立的情況。
@@ -244,8 +246,10 @@ Codex 的 hooks 核准提示。升級前，執行 `--no-capture` 或
 - 從 0.6.8 起，由腳本或 Agent SDK 啟動的 Claude Code 執行（例如 `claude -p`）不會被保存，互動對話仍照常保存。0.6.6 與 0.6.7 仍會保存這些執行；使用這兩個版本時，可以執行 `npx @cairn-ink/memory config --local-capture off --client claude`，避免它們存進來。這也會停止保存互動式 Claude Code 對話，直到你執行 `npx @cairn-ink/memory config --local-capture on --client claude`。
 - 刪除對話或忘記記憶時，那段文字會立刻從 Cairn 的資料庫移除，之後不會再出現；只是因「忘記」而隱藏的對話仍然保存著，要刪除才會移除。搜尋不會回傳被刪除的文字，但本機搜尋索引檔可能還留著被刪內容的詞彙清單（開啟語意搜尋時還有向量），要等背景清理移除。清理只在 Cairn 執行時進行，資料多時可能要一段時間，而不再使用的搜尋設定留下的索引檔不會被清理。和多數資料庫一樣，刪掉的文字也可能留在檔案未使用的空間，直到被覆寫。
 - 忘記或更正記憶之後，要求附上來源或理由的回想可能被拒絕（`source_unavailable`），直到被隱藏對話所產生的其他記憶都被更正或忘記為止。這需要設定模型金鑰，行為和 0.6.7 相同；一般回想照常可用。
+- 下面兩點說的是前一版引擎。
 - 忘記某些內容之後，它原本所在的對話，以及這個對話被接續或分支出的副本（例如 `claude --resume`），從那之後都不會被保存。任何對話只要有訊息的時間落在被忘記訊息前後 30 分鐘內，從那之後也不會被保存，包括忘記之後馬上開的新對話。要恢復保存，請在被忘記的那則訊息寫下 30 分鐘之後再開新對話。
 - 在本機忘記、更正、刪除對話或忘記 Episode 之後，訊息時間不明的對話會從 Raw 搜尋中隱藏，而且從那之後，只要對話裡有沒有時間的訊息，整段對話就不會被保存，新對話也一樣。記憶會保留。Claude Code 和 Codex 平常都會記錄訊息時間，所以這只影響逐字稿裡沒有時間戳記的訊息。
+- 在新版引擎上，忘記之後那段對話照常保存。被忘記或更正的記憶，它保存時間前後 30 分鐘內的訊息會一直隱藏，之後才送到的也一樣。沒有記錄時間的訊息不會被隱藏。
 - 從關閉狀態恢復擷取時，Cairn 會讀取對話檔最後至多 4 KiB，Codex 還會讀取開頭至多 4 KiB 來找出 session 標頭；其中一部分可能是關閉期間寫入的。這些位元組只用來辨識 session、確認檔案沒有被替換，不會保存或送出。
 
 降回 0.6.5 時，若 0.6.6 已在開啟 Raw 的情況下開過

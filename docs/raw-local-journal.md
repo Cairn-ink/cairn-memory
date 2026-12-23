@@ -40,10 +40,10 @@ cursor and publications without changing canonical Raw or permanent denials.
 See the [Raw search interface](plans/raw-search-interface.md) for limits and
 older-engine compatibility.
 
-Local forget and correct hide whole source conversations from both current and
-history Raw search. Each operation snapshots the old receipts inside its write
-transaction and records permanent windows of **30 minutes before and after each
-receipt's creation time**. With no receipts, the memory's created and updated
+This part is about the previous engine. Local forget and correct hide whole source
+conversations from both current and history Raw search. Each operation snapshots the
+old receipts inside its write transaction and records permanent windows of
+**30 minutes before and after each receipt's creation time**. With no receipts, the memory's created and updated
 times anchor the windows. If any receipt clock is invalid, every valid receipt
 clock and both valid memory clocks anchor windows; an invalid clock never
 prevents forgetting when another anchor exists. Only a complete lack of valid
