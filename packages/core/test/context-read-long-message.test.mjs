@@ -34,7 +34,12 @@ async function read(query, messages, unitsPerMs = Infinity) {
     },
   };
   const service = createMemoryService({ ...deps, storage, clock: { ...deps.clock, nowMs: () => 1, monotonicMs: () => time },
-    contextReadCounter: { count(text) { counted += text.length; time += text.length / unitsPerMs; return tokens(text); } }, contextReadFormat: format });
+    contextReadCounter: { count(text) {
+      assert.ok(text.isWellFormed());
+      counted += text.length;
+      time += text.length / unitsPerMs;
+      return tokens(text);
+    } }, contextReadFormat: format });
   const { assembly, diagnostics } = await service.readContext(readSet, { ...input, query, raw: true, semantic: false,
     representation: "representation-v2-dated" });
   return { items: assembly.items, raw: diagnostics.coverage.raw, time, counted };
@@ -49,9 +54,41 @@ test("long Chinese messages that repeat the words of a question are read within 
   assert.ok(time < 500, String(time));
 });
 
-test("the excerpt of a long message is where most words of the question are", async () => {
-  const common = "天氣很好。".repeat(400), fact = "天氣預報說颱風星期三登陸花蓮。";
-  for (const text of [common + fact, fact + common, common + fact + common]) {
+/** How many different words of the question a text holds, and how often. @param {string} query @param {string} body */
+function found(query, body) {
+  const terms = new Set(tokenizeT1(query)), held = tokenizeT1(body).filter(term => terms.has(term));
+  return { words: new Set(held).size, matches: held.length };
+}
+
+/** The best excerpt a slow search finds: it measures the text from each match on, and from 160 characters before it. */
+function exact(query, text) {
+  const terms = new Set(tokenizeT1(query)), starts = new Set([0]);
+  for (const { 0: word, index } of text.matchAll(/\p{Script=Han}|[\p{L}\p{N}]+/gu)) {
+    const probe = /\p{Script=Han}/u.test(word) ? text.slice(index, index + 4) : word;
+    if (tokenizeT1(probe).some(term => terms.has(term))) for (const start of [Math.max(0, index - 160), index]) starts.add(start);
+  }
+  let best;
+  for (let start of starts) {
+    if (/[\uDC00-\uDFFF]/u.test(text[start])) start++;
+    let end = start, over = Math.min(text.length, start + 1600) + 1;
+    while (over - end > 1) {
+      const middle = (end + over) >> 1;
+      if (tokens(text.slice(start, middle)) <= 200) end = middle;
+      else over = middle;
+    }
+    if (/[\uD800-\uDBFF]/u.test(text[end - 1])) end--;
+    const body = text.slice(start, end), { words, matches } = found(query, body), score = words * 10000 + matches;
+    if (!best || score > best.score || (score === best.score && start < best.start)) best = { start, body, score, words, matches };
+  }
+  return { ...best, starts: starts.size };
+}
+
+/** @param {number} state */
+const picker = state => list => list[((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 8) % list.length];
+
+test("one place with all words of the question wins over many places with one of them", async () => {
+  const often = "天氣，".repeat(400), other = "我們去港口看船。".repeat(60), fact = "天氣預報說颱風星期三登陸花蓮。";
+  for (const text of [often + other + fact, fact + other + often, often + other + fact + other + often]) {
     const { items } = await read("天氣預報說颱風哪一天登陸花蓮？", [text]);
     assert.equal(items.length, 1);
     assert.ok(items[0].body.includes(fact), String(text.indexOf(fact)));
@@ -60,50 +97,79 @@ test("the excerpt of a long message is where most words of the question are", as
   }
 });
 
-test("with one word to find, the excerpt is where it comes most often", async () => {
-  const apart = ("The ferry left. " + "The harbor was quiet that day. ".repeat(12)).repeat(40), row = "ferry times: " + "ferry, ".repeat(30);
+test("with one word to find, the excerpt is where it comes most often, with some of the text before it", async () => {
+  const apart = ("The ferry left. " + "The harbor was quiet that day. ".repeat(12)).repeat(40);
+  const row = "These are the hours of departure for this week and the next one: " + "ferry, ".repeat(30);
   for (const text of [apart + row, row + apart, apart + row + apart]) {
     const [item] = (await read("ferry", [text])).items;
-    assert.ok(item.body.split("ferry").length > 30, item.body);
+    assert.ok(found("ferry", item.body).matches >= 30, item.body);
+    assert.match(item.body, /These are the hours of departure/u);
   }
 });
 
-test("a word is not lost where plain text meets a table, or behind a row of emoji", async () => {
-  // Both words fit in one excerpt only from the first character on.
-  const [table] = (await read("harbor ferry", ["Harbor. " + "The boat was late. ".repeat(39) + "Ferry 1: 09:15\n".repeat(30)])).items;
-  assert.match(table.body, /^Harbor.*Ferry 1/su);
-  assert.ok(tokens(table.body) <= 200);
-  // Every excerpt that starts before the first match ends before it too.
-  const [emoji] = (await read("ferry", [" ".repeat(45) + "🦉".repeat(90) + "ferry ".repeat(20) + "north ".repeat(150)])).items;
-  assert.match(emoji.body, /^ferry ferry/u);
+test("a message that fits is given whole", async () => {
+  // Words this long are cut by the short steps, so the estimate says that the message does not fit.
+  const text = "Notes of the day. " + ("a".repeat(60) + " ").repeat(17) + "🦉".repeat(52) + " ferry".repeat(20);
+  assert.ok(tokens(text) <= 200);
+  assert.deepEqual((await read("ferry", [text])).items.map(item => item.body), [text]);
+});
+
+test("a message without any whole word of the question gives its beginning", async () => {
+  const [item] = (await read("ferr", ["ferryboat港 leaves early. ".repeat(80)])).items;
+  assert.match(item.body, /^ferryboat港 leaves early\./u);
+});
+
+test("the excerpt of a message with many matches holds as much as the best one", async () => {
+  const boat = "The boat was late. ", table = "Harbor. " + boat.repeat(39) + "Ferry 1: 09:15\n".repeat(30);
+  /** @type {[string, string][]} */
+  const texts = [
+    // Both words fit in one excerpt only from the first character on.
+    ["harbor ferry", table],
+    // The same two words come many times just too far from each other before that.
+    ["harbor ferry", ("Harbor. " + boat.repeat(40) + "Ferry. " + boat.repeat(40)).repeat(8) + table],
+    // The best place is next to text that needs many tokens.
+    ["ferry", "ferry " + boat.repeat(35) + "The " + "船舶".repeat(80) + "ferry ".repeat(25) + "north ".repeat(150)],
+    ["ferry", " ".repeat(45) + "🦉".repeat(66) + "ferry ".repeat(20) + "north ".repeat(150)],
+  ];
+  const pick = picker(52417), many = (text, ...times) => text.repeat(pick(times));
+  const words = ["harbor", "ferry", "港口", "航線", "記憶", "保存"];
+  while (texts.length < 64) {
+    const query = [pick(words), pick(words), pick(words)].join(" ");
+    const text = Array.from({ length: pick([4, 8, 12]) }, () => pick([many(boat, 3, 20, 45), many("船舶", 10, 90), many("🦉", 5, 60),
+      many("09:15 | 0x7f3a | north/7?x=31\n", 2, 15), " ".repeat(pick([1, 150])), many("我們去看船，回來再說。", 4, 20), many("international ", 10, 80)]) +
+      " " + many(pick(words) + " ", 1, 2, 3, 25)).join("");
+    if (exact(query, text).starts > 32) texts.push([query, text]);
+  }
+  let share = 0;
+  for (const [query, text] of texts) {
+    const best = exact(query, text), [item] = (await read(query, [text])).items, { words, matches } = found(query, item.body);
+    assert.ok(text.includes(item.body) && tokens(item.body) <= 200);
+    assert.equal(words, best.words, query + ": " + text);
+    assert.ok(matches >= 0.6 * best.matches, `${matches} of ${best.matches}, ${query}: ${text}`);
+    share += matches / best.matches / texts.length;
+  }
+  assert.ok(share > 0.998, String(share));
 });
 
 test("matches at the end of a long message do not make Cairn count all of it", async () => {
-  const { items, counted } = await read("ferry", ["international ".repeat(1400) + "ferry ".repeat(20)]);
+  const text = "international ".repeat(1400) + "ferry ".repeat(20);
+  const { items, counted } = await read("ferry", [text]);
   assert.match(items[0].body, /ferry $/u);
-  assert.ok(counted < 5000, String(counted));
+  assert.ok(counted < text.length / 2, String(counted));
+  // The slow search sees a Chinese word behind a Latin one as one word, so it finds few places here.
+  const mixed = "international ".repeat(120) + "Cairn的記憶會保存在本機。".repeat(1200) + "international ".repeat(14) + "記憶。 ".repeat(16);
+  assert.ok((await read("記憶", [mixed])).counted < mixed.length / 2);
 });
 
 test("a message with few matches is cut as before: the exact best of all windows", async () => {
-  let state = 73195;
-  const pick = list => list[((state = (Math.imul(state, 1664525) + 1013904223) >>> 0) >>> 8) % list.length];
-  const terms = new Set(["harbor", "ferry", "cedar"]);
-  for (let i = 0; i < 24; i++) {
-    const text = Array.from({ length: 500 }, (_, at) => at % 40 === 7 ? pick([...terms]) : pick(["a", "north", "of", "stone"])).join(" ");
-    const starts = new Set([0]);
-    for (const { 0: word, index } of text.matchAll(/[a-z]+/gu)) {
-      if (terms.has(word)) for (const start of [Math.max(0, index - 160), index]) starts.add(start);
-    }
-    assert.ok(starts.size <= 32);
-    let best;
-    for (const start of starts) {
-      let end = Math.min(text.length, start + 1600);
-      while (tokens(text.slice(start, end)) > 200) end--;
-      const found = tokenizeT1(text.slice(start, end)).filter(term => terms.has(term));
-      const score = new Set(found).size * 10000 + found.length;
-      if (!best || score > best.score || (score === best.score && start < best.start)) best = { start, end, score };
-    }
-    const { items } = await read("harbor ferry cedar", [text]);
-    assert.deepEqual(items.map(item => item.body), [text.slice(best.start, best.end)]);
+  const pick = picker(73195), terms = ["harbor", "ferry", "cedar"];
+  const texts = Array.from({ length: 24 }, () =>
+    Array.from({ length: 500 }, (_, at) => at % 40 === 7 ? pick(terms) : pick(["a", "north", "of", "stone"])).join(" "));
+  // Also where that search counts a word that the end of its excerpt, after 1,600 characters, cuts out of a longer one.
+  texts.push("ferry ".repeat(3) + "international ".repeat(112) + "morning harboring " + "international ".repeat(100) + "ferry ".repeat(4));
+  for (const text of texts) {
+    const { starts, body } = exact("harbor ferry cedar", text);
+    assert.ok(starts <= 32);
+    assert.deepEqual((await read("harbor ferry cedar", [text])).items.map(item => item.body), [body]);
   }
 });
