@@ -55,6 +55,7 @@ const script = at('script'); mkdirSync(script); copyFileSync(process.execPath, j
 writeFileSync(join(script, 'exec'), "const [file, ...args] = JSON.parse(process.env.STARTS);\nrequire('node:child_process').spawn(file, args, { cwd: process.env.STARTS_IN, stdio: 'inherit' }).on('close', code => process.exit(code ?? 1));\n");
 const scripted = command => [join(script, 'codex'), ['exec'], { STARTS: JSON.stringify(command), STARTS_IN: work }];
 
+const hookTimes = [];
 // What the editor extension does: the same arguments, variable and client name, one server for a conversation.
 async function server(program, work_, { byScript = false } = {}) {
   const command = [program, '-c', 'features.code_mode_host=true', '-c', 'features.windows_sandbox_service=true', 'app-server', '--analytics-default-enabled'];
@@ -63,7 +64,7 @@ async function server(program, work_, { byScript = false } = {}) {
     { cwd: byScript ? script : work, stdio: ['pipe', 'pipe', 'ignore'], env: { ...env, ...extra, RUST_LOG: 'warn', CODEX_INTERNAL_ORIGINATOR_OVERRIDE: 'codex_vscode' } });
   const pending = new Map(), notes = [], exit = new Promise(done => child.once('close', done)); let next = 0, buffer = '';
   child.on('error', () => {});
-  child.stdout.on('data', part => { buffer += part; for (let n; (n = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(n + 1)) { const row = JSON.parse(buffer.slice(0, n)); if (pending.has(row.id)) { pending.get(row.id)(row); pending.delete(row.id); } else notes.push(row); } });
+  child.stdout.on('data', part => { buffer += part; for (let n; (n = buffer.indexOf('\n')) >= 0; buffer = buffer.slice(n + 1)) { const row = JSON.parse(buffer.slice(0, n)); if (pending.has(row.id)) { pending.get(row.id)(row); pending.delete(row.id); } else { notes.push(row); if (row.method === 'hook/completed') hookTimes.push([row.params.run?.eventName, row.params.run?.status, Number(row.params.run?.durationMs)]); } } });
   const call = (method, params) => new Promise((done, fail) => { const id = ++next, timer = setTimeout(() => fail(new Error('no answer: ' + method)), 60000);
     pending.set(id, row => { clearTimeout(timer); row.error ? fail(new Error(method + ' ' + JSON.stringify(row.error))) : done(row.result); }); child.stdin.write(JSON.stringify({ id, method, params }) + '\n'); });
   const wait = async (method, match) => { for (const end = Date.now() + 90000; Date.now() < end; await sleep(20)) { const i = notes.findIndex(note => note.method === method && match(note.params)); if (i >= 0) return notes.splice(i, 1)[0].params; } throw new Error('no notification: ' + method); };
@@ -254,6 +255,23 @@ if (process.env.PROBE_CUT) {
     break;
   }
   process.exit(0);
+}
+if (process.env.PROBE_TIME) {
+  // How long the hooks take, and the look at the running programs alone. Every hook of every turn, through the editor's server.
+  const count = Number(process.env.PROBE_TIME), native = process.env.PROBE_NATIVE, many = Array.from({ length: count }, () => true);
+  const tell = (label, all) => { const row = all.toSorted((a, b) => a - b), at = share => row[Math.min(row.length - 1, Math.ceil(row.length * share) - 1)]; console.log(`TIME ${label}: ${row.length} times, middle ${at(.5)} ms, 95 % within ${at(.95)} ms, longest ${row.at(-1)} ms`); };
+  await check('the first conversation', null, () => talk(1, ['--no-daemon'], { program: native }));
+  for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+  symlinkSync(native, join(bin, 'cx'));
+  await check('the program through a link with another name, cx', null, () => talk(1, ['--no-daemon'], { program: join(bin, 'cx') }));
+  console.log('STATUS after cx ' + (await status()).slice(0, 1500));
+  hookTimes.length = 0; await check(`${count} turns in the editor`, many, () => editor(native, count));
+  for (const event of new Set(hookTimes.map(([name]) => name))) tell(event + ' ' + [...new Set(hookTimes.filter(([name]) => name === event).map(([, state]) => state))].join('/'), hookTimes.filter(([name]) => name === event).map(([, , ms]) => ms));
+  const { runtime } = JSON.parse(readFileSync(join(codexHome, 'cairn/installation.json'), 'utf8')), told = at('look.jsonl');
+  writeFileSync(join(codexHome, 'hooks.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', timeout: 30, command: [process.execPath, join(here, 'look-time.mjs'), join(runtime, 'integrations/codex/qualification.mjs'), told].map(value => `'${value.replaceAll("'", "'\\''")}'`).join(' ') }] }] } }), { mode: 0o600 });
+  await approve(native); await check(`${count} turns, only the look`, many.map(() => false), () => editor(native, count));
+  const looks = readFileSync(told, 'utf8').trim().split('\n').map(line => JSON.parse(line)); tell(`the look alone, found ${looks.filter(([, found]) => found).length}`, looks.map(([ms]) => ms));
+  writeFileSync(out, JSON.stringify(report, null, 2)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
 // The first conversation starts Codex's background server, whose program has to pass its check first.
 await check('the very first conversation', null, () => talk(2));

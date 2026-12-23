@@ -1,10 +1,10 @@
 name: mac codex end to end
 # Three branches, so that the few macOS machines are only asked for when the rest is right. The fourth, cut, is one case alone.
-# The fifth, next, only goes from the release before this one to this one.
+# The fifth, next, only goes from the release before this one to this one. The sixth, time, measures how long the hooks take.
 # The build refuses a temporary folder behind a link, which is what macOS has: it gets another one.
 on:
   push:
-    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple, ci/mac-codex-cut, ci/mac-codex-next]
+    branches: [ci/mac-codex-linux, ci/mac-codex-mac, ci/mac-codex-apple, ci/mac-codex-cut, ci/mac-codex-next, ci/mac-codex-time]
 permissions:
   contents: read
 concurrency:
@@ -169,10 +169,11 @@ jobs:
       fail-fast: false
       max-parallel: ${{ github.ref_name == 'ci/mac-codex-linux' && 3 || 1 }}
       matrix:
-        os: ${{ fromJSON((github.ref_name == 'ci/mac-codex-linux' || github.ref_name == 'ci/mac-codex-cut') && '["ubuntu-latest"]' || (github.ref_name == 'ci/mac-codex-mac' || github.ref_name == 'ci/mac-codex-next') && '["macos-15-intel"]' || '["macos-latest"]') }}
-        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-cut' && '["local"]' || github.ref_name == 'ci/mac-codex-linux' && '["local", "upgrade", "next", "cloud"]' || github.ref_name == 'ci/mac-codex-next' && '["next", "once-next"]' || '["next", "cloud-next", "local", "upgrade", "cloud"]') }}
+        os: ${{ fromJSON(github.ref_name == 'ci/mac-codex-time' && '["macos-15-intel", "macos-15"]' || (github.ref_name == 'ci/mac-codex-linux' || github.ref_name == 'ci/mac-codex-cut') && '["ubuntu-latest"]' || (github.ref_name == 'ci/mac-codex-mac' || github.ref_name == 'ci/mac-codex-next') && '["macos-15-intel"]' || '["macos-latest"]') }}
+        mode: ${{ fromJSON(github.ref_name == 'ci/mac-codex-time' && '["cloud"]' || github.ref_name == 'ci/mac-codex-cut' && '["local"]' || github.ref_name == 'ci/mac-codex-linux' && '["local", "upgrade", "next", "cloud"]' || github.ref_name == 'ci/mac-codex-next' && '["next", "once-next"]' || '["next", "cloud-next", "local", "upgrade", "cloud"]') }}
     env:
       # A terminal that is closed so many seconds after the answer, while the reply is being saved.
+      PROBE_TIME: ${{ github.ref_name == 'ci/mac-codex-time' && '25' || '' }}
       PROBE_CUT: ${{ github.ref_name == 'ci/mac-codex-cut' && '0.4,0.8,1.2,1.6,2,2.5,3' || '' }}
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
