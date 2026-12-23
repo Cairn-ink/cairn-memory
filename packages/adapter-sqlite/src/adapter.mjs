@@ -28,7 +28,8 @@ import { createSuppressionStore, sessionHasher } from "./suppressions.mjs";
 import { clearCardPlacement } from "./topic-card-placement.mjs";
 import { createTopicStore } from "./topics.mjs";
 
-/** @import { CallOptions, ContextReadSet } from "@cairn-ink/core/ports" */
+/** @import { CallOptions, ContextReadSet, Scope } from "@cairn-ink/core/ports" */
+/** @import { Connection, Port } from "./storage-values.mjs" */
 /** @typedef {{ now?: () => number, monotonicMs?: () => number, legacyInspectPlacements?: boolean,
  * capabilities?: { contextRead?: boolean, contextRawRead?: boolean, placement?: boolean, documentCards?: boolean,
  * supersession?: boolean, conflictEdges?: boolean, semanticRetrieval?: boolean } } & import("./topics.mjs").TopicOptions & import("./migrate/capture-controls.mjs").CaptureOptions} Options */
@@ -61,10 +62,12 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     embeddingRequiredOnInsert: false, receiptAttachAdvancesRevision: true, proceduralTags: true });
   if (flags.contextRawRead && !flags.contextRead) throw new CoreError("capability_unavailable");
   const hashSessionKey = sessionHasher(sessionHashKey, legacyRawHashing);
-  /** @type {typeof cards.eraseWithheldSourceVectors | undefined} */
-  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner, textScope) => {
-    cards.eraseWithheldSourceVectors(db, owner, textScope);
-    cardVector?.clear();
+  /** @type {((db: Connection, owner: string, textScope?: Scope, atOnce?: boolean) => void) | undefined} */
+  const eraseWithheldSourceVectors = supportsCardVectors ? (db, owner, textScope, atOnce) => {
+    index.checkHiding(db, (db, textScopes) => {
+      cards.eraseWithheldSourceVectors(db, owner, textScopes);
+      cardVector?.clear();
+    }, textScope, atOnce);
   } : undefined;
   const migratedRaw = legacyRawHashing ?
     createMigratedRawPolicy(sessionHashKey, hashSessionKey, controls?.evidence.localRawPrivacy === true,
@@ -77,14 +80,20 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const scrubTitles = createTitleScrubber(visibility);
   const cardVisibility = createCardVisibility(hashSessionKey, receiptReadSafety, visibility, migratedRaw, captureControls);
   // Privacy operations continue to cover disk-resident cards when the port is disabled.
-  const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement, supportsCardVectors,
+  const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, monotonicMs, clearCardPlacement, supportsCardVectors,
     migratedRaw && hashSessionKey, () => cardVector?.clear(), amendmentSourceCheck(hashSessionKey), assertCaptureCardSources);
   const documentCards = flags.documentCards ? handleWriteRejections(
     /** @type {Required<typeof cards.store>} */ (cards.store),
     ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale",
       ...(supportsCardVectors ? /** @type {const} */ (["putEmbedding"]) : [])]) : undefined;
   const loadCards = documentCards && cards.visibilityInputs;
-  const cardVector = supportsCardVectors && flags.contextRead && loadCards ? createContextCardVector(port, loadCards, monotonicMs) : undefined;
+  // A write that reads the stored card vectors gets them after the check that it owes.
+  /** @type {Port} */
+  const vectorPort = (tx, owner, options, body) => port(tx, owner, options, db => {
+    index.settleHiding(db, tx);
+    return body(db);
+  });
+  const cardVector = supportsCardVectors && flags.contextRead && loadCards ? createContextCardVector(vectorPort, loadCards, monotonicMs) : undefined;
   const placement = flags.placement ? handleWriteRejections(createTopicStore(port, index, visibility, now ?? Date.now, topicOptions,
     controls !== undefined, flags.documentCards ? cardVisibility : undefined),
     ["applyRegroup", "applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;
@@ -92,7 +101,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const supersession = flags.supersession ? handleWriteRejections(relations.supersession, ["record", "markHistorical", "restore"]) : undefined;
   const conflicts = flags.conflictEdges ? handleWriteRejections(relations.conflicts, ["insert", "invalidate"]) : undefined;
   const { raw, counters } = createRawStore(port, hashSessionKey, lineage, index, migratedRaw, captureControls, scrubTitles,
-    cards.purgeSources, flags.documentCards, eraseWithheldSourceVectors);
+    cards.purgeSources, flags.documentCards, eraseWithheldSourceVectors, supportsCardVectors ? cards.checkCardVectors : undefined);
   const { reads, visibleRawRows } = createRawReads(port, hashSessionKey, sessionHashKey, migratedRaw, captureControls);
   // Keep migrated evidence readable by inspect even for hosts that have not
   // enabled the optional placement and relation mutation ports.
@@ -120,7 +129,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     durableSourceDenials: true,
     uow: { run: index.run },
     capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, keys, now, migratedRaw, captureControls,
-      preserveArrivalRefusal, eraseWithheldSourceVectors),
+      preserveArrivalRefusal),
     memories: createMemoryStore(port, hashSessionKey, index, receiptReadSafety, scrubTitles, cards.purgeErasedMemory,
       cardVisibility.recordReceiptWithdrawals, eraseWithheldSourceVectors),
     ...(placement && { placement }),

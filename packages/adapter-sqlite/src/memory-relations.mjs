@@ -110,6 +110,8 @@ export function createRelationStores(port, index, visibility) {
         if (!row) return { outcome: "not_found" };
         if (row.revision !== expectedRevision) return { outcome: "conflict" };
         if (!row.historical) return { outcome: "unchanged", revision: expectedRevision };
+        // A memory that is out of date hides the messages that it cites.
+        index.settleHiding(db, tx);
         db.prepare(`DELETE FROM cairn_supersessions WHERE ${exactScope} AND previous_id = ?`).run(...keys, id);
         db.prepare(`UPDATE cairn_memories SET historical = 0, revision = revision + 1, updated_at_us = ?
           WHERE ${LIVE_SCOPE} AND id = ?`).run(updatedAtUs, ...keys, id);
