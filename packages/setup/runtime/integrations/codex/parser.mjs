@@ -10,6 +10,10 @@ export const QUALIFIED_CREATORS = Object.freeze([
   '0.166.0', '0.167.0', '0.167.1', '0.167.2', '0.168.0', '0.169.0', '0.169.1',
   '0.170.0', '0.171.0', '0.172.0', '0.173.0', '0.174.0', '0.175.0', '0.176.0',
   '0.176.1', '0.177.0', '0.177.1', '0.177.3', '0.177.4', '0.178.0', '0.179.0', '0.180.0-alpha.28',
+  // Test builds that the VS Code extension carried.
+  '0.171.0-alpha.13', '0.171.0-alpha.13.2', '0.173.0-alpha.4.1', '0.174.0-alpha.17',
+  '0.176.0-alpha.10', '0.177.0-alpha.2.1', '0.178.0-alpha.5', '0.179.0-alpha.5.1',
+  '0.180.0-alpha.5',
 ]);
 export const MAX_READ = 1048576, MAX_LINE = 262144;
 const tops = new Set(['session_meta','response_item','inter_agent_communication',

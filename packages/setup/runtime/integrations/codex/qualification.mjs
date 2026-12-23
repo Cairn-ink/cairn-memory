@@ -15,9 +15,8 @@ function sort(value) {
   return value && typeof value==='object' ? Object.fromEntries(Object.keys(value).sort().map(key=>[key,sort(value[key])])) : value;
 }
 export const fingerprint = evidence => sha(canonical(evidence));
-// Native 0.160.1–0.179.0 and 0.180.0-alpha.28, with transitive $refs and the section 18
-// marker profile. Equal snapshots share an entry; versions do not grant access.
-// Refreshing this registry also invalidates old qualified AND changed verdicts.
+// Native 0.160.1–0.179.0 and test builds up to 0.180.0-alpha.28; transitive $refs, section 18 markers.
+// Equal snapshots share an entry; versions grant no access. A change voids old qualified AND changed verdicts.
 export const KNOWN_FORMATS = Object.freeze([
   '6325ee9b3e97378b2ddfbb5a8a763e89f183df78850b74a702570c1fd364ce71',
   'f3ea8d1075a12ed48be85664d221d146f02423a90cfeb0ebcbbd8fd0e42cc01d',
@@ -31,6 +30,7 @@ export const KNOWN_FORMATS = Object.freeze([
   'ae54cfdbb4c2bd7076782d45c9e305779d0717b55cd7143982baf1a34112d4d4',
   '01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c',
   '1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656',
+  '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
 export const validVersion = value => typeof value==='string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/u.test(value) && value.length<=100;
