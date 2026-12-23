@@ -31,7 +31,8 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
 /** @typedef {(row: any, owner: string) => PreparedVisibilityFact} VisibilityFactReader */
 /** @typedef {{ textOnly?: boolean, rawSpans?: boolean, source?: Pick<CaptureKey, "scope" | "client" | "sessionId">,
- * legacyOnly?: boolean, allowPendingLegacy?: boolean, limit?: number }} VisibilityFactOptions */
+ * legacyOnly?: boolean, allowPendingLegacy?: boolean, limit?: number, vectors?: boolean }} VisibilityFactOptions
+ * vectors: false leaves out the vector of every text fact, for a caller that only compares texts. */
 
 const SHA256 = /^(?:sha256:)?[0-9a-f]{64}$/u;
 // With more forgotten vectors than this, a read-only row check reads brief facts: without vectors and shingles. The
@@ -341,13 +342,13 @@ export async function readReceiptSpanFacts(query, owner, ids) {
 export function visibilityFactsSql({
   textOnly = "false", legacyOnly = "false", limit = "NULL", allowPendingLegacy = "false", rawSpans = "false",
   hasSource = "false", namespace = "NULL", client = "NULL", sessionId = "NULL", rowEvidence = false, forgetOnly = false,
-  brief = false, selected = false,
+  brief = false, selected = false, vectors = true,
 } = {}) {
   const forget = forgetOnly ? "\n      AND kind = 'text' AND origin = 'forget'" : "";
   const only = (/** @type {string} */ ids) => selected ? ` AND ${ids}` : "";
   const many = "(SELECT many FROM vectors)";
   // Concatenation returns the stored body as is, read once for all the expressions over it.
-  const liveFacts = `SELECT false AS legacy, false AS pending, ${rowEvidence ? coreColumns("body || '{}'::jsonb AS body") : CORE_VISIBILITY_COLUMNS}
+  const liveFacts = `SELECT false AS legacy, false AS pending, ${rowEvidence ? coreColumns("body || '{}'::jsonb AS body") : vectors ? CORE_VISIBILITY_COLUMNS : coreColumns("body #- '{text,embedding}' AS body")}
     FROM core_suppression_facts WHERE user_id = $1${only("fact_id = ANY($2::text[])")}
       AND (kind IN ('identity', 'text', 'session', 'window') OR (${rawSpans} AND kind = 'rawSpan'))
       AND (NOT ${textOnly} OR kind = 'text') AND NOT ${legacyOnly}${forget}
@@ -364,7 +365,7 @@ export function visibilityFactsSql({
       'start_ms', floor(EXTRACT(EPOCH FROM window_start) * 1000),
       'end_ms', ceil(EXTRACT(EPOCH FROM window_end) * 1000),
       'text_hash', text_hash, 'text_hmac', text_hmac, 'key_id', key_id,
-      'embedding', ${brief ? `CASE WHEN embedding IS NULL THEN NULL WHEN ${many} THEN 'true'::jsonb ELSE to_jsonb(embedding::text) END` : "embedding::text"},
+      'embedding', ${brief ? `CASE WHEN embedding IS NULL THEN NULL WHEN ${many} THEN 'true'::jsonb ELSE to_jsonb(embedding::text) END` : vectors ? "embedding::text" : "NULL::text"},
       'redaction_version', redaction_version, 'shingles', ${brief ? `CASE WHEN ${many} THEN NULL ELSE shingles END` : "shingles"}),
     ${CREATED_AT_US}::text, NULL, NULL, NULL, NULL
     FROM suppressions WHERE user_id = $1${only("id = ANY($3::text[])")}
@@ -508,16 +509,17 @@ export function visibilityFactReader(tx, run, mode) {
   return rows ? rowReader(reader) : reader;
 }
 
-const filteredVisibilityFactsSql = visibilityFactsSql({
+const filteredVisibilityFactsSql = (/** @type {boolean} */ vectors) => visibilityFactsSql({
   textOnly: "$2::boolean", legacyOnly: "$3::boolean", limit: "$4", allowPendingLegacy: "$5::boolean",
-  hasSource: "$6::boolean", namespace: "$7", client: "$8", sessionId: "$9", rawSpans: "$10::boolean",
+  hasSource: "$6::boolean", namespace: "$7", client: "$8", sessionId: "$9", rawSpans: "$10::boolean", vectors,
 });
+const FACTS_SQL = filteredVisibilityFactsSql(true), VECTORLESS_FACTS_SQL = filteredVisibilityFactsSql(false);
 
 /** @param {Query} query @param {string} owner @param {VisibilityFactOptions} [options] */
 async function selectVisibilityFacts(query, owner, {
-  textOnly = false, rawSpans = false, source, legacyOnly = false, allowPendingLegacy = false, limit,
+  textOnly = false, rawSpans = false, source, legacyOnly = false, allowPendingLegacy = false, limit, vectors = true,
 } = {}) {
-  const { rows } = await query(filteredVisibilityFactsSql, [owner, textOnly, legacyOnly, limit ?? null,
+  const { rows } = await query(vectors ? FACTS_SQL : VECTORLESS_FACTS_SQL, [owner, textOnly, legacyOnly, limit ?? null,
     allowPendingLegacy, source !== undefined, source?.scope.namespace ?? null, source?.client ?? null,
     source?.sessionId ?? null, rawSpans]);
   checkPending(rows, allowPendingLegacy);

@@ -320,7 +320,7 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
   return async function rawVisibility(query, owner, clients, request) {
     const scope = { owner, namespace: null };
     const sessionHash = request?.hashSessionKey ?? hashSessionKey;
-    const facts = request?.facts ?? (await readVisibilityFacts(query, owner, { rawSpans: true }))
+    const facts = request?.facts ?? (await readVisibilityFacts(query, owner, { rawSpans: true, vectors: false }))
       .filter(({ fact }) => fact.namespace == null);
     const sessionFacts = facts.flatMap(({ fact }) => fact.kind === "session" ? [fact.session] : []);
     const { sessions, withheldClients, overflowSessions } =
