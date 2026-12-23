@@ -30,6 +30,7 @@ const expectedTrace = [
   UNION ALL
   SELECT true, NOT COALESCE((SELECT ready FROM owner_state), false), id, NULL, NULL, NULL,
     jsonb_build_object('id', id, 'kind', kind, 'origin', origin, 'client', client, 'session_id', session_id,
+      'subject_kind', CASE WHEN kind = 'session' THEN to_jsonb(suppressions) ->> 'subject_kind' END,
       'start_ms', floor(EXTRACT(EPOCH FROM window_start) * 1000),
       'end_ms', ceil(EXTRACT(EPOCH FROM window_end) * 1000),
       'text_hash', text_hash, 'text_hmac', text_hmac, 'key_id', key_id,

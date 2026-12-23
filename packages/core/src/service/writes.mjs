@@ -356,7 +356,7 @@ export function writeEmbedding({ storage: { keys, capabilities }, embedder, gate
  * @param {TextFact["sourceMemory"]} [edit]
  */
 async function withheld(suppressions, tx, scope, source, raw, text, passages, key, edit) {
-  const snapshot = await writeSnapshot(suppressions, tx, scope, source, { passages });
+  const snapshot = await writeSnapshot(suppressions, tx, scope, source, { passages, ...(edit && { edit: true }) });
   if (snapshot.blockedSession || snapshot.blockedMessages.length) return true;
   const passagesInSnapshot = snapshot.passages.map(({ fact }) => fact);
   if (passages.length > 1) {

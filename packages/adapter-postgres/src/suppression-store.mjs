@@ -12,7 +12,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @typedef {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> &
  * Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
  *   textMarks?: boolean, sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string
- * }} SuppressionOptions */
+ * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories">} SuppressionOptions */
 
 const HEX64 = /^[0-9a-f]{64}$/u;
 const CREATED_AT_US = "trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us";
@@ -56,64 +56,74 @@ async function writeFact(tx, fact, incarnation, options, forgetText) {
     const mapped = toPostgresError(error);
     throw mapped.code === "invalid_window" ? new CoreError("invalid_input") : mapped;
   });
-  const { owner, slot, slotHash, historicalSlot, historicalSlotHash } = stored;
+  const { owner } = stored;
   // A proxy can report a different owner when storage snapshots its own fields.
   if (owner !== tx.owner) throw new CoreError("internal_error");
   if (options.sessionRefs === "hashed" && stored.fact.kind === "session" && "sessionId" in stored.fact.session) {
     throw new CoreError("invalid_input");
   }
 
-  return runOperation(tx, async (query, run) => {
-    const hashes = historicalSlotHash === null ? [slotHash] : [slotHash, historicalSlotHash];
-    const { rows } = await query(SELECT_SLOT, [owner, hashes]);
-    const existing = rows.find(row => row.slot_hash === slotHash) ?? rows.find(row => {
-      if (row.slot !== historicalSlot) throw new CoreError("internal_error");
-      // The historical hash can select an unrelated digest domain. Check its body first.
-      return matchesFactSlot(decodeCoreFact(row, owner).fact, slot);
-    });
-    if (existing) {
-      const { fact_id: factId, slot: existingSlot, incarnation: existingIncarnation, epoch, created_at_us } = existing;
-      if (existingSlot !== (existing.slot_hash === slotHash ? slot : historicalSlot) || typeof factId !== "string" || !factId ||
-        typeof existingIncarnation !== "string" || !HEX64.test(existingIncarnation)) throw new CoreError("internal_error");
-      if (existingIncarnation !== incarnation) throw new CoreError("fact_conflict");
-      if (stored.fact.kind === "text" && stored.fact.text.maskedSpans !== undefined) {
-        const prior = decodeCoreFact(existing, owner).fact;
-        const evidence = missingMaskComparisonEvidence(prior, stored.fact);
-        if (evidence) {
-          await query(`UPDATE core_suppression_facts
-            SET body = jsonb_set(body, '{text}', $3::jsonb || (body -> 'text'))
-            WHERE user_id = $1 AND fact_id = $2`, [owner, factId, JSON.stringify(evidence)]);
-          await advanceFactEpoch(query, run, owner);
-        }
-      }
-      return { factId, epoch: readEpoch(epoch, 1n), createdAtMs: readCreatedAtMs(created_at_us), created: false };
-    }
-
-    // A new fact always gets its own epoch. Its index advance is shared with ordinary writes.
-    const epoch = await advanceFactEpoch(query, run, owner);
-    const factId = crypto.randomUUID();
-    const { rows: [inserted] } = await query(INSERT_FACT, [
-      owner, factId, slot, slotHash, incarnation, stored.actionId, epoch.toString(), stored.origin,
-      stored.kind, stored.mode, stored.body, stored.embedding, stored.shingles, stored.keyId,
-    ]);
-    const createdAtMs = readCreatedAtMs(inserted?.created_at_us);
-    if (stored.kind === "text") {
-      const digests = canonicalDigests(stored.digests);
-      await query(INSERT_DIGESTS, [owner, factId, digests.map((d) => d.alg), digests.map((d) => d.value),
-        digests.map((d) => d.pipeline), digests.map((d) => d.redactionVersion), digests.map((d) => d.keyId),
-        digests.map((d) => d.label ?? d.pipeline)]);
-    }
-    if (stored.fact.kind === "text" && stored.fact.origin === "forget") {
-      const forgetTexts = forgetText === undefined ? undefined : new Map([[factId, forgetText]]);
-      // Purge reads current rows after fencing, so only content-derived evidence is reusable.
-      const fingerprints = run.forgetFingerprints = createRawFingerprintMemo();
-      // The live keyed forget can be retried by its caller when the owner's signer is unavailable.
-      await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
-        [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }],
-        { ...options, throwOnKeyFailure: forgetTexts ? "forget" : undefined }, undefined, forgetTexts, fingerprints);
-    }
-    return { factId, epoch, createdAtMs, created: true };
+  return runOperation(tx, (query, run) => {
+    run.forgottenText = undefined;
+    return storeFact(query, run, stored, incarnation, options, forgetText);
   });
+}
+
+/** Store a prepared fact inside the caller's operation.
+ * @param {import("./driver.mjs").Connection["query"]} query @param {import("./uow.mjs").Run} run
+ * @param {Awaited<ReturnType<typeof buildFactStorage>>} stored
+ * @param {string} incarnation @param {SuppressionOptions} [options] @param {string} [forgetText] */
+export async function storeFact(query, run, stored, incarnation, options = {}, forgetText) {
+  const { owner, slot, slotHash, historicalSlot, historicalSlotHash } = stored;
+  const hashes = historicalSlotHash === null ? [slotHash] : [slotHash, historicalSlotHash];
+  const { rows } = await query(SELECT_SLOT, [owner, hashes]);
+  const existing = rows.find(row => row.slot_hash === slotHash) ?? rows.find(row => {
+    if (row.slot !== historicalSlot) throw new CoreError("internal_error");
+    // The historical hash can select an unrelated digest domain. Check its body first.
+    return matchesFactSlot(decodeCoreFact(row, owner).fact, slot);
+  });
+  if (existing) {
+    const { fact_id: factId, slot: existingSlot, incarnation: existingIncarnation, epoch, created_at_us } = existing;
+    if (existingSlot !== (existing.slot_hash === slotHash ? slot : historicalSlot) || typeof factId !== "string" || !factId ||
+      typeof existingIncarnation !== "string" || !HEX64.test(existingIncarnation)) throw new CoreError("internal_error");
+    if (existingIncarnation !== incarnation) throw new CoreError("fact_conflict");
+    if (stored.fact.kind === "text" && stored.fact.text.maskedSpans !== undefined) {
+      const prior = decodeCoreFact(existing, owner).fact;
+      const evidence = missingMaskComparisonEvidence(prior, stored.fact);
+      if (evidence) {
+        await query(`UPDATE core_suppression_facts
+          SET body = jsonb_set(body, '{text}', $3::jsonb || (body -> 'text'))
+          WHERE user_id = $1 AND fact_id = $2`, [owner, factId, JSON.stringify(evidence)]);
+        await advanceFactEpoch(query, run, owner);
+      }
+    }
+    return { factId, epoch: readEpoch(epoch, 1n), createdAtMs: readCreatedAtMs(created_at_us), created: false };
+  }
+
+  // A new fact always gets its own epoch. Its index advance is shared with ordinary writes.
+  const epoch = await advanceFactEpoch(query, run, owner);
+  const factId = crypto.randomUUID();
+  const { rows: [inserted] } = await query(INSERT_FACT, [
+    owner, factId, slot, slotHash, incarnation, stored.actionId, epoch.toString(), stored.origin,
+    stored.kind, stored.mode, stored.body, stored.embedding, stored.shingles, stored.keyId,
+  ]);
+  const createdAtMs = readCreatedAtMs(inserted?.created_at_us);
+  if (stored.kind === "text") {
+    const digests = canonicalDigests(stored.digests);
+    await query(INSERT_DIGESTS, [owner, factId, digests.map((d) => d.alg), digests.map((d) => d.value),
+      digests.map((d) => d.pipeline), digests.map((d) => d.redactionVersion), digests.map((d) => d.keyId),
+      digests.map((d) => d.label ?? d.pipeline)]);
+  }
+  if (stored.fact.kind === "text" && stored.fact.origin === "forget") {
+    const forgetTexts = forgetText === undefined ? undefined : new Map([[factId, forgetText]]);
+    // Purge reads current rows after fencing, so only content-derived evidence is reusable.
+    const fingerprints = run.forgetFingerprints = createRawFingerprintMemo();
+    // The live keyed forget can be retried by its caller when the owner's signer is unavailable.
+    await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
+      [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }],
+      { ...options, throwOnKeyFailure: forgetTexts ? "forget" : undefined }, undefined, forgetTexts, fingerprints);
+  }
+  return { factId, epoch, createdAtMs, created: true };
 }
 
 /** @type {SuppressionStore["epoch"]} */

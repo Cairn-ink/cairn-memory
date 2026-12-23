@@ -16,9 +16,12 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
 /** @import { LegacySuppressionRow } from "./index.mjs" */
 
-/** @typedef {{ facts: StoredFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean }} NamespaceFacts */
-/** @typedef {Map<string, Promise<Map<Scope["namespace"], NamespaceFacts>>>} VisibilityFactsCache */
-/** @typedef {{ stored: StoredFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
+/** @typedef {StoredFact & { rawOnly?: boolean }} VisibilityFact See rawOnlySession. */
+/** @typedef {{ facts: VisibilityFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean }} NamespaceFacts */
+/** @typedef {Promise<Map<Scope["namespace"], NamespaceFacts>>} VisibilityFactsPromise */
+// One entry per owner; facts decoded for row checks never share an entry with frozen facts.
+/** @typedef {Map<string, { frozen?: VisibilityFactsPromise, rows?: VisibilityFactsPromise }>} VisibilityFactsCache */
+/** @typedef {{ stored: VisibilityFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
 /** @typedef {(row: any, owner: string) => PreparedVisibilityFact} VisibilityFactReader */
 /** @typedef {{ textOnly?: boolean, rawSpans?: boolean, source?: Pick<CaptureKey, "scope" | "client" | "sessionId">,
@@ -46,8 +49,23 @@ function digestAliases({ textHash, legacyHash, digests = [] }, sha) {
   return result;
 }
 
+/**
+ * Forgetting one memory marks its conversation's row with this subject. Such a row withholds the
+ * conversation's Raw, later captures and cards, but none of its other memories. A row with any other
+ * subject, or none, withholds the whole conversation.
+ * @param {LegacySuppressionRow} row
+ */
+function rawOnlySession(row) {
+  return row.kind === "session" && row.origin === "forget" && row.subject_kind === "memory";
+}
+
 /** @param {LegacySuppressionRow} row @param {string} owner */
 export function legacySuppressionToFact(row, owner) {
+  return legacyFact(row, owner, false);
+}
+
+/** @param {LegacySuppressionRow} row @param {string} owner @param {boolean} rows Decode for row checks only. */
+function legacyFact(row, owner, rows) {
   const { kind, origin } = row;
   const base = { owner, kind, origin: origin ?? "backfill", actionId: "legacy" };
   let body;
@@ -74,7 +92,27 @@ export function legacySuppressionToFact(row, owner) {
         explicitSaveExemptAfterUs: origin === null ? "infinity" : created_at_us.toLowerCase() };
     }
   }
-  return validateSuppressionFact(body);
+  return rows ? validateParsedFact(body, fact => validateSuppressionFact(fact)) : validateSuppressionFact(body);
+}
+
+/**
+ * Row checks only: validate a JSON-parsed text fact's embedding with a plain loop, then the
+ * rest of the fact with the strict validator. The input always comes from JSON.parse (the
+ * driver's jsonb or the legacy column above), so it has no holes, accessors or proxies, and
+ * this accepts and rejects exactly what the strict per-element check does on that input.
+ * @param {any} body @param {(body: any) => SuppressionFact} validate @returns {SuppressionFact}
+ */
+function validateParsedFact(body, validate) {
+  const text = body?.kind === "text" && body.text !== null && typeof body.text === "object" ? body.text : undefined;
+  if (text === undefined || text.embedding == null) return validate(body);
+  const { embedding, ...rest } = text;
+  if (!Array.isArray(embedding)) throw new CoreError("invalid_input");
+  for (let index = 0; index < embedding.length; index++) {
+    const value = embedding[index];
+    if (typeof value !== "number" || !Number.isFinite(value)) throw new CoreError("invalid_input");
+  }
+  const fact = validate({ ...body, text: rest });
+  return /** @type {SuppressionFact} */ ({ ...fact, text: { .../** @type {any} */ (fact).text, embedding } });
 }
 
 /** @param {SuppressionFact} fact */
@@ -99,8 +137,14 @@ function legacyMatchingBody(fact) {
 export function legacySuppressionsToFacts(rows, owner) {
   /** @type {Map<string, { fact: SuppressionFact | null, rowIds: string[] }>} */
   const bySlot = new Map();
+  const uncopyable = [];
   for (const row of rows) {
     if (typeof row.id !== "string") throw new CoreError("invalid_input");
+    if (rawOnlySession(row)) {
+      // A core session fact always withholds the whole conversation.
+      uncopyable.push(row.id);
+      continue;
+    }
     const fact = legacySuppressionToFact(row, owner);
     const slot = factSlot(fact);
     const previous = bySlot.get(slot);
@@ -122,7 +166,6 @@ export function legacySuppressionsToFacts(rows, owner) {
     }
   }
   const facts = [];
-  const uncopyable = [];
   for (const [, { fact, rowIds }] of [...bySlot].sort(([a], [b]) => compareUtf8(a, b))) {
     if (fact === null) {
       for (const id of rowIds) uncopyable.push(id);
@@ -152,7 +195,14 @@ export function readCreatedAtMs(value) {
 
 /** @param {any} row @param {string} owner @returns {StoredFact} */
 export function decodeCoreFact(row, owner) {
-  const fact = validateSuppressionFact({ ...row.body, owner, actionId: row.action_id }, { preimageByteLengths: "read" });
+  return decodeStoredCoreFact(row, owner, false);
+}
+
+/** @param {any} row @param {string} owner @param {boolean} rows Decode for row checks only. @returns {StoredFact} */
+function decodeStoredCoreFact(row, owner, rows) {
+  const body = { ...row.body, owner, actionId: row.action_id };
+  const read = (/** @type {any} */ input) => validateSuppressionFact(input, { preimageByteLengths: "read" });
+  const fact = rows ? validateParsedFact(body, read) : read(body);
   if (fact.kind !== row.kind || fact.origin !== row.origin ||
       (fact.kind === "text" ? fact.mode : null) !== row.mode || !matchesDecodedFactSlot(fact, row.slot) ||
       typeof row.fact_id !== "string" || row.fact_id.length > 512 || !/^[^\u0000\uD800-\uDFFF]+$/u.test(row.fact_id) ||
@@ -163,9 +213,9 @@ export function decodeCoreFact(row, owner) {
     epoch: readEpoch(row.epoch, 1n), createdAtMs: readCreatedAtMs(row.created_at_us) };
 }
 
-/** @param {StoredFact} stored */
-export function usesSource({ fact }) {
-  return fact.kind === "session" || fact.kind === "window";
+/** @param {VisibilityFact} stored */
+export function usesSource({ fact, rawOnly }) {
+  return (fact.kind === "session" && !rawOnly) || fact.kind === "window";
 }
 
 const FACT_KIND = "COALESCE(kind, body->>'kind')";
@@ -254,6 +304,7 @@ export function visibilityFactsSql({
   UNION ALL
   SELECT true, NOT COALESCE((SELECT ready FROM owner_state), false), id, NULL, NULL, NULL,
     jsonb_build_object('id', id, 'kind', kind, 'origin', origin, 'client', client, 'session_id', session_id,
+      'subject_kind', CASE WHEN kind = 'session' THEN to_jsonb(suppressions) ->> 'subject_kind' END,
       'start_ms', floor(EXTRACT(EPOCH FROM window_start) * 1000),
       'end_ms', ceil(EXTRACT(EPOCH FROM window_end) * 1000),
       'text_hash', text_hash, 'text_hmac', text_hmac, 'key_id', key_id,
@@ -276,23 +327,29 @@ export function visibilityFactsSql({
     FROM (${liveFacts}) f` : liveFacts}`;
 }
 
-/** @template {object} T @param {T} value @returns {T} */
-function freezeFactTree(value) {
+/** @template {object} T @param {T} value @param {object} [keep] One array left unfrozen. @returns {T} */
+function freezeFactTree(value, keep) {
   for (const child of Array.isArray(value) ? value : Object.values(value)) {
-    if (child !== null && typeof child === "object") freezeFactTree(child);
+    if (child !== null && typeof child === "object" && child !== keep) freezeFactTree(child, keep);
   }
   return Object.freeze(value);
 }
 
-/** @param {any} row @param {string} owner @returns {StoredFact} */
-function decodeVisibilityFact(row, owner) {
-  // Branch selection and prepared matching must use the same immutable evidence.
-  return freezeFactTree(row.legacy ? {
-    fact: legacySuppressionToFact({ ...row.body, created_at_us: row.created_at_us }, owner),
+/** @param {any} row @param {string} owner @param {boolean} [rows] Decode for row checks only. @returns {VisibilityFact} */
+function decodeVisibilityFact(row, owner, rows = false) {
+  const stored = row.legacy ? {
+    fact: legacyFact({ ...row.body, created_at_us: row.created_at_us }, owner, rows),
     factId: row.fact_id, incarnation: "", epoch: 0n,
     createdAtMs: row.created_at_us === "Infinity" || row.created_at_us === "-Infinity"
       ? Number(row.created_at_us) : readCreatedAtMs(row.created_at_us),
-  } : decodeCoreFact(row, owner));
+    ...(rawOnlySession(row.body) && { rawOnly: true }),
+  } : decodeStoredCoreFact(row, owner, rows);
+  // Branch selection and prepared matching must use the same immutable evidence. Row checks
+  // leave only the text embedding unfrozen: V8 boxes every element of a frozen double array,
+  // which triples its size. No engine code writes to an embedding (a test guards this), and
+  // these facts stay inside their unit of work: no port, public export or shared cache gets them.
+  const embedding = rows && stored.fact.kind === "text" ? stored.fact.text.embedding ?? undefined : undefined;
+  return freezeFactTree(stored, embedding);
 }
 
 /** @param {any[]} rows @param {boolean} allowPendingLegacy */
@@ -311,6 +368,27 @@ function prepareVisibilityFact(row, owner) {
   const stored = decodeVisibilityFact(row, owner);
   return { stored, prepared: prepareTrustedRowMatchFact(stored) };
 }
+
+/** Readers whose facts may carry an unfrozen embedding: row checks only. */
+const rowReaders = new WeakSet();
+
+/**
+ * Opt-in for row-check decoding (see decodeVisibilityFact). Only engine modules import it; the package
+ * index does not export it, so no caller of the public readVisibility can ask for unfrozen facts.
+ */
+export const ROW_CHECKS = Object.freeze({ rowChecks: true });
+
+/** @param {VisibilityFactReader} reader */
+function rowReader(reader) {
+  rowReaders.add(reader);
+  return reader;
+}
+
+/** For row visibility checks that keep their facts inside the unit of work. */
+export const prepareRowVisibilityFact = rowReader((row, owner) => {
+  const stored = decodeVisibilityFact(row, owner, true);
+  return { stored, prepared: prepareTrustedRowMatchFact(stored) };
+});
 
 /** Compare the driver JSON directly so large evidence lists need no serialization or copy.
  * @param {any} left @param {any} right @returns {boolean} */
@@ -335,15 +413,18 @@ function sameFactProjection(row, previous) {
     sameJson(row.body, previous.body);
 }
 
-/** @param {Tx} tx @param {Run} run @returns {VisibilityFactReader} */
-export function visibilityFactReader(tx, run) {
+/** @param {Tx} tx @param {Run} run @param {typeof ROW_CHECKS} [mode] Row checks only (see decodeVisibilityFact).
+ * @returns {VisibilityFactReader} */
+export function visibilityFactReader(tx, run, mode) {
+  const rows = mode === ROW_CHECKS;
   const context = saveVisibilityContext(tx);
-  return (row, owner) => {
-    const key = JSON.stringify([owner, context?.keyId ?? null, row.legacy === true, row.fact_id]);
+  /** @type {VisibilityFactReader} */
+  const reader = (row, owner) => {
+    const key = JSON.stringify([owner, context?.keyId ?? null, row.legacy === true, row.fact_id, rows]);
     const versions = run.preparedVisibilityFacts.get(key);
     let value = versions?.find(previous => sameFactProjection(row, previous.row))?.value;
     if (!value) {
-      value = prepareVisibilityFact(row, owner);
+      value = rows ? prepareRowVisibilityFact(row, owner) : prepareVisibilityFact(row, owner);
       const entry = { row, value };
       if (versions) versions.unshift(entry);
       else run.preparedVisibilityFacts.set(key, [entry]);
@@ -351,6 +432,7 @@ export function visibilityFactReader(tx, run) {
     context?.trustedFacts.add(value.stored.fact);
     return value;
   };
+  return rows ? rowReader(reader) : reader;
 }
 
 const filteredVisibilityFactsSql = visibilityFactsSql({
@@ -413,7 +495,7 @@ export function createRowFactCheck(row, receipts, policy, legacySource) {
   /** @type {ReturnType<typeof prepareTrustedRowMatcher>[]} */
   const windowMatches = [];
 
-  /** @param {StoredFact} stored @param {PreparedRowMatchFact} matchFact */
+  /** @param {VisibilityFact} stored @param {PreparedRowMatchFact} matchFact */
   return function matchesRowFact(stored, matchFact) {
     const { fact } = stored;
     if (fact.kind === "text" && fact.legacyTextHash !== undefined) {
@@ -423,6 +505,7 @@ export function createRowFactCheck(row, receipts, policy, legacySource) {
       if (physicalHit || fact.mode === "exact") return physicalHit;
     }
     if (fact.kind === "session") {
+      if (stored.rawOnly) return false;
       const { client, sessionId } = legacySource.source;
       const sources = receipts.length || client == null || sessionId == null ? receipts : [{ client, sessionId }];
       return sources.some(({ client, sessionId }, index) => {
@@ -448,13 +531,22 @@ export function rowVisibilityPolicy(hashSessionKey) {
 }
 
 /** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
- * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] */
-export async function readVisibility(query, owner, hashSessionKey, cache, readFact) {
-  let facts = cache?.get(owner);
+ * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact]
+ * @param {typeof ROW_CHECKS} [mode] Without readFact: decode for row checks only (see decodeVisibilityFact).
+ * The package exports this function as is but not ROW_CHECKS or any row reader, so its public callers
+ * always get frozen facts. */
+export async function readVisibility(query, owner, hashSessionKey, cache, readFact, mode) {
+  // The reader decides whether facts may carry an unfrozen embedding; the cache keeps the two apart.
+  const rowMode = readFact === undefined ? mode === ROW_CHECKS : rowReaders.has(readFact);
+  let entry = cache?.get(owner);
+  if (cache && entry === undefined) cache.set(owner, entry = {});
+  const slot = rowMode ? "rows" : "frozen";
+  let facts = entry?.[slot];
   if (facts === undefined) {
+    const reader = readFact ?? (rowMode ? prepareRowVisibilityFact : prepareVisibilityFact);
     facts = query(visibilityFactsSql({ rowEvidence: true }), [owner])
-      .then(({ rows }) => prepareVisibilityFacts(rows, owner, readFact));
-    cache?.set(owner, facts);
+      .then(({ rows: found }) => prepareVisibilityFacts(found, owner, reader));
+    if (entry) entry[slot] = facts;
   }
   return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
     if (!ids.length) return new Set();
@@ -562,12 +654,13 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
       matches(stored, selected.prepared[index])) ?? false;
   }
 
-  /** @param {Scope} scope @param {Pick<SourceRef, "client" | "sessionId">} source */
-  function blocksSession(scope, { client, sessionId }) {
+  /** @param {Scope} scope @param {Pick<SourceRef, "client" | "sessionId">} source
+   * @param {boolean} [edit] The write edits a visible memory from this conversation. */
+  function blocksSession(scope, { client, sessionId }, edit = false) {
     if (client === null || sessionId === null) return false;
     const selected = byNamespace.get(scope.namespace);
     const matches = incomingCheck({ scope, passages: [], session: { client, sessionId } }, capture);
-    return selected?.facts.some((stored, index) => stored.fact.kind === "session" &&
+    return selected?.facts.some((stored, index) => stored.fact.kind === "session" && !(edit && stored.rawOnly) &&
       matches(stored, selected.prepared[index])) ?? false;
   }
 
