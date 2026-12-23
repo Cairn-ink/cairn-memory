@@ -190,22 +190,32 @@ const tells = [
     .flatMap(word => [word, `is_${word}`, `thread-${word}d`, `${word}Mode`, `chat${word[0].toUpperCase()}${word.slice(1)}`]),
   ...['opt_out', 'optOut', 'optout', 'user-opt-out', 'memoryOptOut', 'opted_out_at'],
   ...['store', 'persist', 'consent'].flatMap(word => [`do_not_${word}`, `never-${word}`, `dont${word[0].toUpperCase()}${word.slice(1)}`]),
+  'persistence_disabled', 'consentDenied', 'store-off',
 ].map(name => [name, isSet]);
-const bare = ['store', 'stored', 'persist', 'consent'].map(name => [name, value => value === false]);
+const kept = ['store', 'stored', 'persist', 'consent', 'persist_session', 'storeConversation', 'consent_given', 'history-store', 'store_id']
+  .map(name => [name, value => value === false]);
 const silent = ['turn_moderation_metadata', 'restored', 'thread_restored', 'auth_identity', 'withIdentifier', 'adopt_output', 'opt_output', 'optOuter', 'case_insensitive',
-  'persist_extended_history', 'history_store', 'datastore', 'notify'].map(name => [name, () => false]);
+  'persist_extended_history', 'persistExtendedHistory', 'datastore', 'notify'].map(name => [name, () => false]);
+// What such a name is set to can say it as well.
+const refusals = ['none', 'no', 'never', 'off', 'false', 'deny', 'denied', 'disable', 'disabled', 'revoked', 'withdrawn', 'refused',
+  'ephemeral', 'opt-out', 'do_not_keep', 'notGiven', 'Hidden'];
+const words = [...refusals.map(value => [value, true]), ...['save-all', 'granted', 'abc', 'nothing_special', 'yes'].map(value => [value, false])]
+  .flatMap(([value, says]) => [...['store', 'persistence', 'consentState'].map(name => [name, value, says]),
+    ...['persist_extended_history', 'restored', 'mode'].map(name => [name, value, false])]);
 test('privacy names and values at the header and hook', () => {
   assert.match(PARSER_REVISION, /^[a-f0-9]{64}$/);
-  for (const [name, active] of [...tells, ...bare, ...silent]) for (const value of values) {
-    assert.equal(set(value), isSet(value));
-    assert.equal(telling(name, value), active(value), name);
+  for (const value of values) assert.equal(set(value), isSet(value));
+  const cases = [...tells, ...kept, ...silent].flatMap(([name, active]) => values.map(value => [name, value, active(value)]));
+  for (const [name, value, says] of [...cases, ...words]) {
+    const what = name + ' ' + JSON.stringify(value);
+    assert.equal(telling(name, value), says, what);
     const input = { hook_event_name: 'Stop', session_id: session, transcript_path: '/synthetic/file', [name]: value };
-    assert.equal(tellingInput(input), active(value), name);
+    assert.equal(tellingInput(input), says, what);
     for (const top of [true, false]) {
       const row = JSON.parse(header());
       (top ? row : row.payload)[name] = value;
       const verify = () => verifyHeader(Buffer.from(JSON.stringify(row)), session);
-      if (active(value)) assert.throws(verify, error => { clean(error); return error.formatProblem === true; });
+      if (says) assert.throws(verify, error => { clean(error); return error.formatProblem === true; }, what);
       else verify();
     }
   }

@@ -35,23 +35,27 @@ const rules = {
   words: ['private','incognito','temporary','ephemeral','retention','expire','delete','redact','forget',
     'confidential','sensitive','hide','hidden','discard','purge',
     'moderat','retract','withh','suppress','censor'],
-  // An event with such a word in its name. The mark that counts is the one in the reply.
-  harmless: ['turn_moderation_metadata'],
+  // Known names with such a word: an event beside the mark in the reply, which is the one that
+  // counts, and a setting that is off in every ordinary conversation.
+  harmless: ['turn_moderation_metadata','persist_extended_history'],
   kept: ['store','persist','consent'],
-  denied: ['no','not','non','dont','never','without','disable','skip'],
+  denied: ['no','not','non','none','dont','never','without','off','false','skip','skipped','deny','denied',
+    'disable','disabled','refuse','refused','revoke','revoked','withdraw','withdrawn'],
 };
 export const set = value => value !== false && value != null && value !== 0 && value !== '' &&
   (typeof value !== 'object' || Object.keys(value).length > 0);
+const wordsOf = text => text.replace(/([a-z\d])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^a-z\d]+/u).filter(word => word);
+const denies = words => words.some(word => rules.denied.includes(word));
 // Does a name that we do not know say that something must not be kept? It is read word by
 // word: "restored" or "auth_identity" say nothing. "do_not_store" says so when it is set,
-// and a bare "store" when it is off.
+// and "store" when it is off or its value says so: "none", "ephemeral".
 export function telling(name, value = true) {
-  const words = name.replace(/([a-z\d])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^a-z\d]+/u).filter(word => word);
-  const holds = list => words.some(word => list.some(start => word.startsWith(start)));
-  if (rules.harmless.includes(name)) return false;
+  const words = wordsOf(name), holds = list => words.some(word => list.some(start => word.startsWith(start)));
+  if (rules.harmless.includes(words.join('_'))) return false;
   if (holds(rules.words) || /(?:^| )opt(?:ed)? ?out(?: |$)/u.test(words.join(' '))) return set(value);
   if (!holds(rules.kept)) return false;
-  return words.some(word => rules.denied.includes(word)) ? set(value) : words.length === 1 && value === false;
+  if (denies(words)) return set(value);
+  return value === false || typeof value === 'string' && (denies(wordsOf(value)) || telling(value));
 }
 
 export function tellingInput(input, known = rules.hook) {
