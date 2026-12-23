@@ -175,19 +175,20 @@ for (const keyed of [false, true]) {
     assert.deepEqual(await f.storedRequest(replay), stored);
   });
 
-  test(`Postgres ${mode} admission limits blanking to an exact forgotten receipt`, migrationDbTest, async t => {
+  test(`Postgres ${mode} admission blanks the copies of a forgotten message, not another client's or owner's`, migrationDbTest, async t => {
     const f = await fixture(t, keyed);
     const id = await f.seedReceipt();
     assert.deepEqual((await f.storedRequest(secondary)).messages, [storedMessage(forgottenTurn)]);
     await f.forget(id);
 
-    for (const [event, target] of [
+    for (const [event, target, content = forgottenTurn.content] of [
       [{ ...replay, client: "other-client" }, scope],
-      [{ ...replay, sessionId: "other-session" }, scope],
       [replay, other],
+      // A branch of the conversation has the same message again.
+      [{ ...replay, sessionId: "other-session" }, scope, ""],
     ]) {
       assert.deepEqual(await f.enqueue(event, [forgottenTurn], target), { status: "accepted" });
-      assert.deepEqual((await f.storedRequest(event, target)).messages, [storedMessage(forgottenTurn)]);
+      assert.deepEqual((await f.storedRequest(event, target)).messages, [{ ...storedMessage(forgottenTurn), content }]);
     }
   });
 }

@@ -657,7 +657,7 @@ export const RAW_CORRECTION_FORGET_CASES = [
     await f.forget(id);
     await f.gone(member, !storage.sessionLineage);
   } },
-  { title: "Forget checks surviving lineage copies against their own corrected text", async run(input) {
+  { title: "Forget deletes copies that have a lineage record, and checks others against their own corrected text", async run(input) {
     const f = fixture(input);
     const match = copy("matching");
     const keep = copy("other");
@@ -668,7 +668,8 @@ export const RAW_CORRECTION_FORGET_CASES = [
     const { root, members } = await f.component(address);
     equal(members.length, 3, "Both copies are proven members");
     const matched = members.find(row => row.address.sessionId === match.sessionId);
-    check(matched, "Found matching copy");
+    const other = members.find(row => row.address.sessionId === keep.sessionId);
+    check(matched && other, "Found both copies");
     const group = crypto.randomUUID();
     for (const member of members) await f.correct(member,
       member.rawId === matched.rawId ? "cobalt" : "walnut", "alder", null, group);
@@ -678,6 +679,8 @@ export const RAW_CORRECTION_FORGET_CASES = [
     await f.gone(root, !input.storage.sessionLineage);
     await f.hidden(matched);
     await f.gone(matched);
+    // The memory cites the message that both are copies of. With proof of that, both go.
+    if (input.storage.sessionLineage) return f.gone(other);
     equal(await f.row(keep), kept, "The unrelated copy retains its own rows");
     await f.visible(keep, original.replace("alder", "walnut"));
   } },
