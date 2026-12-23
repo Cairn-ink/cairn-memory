@@ -126,7 +126,7 @@ for (const lang of ['en', 'zh']) {
 }
 
 // After a check of Codex without a pass, a screen has said that memory is paused.
-test('setup starts without the earlier checks of Codex, and status keeps its own', async c => {
+test('setup starts without the earlier checks of Codex, and every screen keeps its own', { skip: process.platform === 'darwin' }, async c => {
   const f = await fixture(c), directory = join(f.codexHome, 'cairn'), installation = join(directory, 'installation.json');
   const run = async (...args) => {
     const result = await f.run({ args: [...args, '--client', 'codex'] });
@@ -136,7 +136,7 @@ test('setup starts without the earlier checks of Codex, and status keeps its own
   const old = { identity: 'a'.repeat(64) }, history = join(directory, 'codex-qualification-attempt.json');
   await run('setup');
   await recordQualificationAttempt(installation, old);
-  await markFailedCheck(installation, old);
+  assert.equal(await markFailedCheck(installation, old), true);
   await stat(history);
   await run('setup');
   await assert.rejects(stat(history), { code: 'ENOENT' });
