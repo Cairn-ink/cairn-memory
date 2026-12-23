@@ -16,7 +16,7 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { CaptureKey, DuplicateQuery, Receipt, Scope, SourceRef, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
-/** @import { LegacySuppressionRow } from "./index.mjs" */
+/** @import { KeptFacts, LegacySuppressionRow } from "./index.mjs" */
 
 /** @typedef {StoredFact & { rawOnly?: boolean }} VisibilityFact See rawOnlySession. */
 /** @typedef {{ facts: VisibilityFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean,
@@ -24,7 +24,8 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @typedef {Promise<Map<Scope["namespace"], NamespaceFacts>>} VisibilityFactsPromise */
 // One entry per owner; facts decoded for row checks never share an entry with frozen facts.
 /** @typedef {{ frozen?: VisibilityFactsPromise, rows?: VisibilityFactsPromise, brief?: VisibilityFactsPromise,
- * near?: Map<string, NearFacts | null> }} VisibilityFactsEntry near: by memory ID, null when no forgotten vector is near. */
+ * near?: Map<string, NearFacts | null>, texts?: Promise<VisibilityFact[]> }} VisibilityFactsEntry
+ * near: by memory ID, null when no forgotten vector is near. texts: see readTextFacts. */
 /** @typedef {Map<string, VisibilityFactsEntry>} VisibilityFactsCache */
 /** @typedef {{ embedding: string, facts: [legacy: boolean, factId: string][] }} NearFacts */
 /** @typedef {{ stored: VisibilityFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
@@ -282,6 +283,16 @@ const OWNER_STATE = `owner_state AS (
     FROM core_owner_state WHERE user_id = $1
   )`;
 const LEGACY_LIVE = "NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)";
+// One value for the stored version of every record that counts in the current statement. PostgreSQL never changes a row
+// version: each write makes another one, with the ID of its transaction and a place of its own.
+const FACT_VERSIONS = `WITH ${OWNER_STATE}
+  SELECT (SELECT ready FROM owner_state) AS ready,
+    encode(sha256(convert_to(string_agg(version, ',' ORDER BY version COLLATE "C"), 'UTF8')), 'hex') AS versions
+  FROM (
+    SELECT 'core ' || fact_id || ' ' || xmin || ctid AS version FROM core_suppression_facts WHERE user_id = $1
+    UNION ALL
+    SELECT 'legacy ' || id || ' ' || xmin || ctid FROM suppressions WHERE user_id = $1 AND ${LEGACY_LIVE}
+  ) records`;
 
 /** CTEs that end in forgotten, every live forgotten vector. A core fact keeps its vector in a column as well.
  * At unit length, even tiny numbers keep their direction in single precision.
@@ -412,7 +423,7 @@ function decodeVisibilityFact(row, owner, rows = false) {
   // Branch selection and prepared matching must use the same immutable evidence. Row checks
   // leave only the text embedding unfrozen: V8 boxes every element of a frozen double array,
   // which triples its size. No engine code writes to an embedding (a test guards this), and
-  // these facts stay inside their unit of work: no port, public export or shared cache gets them.
+  // these facts stay inside their unit of work or its job's kept facts: no port or public export gets them.
   const embedding = rows && stored.fact.kind === "text" ? stored.fact.text.embedding ?? undefined : undefined;
   return freezeFactTree(stored, embedding);
 }
@@ -532,6 +543,55 @@ export async function readVisibilityFacts(query, owner, options) {
   return rows.map(row => decodeVisibilityFact(row, owner));
 }
 
+/** What a source text is compared with: every record, without its vector.
+ * @param {Query} query @param {string} owner @param {KeptFacts} [keptFacts] */
+export async function readTextFacts(query, owner, keptFacts) {
+  const read = (/** @type {Query} */ ask) => readVisibilityFacts(ask, owner, { rawSpans: true, vectors: false });
+  if (!keptFacts) return read(query);
+  const ask = uncached(query), entry = factsEntry(await confirmedFacts(keptFacts, ask, owner), owner);
+  return entry.texts ?? keepRead(entry, "texts", read(ask));
+}
+
+/** @param {VisibilityFactsCache} cache @param {string} owner */
+function factsEntry(cache, owner) {
+  let entry = cache.get(owner);
+  if (!entry) cache.set(owner, entry = {});
+  return entry;
+}
+
+/** Keep what a read gives. Its failure does not stay: the next transaction of a job can succeed.
+ * @template {"frozen" | "rows" | "brief" | "texts"} Slot @param {VisibilityFactsEntry} entry @param {Slot} slot
+ * @param {NonNullable<VisibilityFactsEntry[Slot]>} read */
+function keepRead(entry, slot, read) {
+  entry[slot] = read;
+  read.catch(() => { delete entry[slot]; });
+  return read;
+}
+
+/** @type {WeakMap<KeptFacts, { known: string, facts: VisibilityFactsCache }>} */
+const keptFactsOf = new WeakMap();
+
+/** For a host's own query function, which may run outside a transaction. There a connection pool can answer a statement it
+ * knows from a cache. A job must not keep such an answer, so these statements ask for the time as well.
+ * @param {Query} query @returns {Query} */
+const uncached = query => (sql, values) => query(`SELECT * FROM (${sql}) answer WHERE clock_timestamp() IS NOT NULL`, values);
+
+/** The host gets an empty object. The records stay in this module. @returns {KeptFacts} */
+export function createKeptFacts() {
+  return /** @type {any} */ (Object.freeze({}));
+}
+
+/** The facts kept for a job, if the current statement would read the same ones, and an empty cache if not. So they decide
+ * what a new read would, also in a write and in a later transaction. Brief facts are for one snapshot and never kept here.
+ * @param {KeptFacts} keptFacts @param {Query} query @param {string} owner */
+export async function confirmedFacts(keptFacts, query, owner) {
+  const { rows: [{ ready, versions }] } = await query(FACT_VERSIONS, [owner]);
+  const known = JSON.stringify([ready, versions]);
+  let kept = keptFactsOf.get(keptFacts);
+  if (kept?.known !== known) keptFactsOf.set(keptFacts, kept = { known, facts: new Map() });
+  return kept.facts;
+}
+
 /** @param {Query} query @param {string} owner @param {VisibilityFactOptions} options
  * @param {VisibilityFactReader} readFact */
 export async function readPreparedVisibilityFacts(query, owner, options, readFact) {
@@ -614,8 +674,7 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
   // The reader decides whether facts may carry an unfrozen embedding; the cache keeps the two apart.
   const brief = readFact === undefined ? mode === BRIEF_ROW_CHECKS : briefReaders.has(readFact);
   const rowMode = brief || (readFact === undefined ? mode === ROW_CHECKS : rowReaders.has(readFact));
-  let entry = cache?.get(owner);
-  if (cache && entry === undefined) cache.set(owner, entry = {});
+  const entry = cache && factsEntry(cache, owner);
   const slot = brief ? "brief" : rowMode ? "rows" : "frozen";
   const reader = readFact ?? (rowMode ? prepareRowVisibilityFact : prepareVisibilityFact);
   /** @param {{ brief?: boolean, selected?: boolean }} [options] @param {string[][]} ids */
@@ -624,7 +683,7 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
   let facts = entry?.[slot];
   if (facts === undefined) {
     facts = load({ brief });
-    if (entry) entry[slot] = facts;
+    if (entry) keepRead(entry, slot, facts);
   }
   const loaded = await facts;
   return visibilityForFacts(loaded, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
@@ -646,6 +705,19 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
     facts: ids => load({ selected: true }, ...[false, true].map(legacy => ids.flatMap(id => id[0] === legacy ? [id[1]] : []))),
     whole: () => entry ? entry.rows ??= load() : load(),
   } : undefined);
+}
+
+const ONE_SNAPSHOT = `SELECT current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
+  AND current_setting('transaction_read_only')::boolean AS snapshot`;
+
+/** Which rows are hidden, for a host that gets nothing but that answer. So no fact has to be frozen for it.
+ * @param {Query} query @param {string} owner @param {readonly MemoryEntry[]} entries
+ * @param {{ hashSessionKey?: FactMatchPolicy["hashSessionKey"], keptFacts?: KeptFacts }} [options] */
+export async function checkRows(query, owner, entries, { hashSessionKey, keptFacts } = {}) {
+  const ask = keptFacts ? uncached(query) : query, cache = keptFacts && await confirmedFacts(keptFacts, ask, owner);
+  const brief = !cache && (await query(ONE_SNAPSHOT)).rows[0].snapshot;
+  const visibility = await readVisibility(ask, owner, hashSessionKey, cache, undefined, brief ? BRIEF_ROW_CHECKS : ROW_CHECKS);
+  return (await visibility.check(entries)).map(({ memory, hidden }) => ({ id: memory.id, hidden }));
 }
 
 /** @template {Pick<Receipt, "client" | "sessionId">} R

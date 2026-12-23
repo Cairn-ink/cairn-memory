@@ -14,7 +14,7 @@ import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { createMaskedRawRead } from "./masked-judgment.mjs";
 import { isRegroupMaskMiss, maskDigest } from "./regroup-mask-cache.mjs";
 import { inputText, invalid } from "./memory-input.mjs";
-import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { readTextFacts } from "./memory-visibility.mjs";
 import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
 
 /** @import { FactMatchRow, FingerprintKey, StoredFact } from "../../core/src/index.mjs" */
@@ -25,6 +25,7 @@ import { signFilteredShingles } from "./raw-text-fingerprints.mjs";
 /** @typedef {Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
  *   onLineageOverflow?: (sessions: number) => void;
  *   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;
+ *   keptFacts?: import("./index.mjs").KeptFacts;
  * }} RawReadOptions */
 /** @typedef {import("./masked-judgment.d.mts").MaskedTextVerdict} MaskedTextVerdict */
 /** @typedef {(check: () => Promise<MaskedTextVerdict>) => void} RawMaskQueue */
@@ -311,10 +312,10 @@ const DEFERRED_READ = Object.freeze({ masked: true, deferrable: true });
 const ORIGINAL_ONLY = Object.freeze({ masked: false, deferrable: false });
 
 /**
- * Only the four named options are read, so a forwarded options object cannot change the mode.
+ * Only the five named options are read, so a forwarded options object cannot change the mode.
  * @param {RawReadOptions} options @param {RawVisibilityMode} mode
  */
-function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, onLineageOverflow }, { masked, deferrable }) {
+function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, onLineageOverflow, keptFacts }, { masked, deferrable }) {
   if (!inputText(lineageSecret)) invalid();
   const captureProofs = createCaptureProofs(lineageSecret);
   /** @param {Query} query @param {string} owner @param {string[] | null} clients
@@ -322,7 +323,7 @@ function rawVisibilityReader({ lineageSecret, hashSessionKey, fingerprintKeys, o
   return async function rawVisibility(query, owner, clients, request) {
     const scope = { owner, namespace: null };
     const sessionHash = request?.hashSessionKey ?? hashSessionKey;
-    const facts = request?.facts ?? (await readVisibilityFacts(query, owner, { rawSpans: true, vectors: false }))
+    const facts = request?.facts ?? (await readTextFacts(query, owner, keptFacts))
       .filter(({ fact }) => fact.namespace == null);
     const sessionFacts = facts.flatMap(({ fact }) => fact.kind === "session" ? [fact.session] : []);
     const { sessions, withheldClients, overflowSessions } =

@@ -10,6 +10,8 @@ export type PostgresTopicOptions = {
   topicMaxAttempts?: number;
   hashSessionKey?: FactMatchPolicy["hashSessionKey"];
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
+  /** For a store that one job makes for itself: see `createKeptFacts`. */
+  keptFacts?: import("./index.mjs").KeptFacts;
   documentCards?: {
     readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,
       transient?: { skipped?: Set<string>; throwOnError?: boolean; originalCards?: Set<string>;

@@ -307,6 +307,9 @@ hosted topic revision and the core owner index revision.
   ```
 
 - `readVisibility(query, owner, hashSessionKey?)` takes a query function and loads fresh memory suppression facts for that live query on each call. Pass the live query of the current operation, such as the query passed to a `documentCards` callback, to get suppression checks with receipt evidence.
+- `checkRows(query, owner, entries, { hashSessionKey, keptFacts })` says which of these memory entries are hidden, as `[{ id, hidden }]`. It decides as `readVisibility` does and costs less, because the forgotten records stay inside the adapter. In a read-only `REPEATABLE READ` or `SERIALIZABLE` transaction it reads a forgotten vector only when a memory is close to it.
+- `createKeptFacts()` makes an empty object for one job with several transactions, such as sorting a batch. Pass it as `keptFacts` to `createPostgresTopicStore`, `createRawVisibility` and `checkRows`, and the job reads the forgotten records once. Before each check the database says whether one of them was added, changed or removed, and then they are read again. These statements hold a volatile function, so that a connection pool cannot answer them from a cache. Make a new one for each job and drop it afterwards.
+- `createForgottenTextCheck(query, owner, fingerprintKeys)` reads what the owner forgot and returns an async function that tells whether a text says one of these things, compared as a stored message is when something is forgotten. A text that cannot be compared counts as saying it.
 - `selectMemory(query, owner, namespace, id)` takes a query function and reads the exact memory entry in personal scope. Pass `null` for `namespace` and use the live query of the current operation, such as the query passed to a `documentCards` callback.
 
 The Postgres TopicStore uses the hosted topic schema and supports personal scope

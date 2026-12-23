@@ -11,7 +11,7 @@ import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { deniedReceiptAddress, forgottenReceiptAtAddress, readEntry, visibilityColumns } from "./memory-rows.mjs";
-import { createRowFactCheck, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
+import { createRowFactCheck, readVisibilityFacts, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { deleteRawCorrections, everCorrected, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
@@ -312,6 +312,14 @@ export function forgottenText(facts, denies) {
   const fact = facts.length === 1 ? facts[0].fact : undefined;
   return { memoryId: fact?.kind === "text" ? fact.sourceMemory?.id : undefined,
     says: text => denies({ client: "", sessionId: "", messageId: "", content: text, occurredAtMs: null }) };
+}
+
+/** Whether a text says something that this owner forgot, for a host that decides what to show again. See forgottenText.
+ * @param {Query} query @param {string} owner @param {NonNullable<RawFactVerdictOptions["fingerprintKeys"]>} fingerprintKeys */
+export async function createForgottenTextCheck(query, owner, fingerprintKeys) {
+  const facts = await readVisibilityFacts(query, owner, { textOnly: true, vectors: false });
+  const forgotten = forgottenText(facts, forgottenSourceFilter({ owner, namespace: null }, facts, { throwOnKeyFailure: true, fingerprintKeys }));
+  return async (/** @type {string} */ text) => forgotten ? await forgotten.says(text).catch(() => true) : false;
 }
 
 /** Different sentences with at least four letters, so list numbers and short interjections do not count.

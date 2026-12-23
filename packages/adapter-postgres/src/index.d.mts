@@ -146,6 +146,8 @@ export type RawReadOptions = Pick<CaptureOptions, "lineageSecret" | "hashSession
   onLineageOverflow?: (sessions: number) => void;
   /** The owner's readable keys, active key first. */
   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;
+  /** For a reader that one job makes for itself. */
+  keptFacts?: KeptFacts;
 };
 /** Create a Raw evidence reader to call with the live query of the current operation.
  * Masked spellings of forgotten text are always hidden. */
@@ -196,6 +198,30 @@ export function readVisibility(
   selectedFacts(namespaces: readonly Scope["namespace"][]): StoredFact[];
   restrictTo(facts: ReadonlySet<StoredFact>): MemoryVisibilityCheck;
 }>;
+
+declare const keptFacts: unique symbol;
+/** What an owner forgot, kept for one job. A host cannot read it. */
+export interface KeptFacts { readonly [keptFacts]: never }
+/**
+ * Make one for a job with several transactions, such as sorting a batch, and give it to every check in that job. The
+ * forgotten records are then read once. Before each check the database says whether one was added, changed or removed,
+ * and then they are read again. Do not keep it after the job: the records of someone who forgot a lot take tens of megabytes.
+ */
+export function createKeptFacts(): KeptFacts;
+/**
+ * Which of these stored memories are hidden, for a host that needs only this. The answer is that of `readVisibility`. It
+ * costs less: with `keptFacts` the records are read once for a job, and in one read-only snapshot a forgotten vector is
+ * read only when a memory is close to it.
+ */
+export function checkRows(query: Connection["query"], owner: string, entries: readonly MemoryEntry[], options?: {
+  hashSessionKey?: FactMatchPolicy["hashSessionKey"]; keptFacts?: KeptFacts;
+}): Promise<{ id: string; hidden: boolean }[]>;
+/**
+ * Read what this owner forgot, and tell for any text whether it says one of these things. It is compared as a stored
+ * message is when something is forgotten. A text that cannot be compared counts as saying it.
+ */
+export function createForgottenTextCheck(query: Connection["query"], owner: string,
+  fingerprintKeys: NonNullable<RawReadOptions["fingerprintKeys"]>): Promise<(text: string) => Promise<boolean>>;
 
 /**
  * Read the exact memory row and stored evidence using the live query of the current operation.
