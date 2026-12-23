@@ -1,16 +1,17 @@
 import { constants } from 'node:fs';
-import { open, lstat } from 'node:fs/promises';
+import { open, lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, normalize } from 'node:path';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { inPersonalFolder } from '../client/private-state.mjs';
 const readObservers=new AsyncLocalStorage();
 export const withSourceReadObserver=(observer,work)=>readObservers.run(observer,work);
 
 // The caller supplies the one authorized source on every invocation. No enumeration.
 export async function openSource(path, onStat) {
-  if (!['linux','darwin'].includes(process.platform)) throw new Error('source_platform_unverified');
+  if (!['linux','darwin','win32'].includes(process.platform)) throw new Error('source_platform_unverified');
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path ||
       path.length > 8192 || path.includes('\0')) throw new Error('invalid_source_path');
-  return process.platform === 'darwin' ? openDarwin(path, onStat) : openLinux(path, onStat);
+  return { linux: openLinux, darwin: openDarwin, win32: openWindows }[process.platform](path, onStat);
 }
 
 // Linux fd-relative traversal prevents a swapped parent from redirecting the read.
@@ -84,6 +85,34 @@ async function openDarwin(path, onStat) {
       .filter(Boolean).map(async handle => handle.close()));
     throw error;
   }
+}
+
+// Windows cannot be told not to follow a link. Links and junctions both show as links, so every level is looked at before
+// and after, and the opened file has to be the one with that name and with no other name. As on macOS this is a series of
+// looks and not one, and it is no boundary against the same user. Only what lies in the person's own folder is read.
+async function openWindows(path, onStat) {
+  const [drive, ...names] = path.split('\\'), levels = names.map((_, i) => i ? drive + '\\' + names.slice(0, i).join('\\') : drive + '\\');
+  if (!/^[a-z]:$/iu.test(drive) || names.some(name => !name || name.includes(':')) || !inPersonalFolder(await realpath(path))) throw new Error('invalid_source_path');
+  const look = async () => {
+    const seen = [];
+    for (const level of levels) { const stat = await lstat(level, { bigint: true }); if (!directory(stat)) changed(); seen.push(stat); }
+    const stat = await lstat(path, { bigint: true });
+    if (stat.isSymbolicLink() || !stat.isFile()) changed();
+    return [...seen, stat];
+  };
+  // Node 22.12 to 22.16 and 24.0 to 24.1 name device 0 for a path, and the right one for an open file.
+  const isThis = (named, opened) => named.ino === opened.ino && (named.dev === opened.dev || named.dev === 0n), before = await look();
+  await checkpoints.getStore()?.('ancestor', { path });
+  const file = await open(path, constants.O_RDONLY);
+  try {
+    const opened = await file.stat({ bigint: true }), stat = await file.stat();
+    await checkpoints.getStore()?.('opened', { path });
+    if (!opened.isFile() || opened.nlink !== 1n || !Number.isSafeInteger(stat.size)) throw new Error('invalid_source_file');
+    let after; try { after = await look(); } catch { changed(); }
+    if (!isThis(before.at(-1), opened) || before.some((level, i) => !same(level, after[i]))) changed();
+    onStat?.(stat);
+    return file;
+  } catch (error) { await file.close(); throw error; }
 }
 
 export async function readBytes(file,start,end) {
