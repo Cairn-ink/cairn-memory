@@ -30,6 +30,8 @@ export async function currentHost(configPath,{detect=detectRunningHost,launch=la
     // Read diagnostic evidence before a retry replaces an expired marker.
     // Finished history remains independent of who scheduled the first probe.
     verdict.pendingNotice=await pendingCaptureNotice(configPath,host,{now});
+    // A check that was given up stays an attempt without a result: the retry replaces its marker.
+    if(verdict.pendingNotice)await recordQualificationAttempt(configPath,host,{now});
     await scheduleQualification(configPath,host,launch);
   }
   return {...verdict,host};
@@ -120,7 +122,7 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       if (validateHook(input).event !== event) return '';
       return captureStopNotice(configPath,config,input,qualification,{...noticeOptions,signal});
     }
-    const program = await pendingCaptureNotice(configPath,host) ? undefined : host.identity;
+    const program = checking || !await pendingCaptureNotice(configPath,host) ? host.identity : undefined;
     input??=await readHookInput(stream,{deadlineMs:300});
     let sessionToken;
     if (event === 'SessionStart') {

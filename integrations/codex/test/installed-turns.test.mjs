@@ -25,9 +25,10 @@ import { resolveClient } from '../../client/pairing.mjs';
 import { hostedTargetId } from '../../client/transport-hosted.mjs';
 import { cursorPath, readCursor } from '../cursor.mjs';
 import { finishedQualification, recordQualificationAttempt, writePromptRecall } from '../installed-state.mjs';
-import { runInstalled } from '../installed.mjs';
+import { currentHost, runInstalled } from '../installed.mjs';
 import { FORMAT } from '../parser.mjs';
 import { binaryIdentity, canonical, KNOWN_FORMATS } from '../qualification.mjs';
+import { withSourceReadObserver } from '../source.mjs';
 import { seenSource } from '../worker.mjs';
 import { header, item, jsonl, session } from './helpers.mjs';
 
@@ -107,6 +108,13 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, runtime
     await rm(await qualification('.pending'), { force: true });
     if (status !== 'qualified') await recordQualificationAttempt(config, await host());
   };
+  // A check that was killed leaves its marker. Ten minutes later the screen says that memory is
+  // paused, and the next hook starts another check.
+  const givenUp = async () => {
+    await utimes(await qualification('.pending'), new Date(), new Date(Date.now() - 600000));
+    const { pendingNotice } = await currentHost(config, { detect: host, launch: async () => {} });
+    assert.equal(pendingNotice, true);
+  };
   if (checked) await check(); else await checking();
   await writePromptRecall(config, false);
   assert.equal((await resolveClient({ client: 'codex', home, root, usesClaude: false, isolatedCodex: true,
@@ -177,7 +185,7 @@ async function installation(t, { codex, parent, clock, stall: stallDisk, runtime
     assert.equal((await readCursor(cursor)).offset, (await stat(rollout)).size);
   }
   const place = () => readFile(cursor, 'utf8').catch(error => { assert.equal(error.code, 'ENOENT'); });
-  return { root, config, installed, put, host, check, checking, workers, remote, rollout, cursor, place, input, run, lateStop, hook, say, captured, idle, holding,
+  return { root, config, installed, put, host, check, checking, givenUp, workers, remote, rollout, cursor, place, input, run, lateStop, hook, say, captured, idle, holding,
     sent: word => captured.filter(body => body.includes(word)).length,
     // The worker asks for the pause state first. The answer waits until the test has done its part.
     async during(work) {
@@ -340,6 +348,7 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
   for (const [name, stop, start] of [
     ['a check that fails', f => f.check('changed'), () => utimes(shared.codex, new Date(), new Date())],
     ['a check without a result', f => f.check('no result'), () => {}],
+    ['a check that was given up', f => f.givenUp(), () => {}],
     ['a pause', f => setPaused(f.root, true), f => setPaused(f.root, false)],
     ['a pause on the website', f => { f.remote.paused = true; f.remote.generation = 1; }, f => { f.remote.paused = false; }],
     ['turning Cairn off', f => f.put(f.config, { ...f.installed, enabled: false }),
@@ -365,36 +374,59 @@ test('turns of an installed Codex', { skip: process.platform !== 'linux', timeou
 
   await t.test('before the check has passed, a hook reads nothing of the conversation', { timeout: 60000 }, async t => {
     const f = await installation(t, shared, { checked: false, prompted: false }), launched = [];
-    // A hook that looks into this file does nothing.
-    await writeFile(f.rollout, 'no conversation\n');
-    await f.run('UserPromptSubmit', f.input('UserPromptSubmit'));
-    assert.equal((await readCursor(f.cursor)).observedEnd, 16);
-    await f.run('Stop', f.input('Stop'), { slowAt: performance.now() + 60000,
-      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } });
+    const readsOf = async work => {
+      const reads = [];
+      await withSourceReadObserver(({ start, end }) => reads.push([start, end]), work);
+      return reads;
+    };
+    await f.say('PRIVATE');
+    const { size, file } = await seenSource(f.rollout);
+    // The boundary looks at the last byte: is the last line complete?
+    assert.deepEqual(await readsOf(() => f.run('UserPromptSubmit', f.input('UserPromptSubmit'))), [[size - 1, size]]);
+    assert.equal((await readCursor(f.cursor)).observedEnd, size);
+    assert.deepEqual(await readsOf(() => f.run('Stop', f.input('Stop'), { slowAt: performance.now() + 60000,
+      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } })), []);
     const [{ generation, ...handoff }] = launched;
     assert.equal(generation, (await readControlState(f.root)).generation);
     assert.deepEqual(handoff, { client: 'codex', parser: FORMAT, sessionId: session, path: f.rollout, cwd: f.input('Stop').cwd,
-      byteEnd: 16, endIntent: false, release: (await seenSource(f.rollout)).file, host: await f.host() });
+      byteEnd: size, endIntent: false, release: file, host: await f.host() });
   });
 
   await t.test('a worker that waits for the check reads nothing after Cairn was turned off', { timeout: 60000 }, async t => {
-    const f = await installation(t, shared, { checked: false });
+    const f = await installation(t, shared, { checked: false }), launched = [], reads = [], { setTimeout } = globalThis;
     await f.say('WAITING');
-    await f.hook('Stop');
+    await f.run('Stop', f.input('Stop'), { slowAt: performance.now() + 60000,
+      launch: async (_config, _installed, content) => { launched.push(JSON.parse(content)); } });
     const before = await f.place();
+    let looks = 0;
+    t.mock.method(globalThis, 'setTimeout', (work, ms, ...rest) => { looks += ms === 100; return setTimeout(work, ms, ...rest); });
+    const worker = withSourceReadObserver(read => reads.push(read), () => f.run('worker', launched[0]));
+    await until(() => looks > 1, 'the worker to wait');
     await f.put(f.config, { ...f.installed, enabled: false });
     await f.check();
-    await f.idle();
-    assert.deepEqual([f.captured.length, await f.place()], [0, before]);
+    await worker;
+    assert.deepEqual([reads, f.captured.length, await f.place()], [[], 0, before]);
   });
 
   await t.test('a worker waits only while the check is running, and not for ever', { timeout: 60000 }, async t => {
     const f = await installation(t, shared, { checked: false, prompted: false }), began = performance.now();
     assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 300 })).status, 'pending');
     assert.ok(performance.now() - began >= 300);
+    // Without another limit it is 30 seconds.
+    const { now } = performance;
+    let later = 0, ended = false;
+    const clock = t.mock.method(performance, 'now', () => now.call(performance) + later);
+    const waiting = finishedQualification(f.config, await f.host()).finally(() => { ended = true; });
+    later = 20000;
+    await delay(500);
+    assert.equal(ended, false);
+    later = 30001;
+    assert.equal((await waiting).status, 'pending');
+    clock.mock.restore();
     await f.check('no result');
+    const again = performance.now();
     assert.equal((await finishedQualification(f.config, await f.host(), { waitMs: 60000 })).status, 'pending');
-    assert.ok(performance.now() - began < 30000);
+    assert.ok(performance.now() - again < 30000);
   });
 
   await t.test('only a check that did not pass is kept as history', { timeout: 60000 }, async t => {

@@ -99,7 +99,7 @@ for (const lang of ['en', 'zh']) {
     const f = await fixture(c), run = await onMacOS(f), setup = ['setup', '--client', 'codex', '--lang', lang];
     await run(setup);
     await appendFile(join(f.codexHome, 'config.toml'), '\n[mcp_servers.cairn.http_headers]\nAccept = "application/json"\n');
-    says(await run(setup), 'codex_macos_next');
+    for (const more of [[], ['--manual-token']]) says(await run([...setup, ...more]), 'codex_macos_next');
   });
 
   test(`on macOS, a Codex that cannot be verified is not blamed on its version (${lang})`, async c => {

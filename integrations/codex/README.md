@@ -210,10 +210,10 @@ update of Codex does not wait for this first probe: `UserPromptSubmit` records t
 content-free boundary of its session, and the hook at the end of the turn starts a worker,
 which waits up to 30 seconds for the verdict before it opens the conversation. The boundary
 carries a token for that binary alone (`armWhileChecked` in `worker.mjs`). It is void when
-the first probe ends without a pass, when another binary passes, and after a pause or a new
-generation; the next hook then sets a new one. Exec runs get neither. Only a probe that did
-not pass is kept as history, because a session start then says that memory is paused. Setup
-removes that history. Setup/status also qualify outside
+the first probe ends without a pass or is given up after ten minutes, when another binary
+passes, and after a pause or a new generation; the next hook then sets a new one. Exec runs
+get neither. Only a probe that did not pass is kept as history, because a session start then
+says that memory is paused. Setup removes that history. Setup/status also qualify outside
 the hook hot path, in disposable HOME/CODEX_HOME with no model calls. Detached workers
 re-check the originating binary’s identity/verdict before capture. Unknown rollout
 creators require trusted current-host or current-policy cached creator format

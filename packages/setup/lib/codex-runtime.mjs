@@ -664,8 +664,8 @@ export async function setupInstalledCodex(context) {
       write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));
     }
     reportBackups(identityPlan,write,t);
-    // Any other header, for example Accept, is no sign-in.
-    progress.codexToolsSignedIn=Boolean(context.credential || existing?.transport.http_headers_helper || flags.includes('--manual-token'));
+    // Any other header, for example Accept, is no sign-in, and with one no token was asked for.
+    progress.codexToolsSignedIn=Boolean(context.credential || existing?.transport.http_headers_helper || (!hasMCPAuth && flags.includes('--manual-token')));
     if(!context.coordinated){if(macos)write(t(progress.codexToolsSignedIn?'codex_restart':'codex_macos_next'));else {write(t('next_codex'));write(t('optional_mcp'));}}
     if(context.verbose && !macos)write(t('codex_startup_gate'));return 0;
   } catch(error) {
