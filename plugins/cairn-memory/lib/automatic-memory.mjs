@@ -178,6 +178,7 @@ export const startedByProgram = (env) => /^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT
 
 // The line for a session start that has no token, so that automatic memory
 // never stops without a word: at the first such start, then at most once a day.
+// Whoever never set it up may want it that way, and is told only once.
 // A start that has a token clears the record, so the next loss is told at once.
 // Nobody would see it in a run that a program started, so such a run does not
 // use up the day's one either. Whoever turned automatic memory off is not told
@@ -194,10 +195,11 @@ export function missingTokenLine(env = process.env, { usedWithToken = false, now
     }
     if (startedByProgram(env)) return undefined;
     if (!automaticMemoryEnabled(env) && existsSync(migratedRecord(root))) return undefined;
-    if (last !== undefined && Math.abs(now - last) < REMIND_EVERY_MS) return undefined;
+    const notice = automaticMemoryEnabled(env) || usedWithToken ? "gone" : "never";
+    if (last !== undefined && (notice === "never" || Math.abs(now - last) < REMIND_EVERY_MS)) return undefined;
     rmSync(record, { recursive: true, force: true });
     mkdirSync(record, { recursive: true, mode: 0o700 });
-    return NOTICES[automaticMemoryEnabled(env) || usedWithToken ? "gone" : "never"][language(env)];
+    return NOTICES[notice][language(env)];
   } catch {
     return undefined;
   }

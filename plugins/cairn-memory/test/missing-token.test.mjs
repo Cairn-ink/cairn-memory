@@ -8,21 +8,31 @@ const HOUR = 60 * 60 * 1000;
 const gone = /^Cairn's sign-in on this computer is gone.*npx @cairn-ink\/memory setup.*restart Claude Code/u;
 const never = /^Cairn's automatic memory is not set up yet.*npx @cairn-ink\/memory setup.*restart Claude Code/u;
 
-for (const [name, options, env, text] of [
-  ['someone who never set it up', {}, {}, never],
-  ['someone whose token is gone, with the option on', {}, on, gone],
-  ['someone who updated after the token was gone', { used: true }, {}, gone],
+for (const [name, options, env] of [
+  ['someone whose token is gone, with the option on', {}, on],
+  ['someone who updated after the token was gone', { used: true }, {}],
 ]) test(`${name} is told once a day at most`, async t => {
   const f = await computer(t, options);
   const said = await f.start(env);
   assert.deepEqual(Object.keys(said), ['systemMessage'], 'for the person, not for the model');
-  assert.match(said.systemMessage, text);
+  assert.match(said.systemMessage, gone);
   assert.equal(await f.start(env), '', 'not at every conversation');
   await f.age(23 * HOUR);
   assert.equal(await f.start(env), '');
   await f.age(25 * HOUR);
-  assert.match((await f.start(env)).systemMessage, text);
+  assert.match((await f.start(env)).systemMessage, gone);
   assert.equal(await f.start(env), '');
+});
+
+test('someone who never set it up is told once, and again only when a token was there and is gone', async t => {
+  const f = await computer(t);
+  assert.match((await f.start()).systemMessage, never);
+  for (const hours of [0, 25, 24 * 40]) {
+    await f.age(hours * HOUR);
+    assert.equal(await f.start(), '');
+  }
+  assert.equal(await f.start({ ...on, ...token }), '');
+  assert.match((await f.start(on)).systemMessage, gone);
 });
 
 test('the notice follows the language of the computer, and never says that something was deleted to someone new', async t => {
