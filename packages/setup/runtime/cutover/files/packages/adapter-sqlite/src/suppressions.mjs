@@ -694,7 +694,7 @@ export function createSuppressionStore(port, hashSession, markDirty, migratedRaw
         const position = { id: messageId, occurredAtMs };
         if (!allowsRawSession(db, scope, client, raw.sessionKeyHash, policy.facts) || raw.refusesSource(position, true) ||
             migratedRaw?.blocksEvent(db, { scope, client, eventId: messageId }) ||
-            migratedRaw?.blocks(db, scope, receipt, [position]) ||
+            migratedRaw?.blocksReceipt(db, scope, receipt) ||
             migratedRaw?.blocksSpan(db, scope, receipt, messageId)) return true;
         const session = migratedRaw?.storageSession(db, scope, receipt) ?? receipt;
         const archived = readRawRow(db, scope, session, messageId);

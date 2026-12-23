@@ -250,8 +250,23 @@ An explicitly paired plugin uses the recorded durable shared root:
   and a new one makes every Codex session start again at its next hook;
 - `sessions/*.json`: byte cursors, pending retry bounds, generation, incomplete-line discard state,
   and an optional `ownSkillTurn: true` boolean (no command or response content),
-  keyed by a hash of the Claude session id;
+  keyed by a hash of the Claude session id. On native Windows also the website pause
+  generation and target, and from plugin 0.3.14 `hostedAccount`, a scrypt hash of the
+  endpoint and token, and `startHostedGeneration` for a start that is not used yet;
+- `hosted-pause-seen.json` (native Windows, from 0.3.14): the website pause generation
+  that was last seen as active, with the same hash of the endpoint and token;
+- `capture-due/` (from 0.3.14): an empty directory for each turn that is due and not saved
+  yet. Its name holds a hash of the session id, the transcript's size in bytes, and a hash
+  of the local pause generation and the account. It is removed when the turn is saved, after
+  a pause or a change of account, when automatic memory is turned off, or after 30 days;
+- `capture-missed/` (from 0.3.14): an empty directory for each save that never started. Its
+  name holds the time and a random id. It is removed after 7 days;
+- `automatic-memory-reminder/` (from 0.3.14): an empty directory whose time says when the
+  last notice about a missing token was shown;
 - process-owned lock files coordinating control changes and session capture.
+
+These records stay on the computer and are never sent. They hold no text, path, session id
+or token.
 
 Version 0.1.2 also stores coordination metadata under
 `~/.cairn-memory-clients/`, independently of `CLAUDE_PLUGIN_DATA`:
@@ -364,7 +379,11 @@ Stop and PreCompact pipe only session id, transcript path, working directory,
 and a content-free control generation directly to the detached worker. The
 plugin does not write a capture queue to disk or add the handoff to the worker
 environment, and assistant text present elsewhere in the raw hook event is
-discarded before handoff.
+discarded before handoff. From 0.3.14 it notes on disk only that a turn is due, as
+an empty directory in `capture-due` (see the list above). A turn whose save failed is
+read again from Claude Code's own transcript: by the next save of that conversation,
+which goes on from its last position, or when a new conversation starts in the same
+project folder, and then only up to the size in that note.
 
 The API token is supplied by Claude Code plugin configuration and is not written by this plugin.
 
@@ -836,7 +855,15 @@ first prompt can authorize bytes appended after one transcript-size snapshot at
 hook entry, using only that recall's validated active observation. This adds at
 most one stat, with no transcript read or extra network call. A prompt record
 already on disk at that snapshot is conservatively omitted. Later prompts never
-add or refresh these tags. A denied observation, busy capture lock, unknown byte
+add or refresh these tags. From plugin 0.3.14 a new conversation (session start
+`startup` or `clear`) whose transcript does not exist yet can be captured from its
+first byte: the start hook records the account hash, the hosted generation last
+seen for that account and the local generation, and the first capture uses the
+start only when all three are unchanged. A pause, another account, a resumed or
+forked conversation, an unknown source, a run that a program starts (`claude -p` or
+the Agent SDK) or an existing transcript leaves the first capture at EOF. There,
+text waiting under one account is never sent to another one. A denied observation,
+busy capture lock, unknown byte
 boundary or insufficient recall cleanup time leaves the first capture to establish
 EOF; Stop still requires a fresh observation matching both tags. POSIX-only
 availability diagnostics and root revocation checkpoints are skipped there. Other platforms never

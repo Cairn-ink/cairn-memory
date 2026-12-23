@@ -1,0 +1,82 @@
+// Saves that are still owed, so that a turn which could not be saved is made up
+// later, and a save that never started leaves a trace.
+//
+// The records are empty directories under the plugin data directory: no file is
+// opened, and no text, path or session id is stored. A name in "capture-due"
+// holds a hash of the session id, the transcript's size when the turn was due,
+// and a hash of the pause generation and account at that moment. The size bounds
+// what may be made up: text typed after it, for example while capture was off,
+// is never part of it. After a pause, or under another account, the last hash no
+// longer matches and nothing is made up.
+// A name in "capture-missed" holds only the time of a save that never started.
+
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readdir, rmdir, stat } from "node:fs/promises";
+import { isAbsolute, join } from "node:path";
+
+const DUE = /^([a-f0-9]{32})\.([1-9]\d{0,15})\.([a-f0-9]{32})$/;
+const MISSED = /^([1-9]\d{12})-[a-f0-9-]{36}$/;
+const DUE_DAYS = 30; // Claude Code itself removes transcripts after 30 days by default.
+const MISSED_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+const dueDirectory = (root) => join(root, "capture-due");
+const missedDirectory = (root) => join(root, "capture-missed");
+const shortHash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 32);
+// A relative data path must never create anything in the user's project.
+const names = (root, directory) => root && isAbsolute(root) ? readdir(directory(root)).catch(() => []) : [];
+const make = async (root, directory, name) => {
+  if (root && isAbsolute(root)) await mkdir(join(directory(root), name), { recursive: true, mode: 0o700 });
+};
+
+export const dueSession = (sessionId) => shortHash(sessionId);
+export const dueAuthority = (generation, account) => shortHash(JSON.stringify([generation, account]));
+
+/** Records that everything now in the transcript is due. Returns its size. */
+export async function markDue(root, event, authority) {
+  const { size } = await stat(event.transcript_path);
+  if (size > 0) await make(root, dueDirectory, `${dueSession(event.session_id)}.${size}.${authority}`);
+  return size;
+}
+
+/** Everything due up to `end` was saved, or was refused for good. */
+export async function settleDue(root, session, end) {
+  for (const name of await names(root, dueDirectory)) {
+    const due = DUE.exec(name);
+    if (due?.[1] === session && Number(due[2]) <= end) await rmdir(join(dueDirectory(root), name)).catch(() => {});
+  }
+}
+
+/** The latest due record of each session, newest first. */
+export async function dueSaves(root, now = Date.now()) {
+  const latest = new Map();
+  for (const name of await names(root, dueDirectory)) {
+    const due = DUE.exec(name);
+    if (!due) continue;
+    const path = join(dueDirectory(root), name);
+    const at = await stat(path).then((info) => info.mtimeMs, () => undefined);
+    if (at === undefined) continue; // Settled meanwhile.
+    if (now - at > DUE_DAYS * DAY_MS) { await rmdir(path).catch(() => {}); continue; }
+    const [, session, size, authority] = due, end = Number(size);
+    if (!(latest.get(session)?.end >= end)) latest.set(session, { session, end, authority, at });
+  }
+  return [...latest.values()].sort((a, b) => b.at - a.at);
+}
+
+/** Records a save that never started, for example on a very busy computer. */
+export async function noteMissed(root, now = Date.now()) {
+  await make(root, missedDirectory, `${now}-${randomUUID()}`);
+  await missedSaves(root, now);
+}
+
+/** How many saves never started in the last days. Older records are removed. */
+export async function missedSaves(root, now = Date.now()) {
+  let count = 0;
+  for (const name of await names(root, missedDirectory)) {
+    const at = MISSED.exec(name)?.[1];
+    if (at === undefined) continue;
+    if (now - Number(at) > MISSED_DAYS * DAY_MS) await rmdir(join(missedDirectory(root), name)).catch(() => {});
+    else count += 1;
+  }
+  return count;
+}
