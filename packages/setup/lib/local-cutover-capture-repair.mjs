@@ -3,11 +3,29 @@ import { executableFor } from './local-descriptor.mjs';
 import { reconcileActiveCapture } from './local-cutover-detach.mjs';
 import { activeCodexQualification, captureSettings, captureSkippedOverLimitRecords, clientConfigDirectory, disableCapturePreference, showCapture } from './local-capture.mjs';
 
+// pending: no tool's hooks save anything until this setup, or a later one, is finished.
 export async function repairActiveCapture(root, maintenance, descriptor, engineId, repairing, selected,
-  { noCapture, reattach = false }, context, previousCapture = {}) {
+  { noCapture, reattach = false, pending = false }, context, previousCapture = {}) {
   const settings = await captureSettings(root);
   const executable = join(dirname(executableFor(root, engineId)), 'capture-cli.mjs');
-  const outcomes = [];
+  const repaired = [], outcomes = [], saving = new Set(repairing.filter(client => settings.clients[client]?.enabled));
+  // A tool that waits for the rest of the setup is not said to be on.
+  const say = async complete => {
+    const waiting = repairing.filter(client => pending && !complete && saving.has(client) &&
+      (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
+    for (const { client, receipt, outcome } of repaired) {
+      if (outcome.status === 'active' && waiting.includes(client)) continue;
+      if (outcome.status === 'active' && client === 'codex') {
+        outcome.qualification = await activeCodexQualification(receipt?.node ?? process.execPath,
+          outcome.request.installation.qualificationConfigPath, context);
+      }
+      const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+      outcomes.push({ client, requested: outcome.status !== 'disabled', failed: outcome.failed,
+        ...showCapture(client, outcome, context, skippedOverLimitRecords) });
+    }
+    if (waiting.length) context.write(context.t('local_capture_unsaved', { clients: waiting.length > 1
+      ? context.t('shared_clients') : waiting[0] === 'claude' ? 'Claude Code' : 'Codex' }));
+  };
   for (const client of repairing) {
     const report = selected.includes(client);
     const receipt = settings.clients[client];
@@ -18,22 +36,23 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
     let outcome;
     try {
       outcome = await reconcileActiveCapture(root, maintenance, descriptor, client, {
-        enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client],
+        enabled, nativePath, desired: { executable, node: process.execPath }, previous: previousCapture[client], context,
       });
+      if (outcome.status === 'active') saving.add(client);
+      if (disabled) {
+        await disableCapturePreference(root, descriptor, client);
+        saving.delete(client);
+      }
     } catch (error) {
-      if (!report || disabled) throw error;
+      if (!report || disabled || ['local_saving_busy', 'codex_lock', 'auth_interrupted'].includes(error.key)) {
+        await say(false).catch(() => {});
+        throw error;
+      }
       outcome = { status: 'blocked', reason: error.reason ?? 'configuration_conflict', failed: true };
     }
-    if (disabled) await disableCapturePreference(root, descriptor, client);
-    if (outcome.status === 'active' && client === 'codex' && report) {
-      const pinned = receipt ?? { engineId: descriptor.migration.sourceEngineId, node: process.execPath };
-      outcome.qualification = await activeCodexQualification(root, pinned, outcome.request.installation.qualificationConfigPath, context);
-    }
-    if (report) {
-      const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-      outcomes.push({ client, requested: outcome.status !== 'disabled', failed: outcome.failed,
-        ...showCapture(client, outcome, context, skippedOverLimitRecords) });
-    }
+    if (report) repaired.push({ client, receipt, outcome });
   }
+  // Said last: a tool that is still busy stops the repair of the others too.
+  await say(!repaired.some(({ outcome }) => outcome.failed));
   return outcomes;
 }

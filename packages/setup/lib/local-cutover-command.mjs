@@ -5,7 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { captureSkippedOverLimitRecords } from './local-capture.mjs';
+import { captureSkippedOverLimitRecords, checkUpgradedCodex, currentCodexCheck, noteUnsavedConversations, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -308,9 +308,19 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     }
   }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
+  // Hooks and memory tools refuse everything until an interrupted setup is finished.
+  if (current.state === 'active' && (descriptor.state === 'pending' || descriptor.state === 'installed' &&
+      await optionalJSON(join(current.maintenance, 'repair.json')).catch(() => true) !== undefined)) {
+    write(context.t('local_setup_unfinished'));
+    write.literal('npx @cairn-ink/memory setup --local');
+    return 2;
+  }
   writeCutoverState(current.state, context);
   if (current.state === 'paused') await writePausedRecovery(root, descriptor, context, current);
-  if (current.state !== 'active') return current.state === 'paused' ? 2 : 0;
+  if (current.state !== 'active') {
+    await noteUnsavedConversations(root, context).catch(() => {});
+    return current.state === 'paused' ? 2 : 0;
+  }
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
   if ((context.platform ?? process.platform) === 'linux' && daemonInjection(context.env ?? process.env)) {
@@ -321,7 +331,13 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     if (journal?.attempt !== current.cutover.attemptId ||
         !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) continue;
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    if (skippedOverLimitRecords > 0) {
+    const binding = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'binding.json'));
+    // An armed hook still refuses a Codex program that has not passed its check.
+    const check = client === 'codex' && binding?.phase === 'armed' && (context.platform ?? process.platform) === 'linux' ?
+      await currentCodexCheck(binding, descriptor.node, context) : undefined;
+    if (check && check.status !== 'qualified') {
+      showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
+    } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
@@ -338,6 +354,12 @@ async function optionalJSON(path) {
     if (error.code === 'ENOENT') return undefined;
     throw error;
   }
+}
+
+// A finished upgrade also leaves the previous engine's records disabled.
+async function noteUnfinishedUpgrade(root, context) {
+  const descriptor = await readDescriptor(root, { allowV2: true });
+  if ((await installedCutoverState(root, descriptor))?.state !== 'active') await noteUnsavedConversations(root, context);
 }
 
 export async function runInstalledCutover(action, context, { requestModel = false, reprepare = false } = {}) {
@@ -371,6 +393,8 @@ export async function runInstalledCutover(action, context, { requestModel = fals
         },
       }) });
     writeCutoverState(result.state, context);
+    if (result.state !== 'active') await noteUnsavedConversations(root, context).catch(() => {});
+    else if (action === 'confirm-activation') await checkUpgradedCodex(root, context).catch(() => {});
     return 0;
   } catch (error) {
     if (error.key === 'cutover_timeless_raw') {
@@ -391,6 +415,7 @@ export async function runInstalledCutover(action, context, { requestModel = fals
       const descriptor = await readDescriptor(root, { allowV2: true }).catch(() => null);
       await writePausedRecovery(root, descriptor, context);
     }
+    if (root) await noteUnfinishedUpgrade(root, context).catch(() => {});
     return 2;
   }
 }

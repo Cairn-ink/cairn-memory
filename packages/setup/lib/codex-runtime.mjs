@@ -231,7 +231,18 @@ async function rotateBoundary(root) {
   await rotateAutomaticBoundary(root);
 }
 
-export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false}) {
+export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform}) {
+  if (platform==='darwin') {
+    // The hooks find the running Codex through /proc, so on macOS they save and recall nothing.
+    write(`Codex ${hostVersion}`);write(t('codex_macos'));
+    // Claude Code does save there, and it shares the pause switch and the memory ID.
+    const config=await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined);
+    if(!config?.usesClaude)return;
+    if((await readControlState(config.root).catch(()=>undefined))?.paused){write(t('pause_done'));write(t('pause_shared'));}
+    const detected=await detectClients({home:config.home,setup:true,standardClaudeOrigin:true}).catch(()=>undefined);
+    if(detected?.keys.some(root=>root!==config.root))write(t('identity_reappeared'));
+    return;
+  }
   const path = join(home,'cairn','installation.json');
   const installed=await readInstallation(path).then(()=>true,()=>false);
   const verdicts=[{host:cliHost,verdict:hostVerdict??{status:'pending'},version:hostVersion}];
@@ -643,10 +654,15 @@ export async function setupInstalledCodex(context) {
         (await credentialCheck(endpoint,currentCredential,{...authOptions,signal}).catch(()=>null))?.installation)) {
       await recordInstallation(endpoint,await readCredential(path,endpoint),'codex',{...authOptions,signal,progress,t,write});
     }
-    write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
-    write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));reportBackups(identityPlan,write,t);
+    const macos=context.platform==='darwin';
+    if(macos)write(t('codex_macos'));
+    else {
+      write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
+      write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));
+    }
+    reportBackups(identityPlan,write,t);
     if(!context.coordinated){write(t('next_codex'));write(t('optional_mcp'));}
-    if(context.verbose)write(t('codex_startup_gate'));return 0;
+    if(context.verbose && !macos)write(t('codex_startup_gate'));return 0;
   } catch(error) {
     if(identityPlan?.backups.length){
       try{await restoreIdentity(identityPlan);write(t('identity_restored'));}

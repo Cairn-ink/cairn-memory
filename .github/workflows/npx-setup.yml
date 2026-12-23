@@ -2,7 +2,7 @@ name: One-command setup package
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "release/**"]
   push:
     branches: [main]
 
@@ -34,7 +34,7 @@ jobs:
           CAIRN_SETUP_TEST_NETWORK: '1'
         run: node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/setup-engine-cache"
       - run: node tools/testing/run.mjs packages/setup/test/local-uninstall-daemon-stop.test.mjs packages/setup/test/local-daemon-command.test.mjs
-      - run: node tools/testing/run.mjs packages/setup/test/setup-plugin-options.test.mjs
+      - run: node tools/testing/run.mjs packages/setup/test/setup-plugin-options.test.mjs packages/setup/test/windows-client-launch.test.mjs
       - name: Verify committed runtime bundles
         run: node packages/setup/build-runtime.mjs --check
       - name: Check source-only documentation

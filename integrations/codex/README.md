@@ -71,7 +71,10 @@ launcher supplies those responsibilities explicitly. The hook conversation ID is
 
 `prepareCapture(binding)` durably freezes a content-free pending manifest before
 launch. `runWorker(binding,{transport,guard,mode})` revalidates the supplied source
-and manifest under one cursor lock. A binding consists of the resolved private
+and manifest under the cursor lock and covers one bounded read window. A launched
+worker (`byteEnd`) goes on window by window, each under its own lock, to the file end
+that the last hook saw. All its windows share one 60-second deadline; what is left
+waits for another launched worker or the next hook. A binding consists of the resolved private
 root, opaque target/project IDs, authorized session ID and that invocation's
 source path. Bindings come from the launcher, never conversation content.
 Sources are supplied anew on each invocation; no old-session discovery/drain.
@@ -84,11 +87,13 @@ opaque identity, epochs/digests, finite coverage counters, pending byte/batch
 boundaries and event IDs. No path, raw session ID or source text is stored.
 Acknowledged and reason-skipped byte counts conserve the offset; truncation and
 unknown final tails remain visible. An authorized later hook may retry the same
-pending range. Loss of that source records `source_unavailable`; a new session
+pending range. Losing that source ends in `source_unavailable`; a new session
 cannot recover it. Replacement/truncation/mutation/path changes establish EOF
 with a gap. A changed project binding (including resume in another cwd) creates
 a new EOF epoch with `binding_changed`; old text is never sent under the new
 project. Pause-generation changes establish EOF and discard spanning lines.
+Only a hook, or a call without `byteEnd`, records these changes in the cursor. A
+launched worker that meets one stops without writing it.
 A frozen handoff whose binding differs from the current cursor returns
 `superseded` without changing that cursor. It cannot switch a resumed session
 back to its old cwd or skip the resumed project's first turn.
@@ -214,15 +219,19 @@ installation only reads cache and does not generate schema or create cache state
 The A7 installer primes the actual native verdict in its disposable home before
 the first prompt, without modifying runtime qualification gates.
 
-## Installer 0.6.3 native format evidence
+## Native format evidence
 
-The five-marker profile and five distinct fingerprints cover native
-0.160.1–0.167.2 snapshots. Frozen historical fixtures are unchanged; test
+The five-marker profile and thirteen distinct fingerprints cover native
+0.160.1–0.179.0 snapshots, the test build 0.180.0-alpha.28, and nine test builds
+from 0.171.0-alpha.13 to 0.180.0-alpha.5 that the VS Code extension carried.
+Frozen historical fixtures are unchanged. Test
 loaders replace only their marker arrays. The registry change invalidates
 both old qualified and old changed verdicts. An observing hook schedules
 qualification and stays closed; later eligible hooks run after success.
-Creators 0.163.0, 0.164.0, 0.165.0, 0.166.0, 0.167.0 and 0.167.2 are seeded
-from native rollout evidence.
+The seeded creators include the [29 tested versions](test/fixtures/answer-fields.json)
+from 0.167.1 through 0.179.0 and those test builds.
+Replies that the service hid, blocked or replaced are not saved.
+If an older writer omits the mark, the reply looks like an ordinary answer.
 
 [The native probe](../../scripts/probe-codex-rollout.mjs) enforces a fresh
 loopback-only network namespace before native execution. Each of 0.163.0,

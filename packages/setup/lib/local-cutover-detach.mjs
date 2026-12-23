@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { SetupError } from './errors.mjs';
+import { AuthError, SetupError } from './errors.mjs';
 import { captureTargetFor, cutoverId } from './local-cutover-journal.mjs';
 import { boundedJSON, parseStrictJSON } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
@@ -96,15 +96,29 @@ function mergePublishedHooks(current, published, events, binding, directory, nod
   return changed ? JSON.stringify(config, null, 2) + '\n' : current;
 }
 
-export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous }) {
+export async function reconcileActiveCapture(root, maintenance, descriptor, client, { enabled, desired, nativePath, previous, context }) {
   const record = await activeCaptureRecord(root, maintenance, descriptor, client);
   if (!record) return { status: 'disabled' };
   const { journal, request, directory, target, legacy } = record;
   if (nativePath && await nativePath() !== journal.settings) throw recovery();
   const [{ stateLock }, { nativeSettingsLock }, { nativeSnapshot, nativeWrite, events }, { trustedBinding, captureStoreIdentity },
     { privateRead, privateWrite }] = await Promise.all(['lock', 'settings', 'files', 'binding', 'state'].map(cutoverImport));
-  return nativeSettingsLock(journal.settings + '.cairn-local.lock', request, () =>
-    stateLock(join(legacy, '.setup.lock'), async () => {
+  // A hook keeps this lock while it saves, and other hooks can wait for it first.
+  const turn = async work => {
+    // Ctrl-C ends only this wait. With a free lock, setup finishes the change that it has begun.
+    const wait = context.signal?.aborted ? {} : { timeoutMs: 45000, signal: context.signal };
+    const notice = setTimeout(() => context.write(context.t('local_saving_wait', { client: caption(client) })), 2000);
+    try {
+      return await stateLock(join(legacy, '.setup.lock'), () => { clearTimeout(notice); return work(); }, wait);
+    } catch (error) {
+      if (context.signal?.aborted) throw new AuthError('interrupted');
+      throw error.message === 'state_busy' ? new SetupError('local_saving_busy', 2, { client: caption(client) }) : error;
+    } finally { clearTimeout(notice); }
+  };
+  const settingsLock = journal.settings + '.cairn-local.lock';
+  const held = error => { throw error.message === 'state_busy' ? new SetupError('codex_lock', 2, { path: settingsLock }) : error; };
+  return nativeSettingsLock(settingsLock, request, () =>
+    turn(async () => {
       const path = join(directory, 'binding.json');
       const binding = trustedBinding(parseStrictJSON(await privateRead(path)), directory);
       const { cutover } = descriptor.migration;
@@ -132,10 +146,10 @@ export async function reconcileActiveCapture(root, maintenance, descriptor, clie
       if (enable && (binding.phase !== 'armed' || desired.executable !== binding.executable))
         await privateWrite(path, JSON.stringify({ ...binding, executable: desired.executable, phase: 'armed' }) + '\n');
       return enable ? { status: 'active', request } : { status: 'disabled' };
-    }));
+    })).catch(held);
 }
 
-export async function disableActiveCapture(root, maintenance, descriptor, client, { t, write }) {
-  await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false });
+export async function disableActiveCapture(root, maintenance, descriptor, client, { t, write, signal }) {
+  await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, context: { t, write, signal } });
   write(t('local_capture_status', { client: caption(client), state: 'off', reason: 'off' }));
 }

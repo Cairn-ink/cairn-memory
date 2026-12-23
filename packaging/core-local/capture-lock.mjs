@@ -21,14 +21,14 @@ async function ownerOptions() {
     validateOwner: async owner => { isAlive(owner.pid, owner); } };
 }
 
-export async function captureLock(path, work, { signal } = {}) {
+export async function captureLock(path, work, { signal, timeoutMs = 250 } = {}) {
   signal?.throwIfAborted();
   const owner = await ownerOptions();
   await privateDirectory(dirname(path));
   await checkedPath(path, { missing: true });
   let value;
   const acquired = await withFileLock(path, async () => { value = await work(); }, {
-    timeoutMs: 250, pollMs: 10, signal, ...owner,
+    timeoutMs, pollMs: 25, signal, ...owner,
     validatePath: p => checkedPath(p, { missing: true }),
     read: p => privateRead(p, { missing: true }),
   });

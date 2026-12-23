@@ -6,7 +6,7 @@ import { cutoverRefusal as refuse, withColdStoreLease } from './local-cutover-le
 import { boundedJSON, canonicalPath, parseStrictJSON, publishCaptureStore } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 
-const { privateDirectory, privateRead, privateRemove, privateWrite, syncDirectory } = await cutoverImport('state');
+const { privateDirectory, privateList, privateRead, privateRemove, privateWrite, syncDirectory } = await cutoverImport('state');
 const { stateLock } = await cutoverImport('lock');
 const { readHostConfiguration, readHostProfile } = await cutoverImport('profile');
 const { inspectPreparation } = await cutoverImport('preparation');
@@ -143,6 +143,17 @@ async function writeBinding(directory, desired) {
   if (current !== text(desired)) await privateWrite(path, text(desired));
 }
 
+// The previous engine notes when it will check a Codex program again. The
+// result came from its own list of formats, but the current engine would wait
+// too and lose the first messages. A note that stays only delays that check.
+async function removeCodexWaits(root) {
+  const directory = join(root, 'capture-support/codex/qualification');
+  if (await canonicalPath(directory) !== directory) return;
+  for (const name of await privateList(directory)) {
+    if (/^[a-f0-9]{64}\.local-attempt\.json$/u.test(name)) await privateRemove(join(directory, name)).catch(() => {});
+  }
+}
+
 export async function activateCapture({ root, maintenance, descriptor, manifest, client, env, reattest, onCheckpoint,
   stagedStore, stageOnly = false }) {
   if (!Object.hasOwn(clients, client)) throw refuse('cutover_arguments');
@@ -218,6 +229,7 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     await reattest();
     const published = await nativeSnapshot(current.settings, request);
     if (published.text !== current.published || published.mode !== current.mode) throw refuse('cutover_capture_changed');
+    if (client === 'codex' && !alreadyArmed) await removeCodexWaits(root).catch(() => {});
     await writeBinding(directory, { ...binding, phase: 'armed' });
     await advance('capture-armed');
     return { state: 'capture-armed', client, generation: current.generation, targetPath: target };
