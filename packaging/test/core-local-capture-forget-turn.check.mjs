@@ -57,7 +57,7 @@ const header = line({ type: 'session_meta', payload: { id: sessionId, source: 'c
 async function session(t, client) {
   const { path } = createTestWorkspace(t, { prefix: 'core-local-forget-turn-' });
   const installation = join(path, 'capture', client), start = client === 'codex' ? header : '';
-  const options = { stateRoot: join(installation, 'state'), identityKeyPath: join(installation, 'identity.key'), authority: { client,
+  const options = { directory: join(installation, 'core-1'), stateRoot: join(installation, 'state'), identityKeyPath: join(installation, 'identity.key'), authority: { client,
     namespace: { projectId: 'synthetic-project' }, storeId: 'synthetic-store', targetId: 'synthetic-target', expectedNamespaceGeneration: 'initial' } };
   const context = { sessionId, sourcePath: join(path, 'transcript.jsonl'), pluginRoot: path,
     formatAuthority: client === 'codex' ? { format: FORMAT, sessionId, creatorVersion: '0.157.1', qualifiedCreatorVersion: null } : null };
@@ -72,6 +72,7 @@ async function session(t, client) {
   };
   await mkdir(dirname(options.stateRoot), { recursive: true, mode: 0o700 });
   await privateDirectory(options.stateRoot);
+  await privateDirectory(options.directory);
   await writeFile(options.identityKeyPath, '1'.repeat(64), { mode: 0o600 });
   await writeFile(context.sourcePath, start, { mode: 0o600 });
   const identity = await loadIdentity(options, context, operation), offset = Buffer.byteLength(start);
@@ -90,7 +91,7 @@ async function session(t, client) {
         dispatch: (selection, message, recovering) => dispatchCapture(service, scope, selection, message, operation.signal, recovering) });
     } finally { await source.close(); }
   }
-  return { ...formats[client], hook, write: (...rows) => appendFile(context.sourcePath, rows.join('')), saved: () => [...saved.values()],
+  return { ...formats[client], hook, directory: options.directory, write: (...rows) => appendFile(context.sourcePath, rows.join('')), saved: () => [...saved.values()],
     cursorPath: identity.cursorPath, skipped: () => readFile(join(identity.directory, identity.sessionKey + '.record-limit.json'), 'utf8').catch(() => null), size: async () => (await readFile(context.sourcePath)).length,
     offset: async () => JSON.parse(await readFile(identity.cursorPath, 'utf8')).offset };
 }
@@ -280,6 +281,10 @@ test('claude-code: where a turn begins', supported, async () => {
       [['out', ...both('a')], ['saved', ...both('b')]]],
     ['the ID changed before a note', s.ask('a', 'Ask a') + s.call('b', 'inspect_memory') + note('b', 'Base directory', { isMeta: true }) + forget('b', 'Answer a'),
       [['out', ...both('a')]]],
+    ['a command is sent while the tool that forgets runs', s.ask('a', 'Ask a') + forget('b', 'Answer a') + note('b', tidy) + s.say('b', 'Answer b'), [['out', ...both('a')], ['saved', 'Answer b']]],
+    ['a command that forgets is sent while a tool runs', s.ask('a', 'Ask a') + s.call('b', 'inspect_memory') + s.say('b', 'Answer a') + note('b', tidy) + forget('b', 'Answer b'),
+      [['saved', ...both('a')], ['out', 'Answer b']]],
+    ['a command has two records', note('a', tidy) + note('a', '<command-message>tidy</command-message>') + forget('a', 'Answer a'), [['out', 'Answer a']]],
     ['a compaction inside the turn', s.ask('a', 'Ask a') + s.call('a', 'inspect_memory') + note('z', 'Summary', { isCompactSummary: true }) + forget('z', 'Answer a'),
       [['out', ...both('a')]]],
     ['another hook asks for more', plain(s, 'a') + note('a', 'Stop hook feedback', { isMeta: true }) + forget('a', 'Answer more'), [['out', ...both('a'), 'Answer more']]],
@@ -362,6 +367,23 @@ test('codex: around a turn that is left out, the replies to a message that could
   await s.write(unread('d'), s.say('d', 'Answer d'), s.end('d'), forgets(s, 'e'), s.end('e'), goesOn('f'));
   assert.deepEqual(await s.hook('f'), { status: 'progress' });
   assert.deepEqual(s.saved(), [...both('c'), 'Answer f']);
+  // The turn that is left out has no message, either.
+  await s.write(unread('g'), s.say('g', 'Answer g'), s.end('g'), event('task_started', 'h'), s.call('h', 'forget_memory'), s.end('h'), goesOn('i'), plain(s, 'j'));
+  assert.deepEqual(await s.hook('j'), { status: 'progress' });
+  assert.deepEqual(s.saved(), [...both('c'), 'Answer f', ...both('j')]);
+});
+
+test('codex: a message in a form of a later Codex counts in a turn that is left out, and in the warning', supported, async t => {
+  const said = { type: 'UserMessage', content: [{ type: 'text', text: 'Later' }] };
+  const envelope = change => { const row = JSON.parse(item('a', said)); change(row); return line(row); };
+  for (const [name, message, expected] of [['a record', envelope(row => { row.type = 'later'; }), 1], ['an event', envelope(row => { row.payload.type = 'later'; }), 1],
+    ['an item', envelope(row => { row.payload.item.type = 'LaterMessage'; }), 1], ['a message that can be read', item('a', said), 0]]) {
+    const s = await session(t, 'codex'), counter = join(s.directory, 'format-skips.json');
+    await s.write(event('task_started', 'a'), message, s.call('a', 'correct_memory'), s.say('a', 'Answer a'), s.end('a'), event('task_started', 'b'), s.say('b', 'Answer b'), s.end('b'), plain(s, 'c'));
+    assert.deepEqual(await s.hook('c'), { status: 'progress' });
+    assert.deepEqual(s.saved(), [...(expected ? [] : ['Answer b']), ...both('c')], name);
+    assert.equal(JSON.parse(await readFile(counter, 'utf8').catch(() => '{"count":0}')).count, expected, name);
+  }
 });
 
 test('claude-code: around a turn that is left out, the output of a Cairn skill still is not saved', supported, async t => {

@@ -72,14 +72,15 @@ export async function advanceCapture({ options, identity, context, opened, curso
   }
   // What later messages depend on in a turn that is left out.
   async function past(marks) {
-    let { selection, suppressReplies } = cursor;
+    let { selection, suppressReplies } = cursor, missed = false;
     for (const range of marks) {
       const binding = producerInput(options, identity, context, opened.source, range, cursor.issuedOrdinal + 1, selection);
       const selected = await prepareCaptureRecord(binding, producerOptions(identity, operation), false, undefined, { read: false });
       suppressReplies = after(selected, { suppressReplies });
+      missed ||= selected.unread === true;
       selection = selectionAfter(client, { selection }, selected);
     }
-    return { selection, suppressReplies };
+    return { missed, next: { selection, suppressReplies } };
   }
   async function commitSkipped() {
     if (!skipped.length) return;
@@ -135,8 +136,9 @@ export async function advanceCapture({ options, identity, context, opened, curso
           await commitSkipped();
           if (turn.last && !turn.whole) return { status: 'waiting', reason: 'partial_record' };
           if (turn.last) return { status: advanced ? 'progress' : 'ready' };
-          const source = { ...cursor.source, anchor: await prove([], turn.end) };
-          await save({ ...cursor, offset: turn.end, source, ...await past(turn.marks) });
+          const source = { ...cursor.source, anchor: await prove([], turn.end) }, { missed, next } = await past(turn.marks);
+          await save({ ...cursor, offset: turn.end, source, ...next });
+          unread ||= missed;
           advanced = true;
           await scan.return();
           scan = undefined;

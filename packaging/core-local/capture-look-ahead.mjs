@@ -38,20 +38,23 @@ const signs = {
     // The result of a tool and the summary of a compaction belong to the turn they come in, whatever their ID.
     const machine = machineUserRecord(row);
     if (['tool-result', 'compact-summary'].includes(machine)) return { id, over: false };
+    // The result of a tool can already have the ID of the next turn. After an answer, only the text says that this turn begins.
+    const opens = opener.test(plain(message?.content)), known = id && turn.ids.size && !(turn.over && opens);
     return { id, first: id, over: false, marks: true,
-      begins: machine === null ? !id || id !== turn.id : id && turn.ids.size ? !turn.ids.has(id) : opener.test(plain(message?.content)) };
+      begins: machine === null ? !id || id !== turn.id : known ? !turn.ids.has(id) : opens };
   },
   codex({ type, payload } = {}, turn) {
     // A turn that was stopped half way can have the call without its item. Code that calls the tool leaves only the item.
     if (type === 'response_item') return { out: payload?.type === 'function_call' && editing(payload.name) };
-    if (type !== 'event_msg') return {};
     const { type: event, turn_id: named, item, turn_attribution: attribution } = payload ?? {};
+    // The replies to a message that could not be read are left out, too, until the next message. A later
+    // Codex can write a message in another way. The reader that saves decides, so all that look like one count.
+    const marks = item?.type === 'UserMessage' || [item?.content ?? []].flat().some(part => part?.type === 'text');
+    if (type !== 'event_msg') return { marks };
     // An item of an earlier turn can still come in a later one, so only a start begins a turn.
     return { id: turn.id ?? named, first: named, begins: ['task_started', 'turn_started'].includes(event) && named !== turn.id,
       over: ['task_complete', 'turn_complete', 'turn_aborted'].includes(event) || undefined,
-      out: attribution?.turn_trigger === 'exec' || item?.type === 'McpToolCall' && editing(item.tool),
-      // The replies to a message that could not be read are left out, too, until the next message.
-      marks: item?.type === 'UserMessage' };
+      out: attribution?.turn_trigger === 'exec' || item?.type === 'McpToolCall' && editing(item.tool), marks };
   },
 };
 
@@ -65,8 +68,8 @@ const signs = {
  * the records that later messages depend on.
  */
 export async function restOfTurn({ client, file, start, end, endedTurn }, { limits, signal }) {
-  const turn = { id: undefined, ids: new Set() }, apart = new Set(), marks = [];
-  let at = start, id, over = false, out = false, whole = true;
+  const turn = { id: undefined, ids: new Set(), over: false }, apart = new Set(), marks = [];
+  let at = start, id, out = false, whole = true;
   try {
     for await (const range of scanRawRecordRanges({ source: file, start, end }, { limits, signal })) {
       const sign = signs[client](await parsed(file, range) ?? undefined, turn);
@@ -77,7 +80,7 @@ export async function restOfTurn({ client, file, start, end, endedTurn }, { limi
       if (sign.apart) apart.add(range.start);
       turn.id ??= sign.first;
       if (sign.id) turn.ids.add(id = sign.id);
-      over = sign.over ?? over;
+      turn.over = sign.over ?? turn.over;
       out ||= sign.out === true;
       if (sign.marks) marks.push(range);
     }
@@ -85,6 +88,6 @@ export async function restOfTurn({ client, file, start, end, endedTurn }, { limi
     if (error.code !== 'raw_source_incomplete') throw error;
     whole = false;
   }
-  const open = !over && (id !== undefined && endedTurn !== undefined ? endedTurn !== id : endedTurn === null);
+  const open = !turn.over && (id !== undefined && endedTurn !== undefined ? endedTurn !== id : endedTurn === null);
   return { end: at, last: true, whole, open, out, apart, marks };
 }
