@@ -1908,9 +1908,9 @@ not reuse of these six.
   not write that; there these answers are not saved. If a later version writes
   the answers in another way, they are left out without a message until the plugin
   is updated.
-- **The end of the answer.** Claude Code asks for the save up to a quarter of a
-  second before it writes the last lines of the turn. The save waits for them, at
-  most three seconds. A version that does not name its last answer to hooks is not
+- **The end of the answer.** Claude Code asks for the save about a quarter of a
+  second before it writes the last lines of the turn. The save waits for them, for
+  about three seconds at most. A version that does not name its last answer to hooks is not
   waited for; there the answer can still come with the next turn.
 - **Not saved:** what you type after a slash command, and the reason you type
   when you refuse an ordinary action.

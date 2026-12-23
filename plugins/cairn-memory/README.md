@@ -79,9 +79,9 @@ Everything goes only to the Cairn endpoint in the plugin's settings (`https://ca
 default) over HTTPS. Use `/cairn-memory:pause` and `/cairn-memory:resume` to stop and restart it,
 and `/cairn-memory:status` to see whether it is on. To skip capture for one session, start Claude
 Code with `CAIRN_MEMORY_CAPTURE=off`. Hooks never block Claude Code: if Cairn is slow or down, the
-turn goes on without memory. A turn that could not be saved is saved with the next turn, or when you
-start a new conversation in the same folder, unless you paused memory or changed the account in
-between.
+turn goes on without memory. A turn that could not be saved is normally saved with the next turn, or
+when you start a new conversation in the same folder, unless you paused memory or changed the account
+in between.
 
 How capture, pause and multi-client pairing work in detail is in
 [Claude plugin details](https://github.com/Cairn-ink/cairn-memory/blob/main/docs/claude-plugin-details.md).

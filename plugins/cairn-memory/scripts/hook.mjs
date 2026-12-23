@@ -85,9 +85,23 @@ const accountFingerprint = () => fingerprint ??= fingerprintOf(endpoint, token);
 // worker, one file that hangs must not hold this up, nor recall after it.
 const positionAccount = async () => hostedConfig && token
   ? { hostedAccount: await (fingerprint ?? accountFingerprintNow(endpoint, token)) } : {};
-// A position that names no account comes from an earlier version and counts as this one.
-const underOtherAccount = (position, { hostedAccount }) => hostedAccount !== undefined &&
-  position.hostedAccount !== undefined && position.hostedAccount !== hostedAccount;
+const underThisAccount = (position, { hostedAccount }) => hostedAccount === undefined ||
+  position.hostedAccount === hostedAccount;
+// A position from an earlier version names no account. It belongs to the one that uses
+// the conversation first, even if none of its saves gets through. A start on Windows has
+// always named its account, so one that does not grants nothing.
+const unnamed = (position) => position.hostedAccount === undefined &&
+  !(position.startPending && portableHosted());
+const underNoAccount = (position, account) => unnamed(position) && !underThisAccount(position, account);
+const underOtherAccount = (position, account) => !unnamed(position) && !underThisAccount(position, account);
+// Hooks and saves can come late, when the conversation has already gone on under another
+// account. One that began before that has nothing to say about the position any more. A
+// clock that was set back is not taken for that, except by a few minutes.
+const LATE_MS = 10 * 60 * 1000;
+const comesLate = ({ startedAt, firstPromptAt }) => {
+  const since = Math.max(...[startedAt, firstPromptAt].map((at) => Date.parse(at)).filter(Number.isFinite));
+  return since > performance.timeOrigin && since - performance.timeOrigin < LATE_MS;
+};
 const contextReadFingerprint = prepareContextRead ? accountFingerprint().catch(() => undefined) : undefined;
 
 const { captureEvent } = await import("../lib/capture-event.mjs");
@@ -98,7 +112,7 @@ const {
   writeCaptureCursor,
 } = await import("../lib/capture-cursor.mjs");
 const { captureEventId, transcriptWindow } = await import("../lib/transcript.mjs");
-const { endsWithAnswer, nextTurn, turnWindow } = await import("../lib/turn-window.mjs");
+const { endOfTurn, turnWindow } = await import("../lib/turn-window.mjs");
 const { dueAuthority, dueSaves, dueSession, markDue, missedSaves, settleDue } = await import("../lib/capture-due.mjs");
 const { installId } = await import("../lib/identity.mjs");
 const {
@@ -543,6 +557,11 @@ async function writeStartBoundary(path, state, guard) {
   }
 }
 
+// The start never waits for a lock. A start that runs out of time leaves its locks behind,
+// and only a hook that waits clears them away, so the next prompt and the save do.
+const BRIEFLY = { timeoutMs: 250, pollMs: 10 };
+const controlWait = action === "start-boundary" ? { tryOnly: true } : action === "recall" ? BRIEFLY : {};
+
 async function writeLocalActiveStartBoundary(path, state, guard) {
   return withFileLock(join(dataDir, 'control.lock'), async () => {
     const control = await readControlState(dataDir);
@@ -550,10 +569,10 @@ async function writeLocalActiveStartBoundary(path, state, guard) {
     checkStartBoundary();
     const next = await state(control);
     if (next) await writeStartBoundary(path, next, guard);
-  }, { tryOnly: true });
+  }, controlWait);
 }
 
-async function writeActiveStartBoundary(path, state) {
+async function writeActiveStartBoundary(path, state, deadlineMs = START_BOUNDARY_BUDGET_MS) {
   const writeLocal = guard => writeLocalActiveStartBoundary(path, state, guard);
   if (!hostedConfig) return;
   // This start never observes the network. Only existing durable POSIX authority
@@ -568,8 +587,7 @@ async function writeActiveStartBoundary(path, state) {
   // This shared gate validates enforced/active state, intents, completion,
   // root rotation and the canonical root, then holds publication out through
   // our local control check and guarded atomic rename. Unknown means skip.
-  await withHostedPauseGate(hostedConfig, published.generation, writeLocal,
-    { deadlineMs: START_BOUNDARY_BUDGET_MS });
+  await withHostedPauseGate(hostedConfig, published.generation, writeLocal, { deadlineMs });
 }
 
 // The Windows start of a new conversation. It names everything the first save
@@ -610,7 +628,7 @@ async function startCapture(hookInput) {
   const existing = await captureMarkers(statePath, { strict: true });
   // Resume/compact need no write under the same account. In particular, never
   // queue behind a capture holding this lock across its network request.
-  const same = account.hostedAccount === undefined || existing.hostedAccount === account.hostedAccount;
+  const same = underThisAccount(existing, account);
   if (await readCaptureCursor(statePath) && same) return;
   if (same && (existing.startOffset !== undefined || existing.startPending)) return;
   await withFileLock(`${statePath}.lock`, async () => {
@@ -618,12 +636,11 @@ async function startCapture(hookInput) {
     let markers = await captureMarkers(statePath, { strict: true });
     // What another account could not save ends here: this one starts afresh.
     const moved = underOtherAccount(markers, account);
+    if (moved && comesLate(markers)) return;
     if (moved) markers = {};
     else {
-      // A record from before 0.3.15 names no account. From now on it is this one's,
-      // even if none of its saves gets through, so that a later change is noticed.
       const state = await sessionState(statePath);
-      if (markers.hostedAccount !== account.hostedAccount && Object.keys(state).length > 0) {
+      if (underNoAccount(state, account) && Object.keys(state).length > 0) {
         await writeLocalActiveStartBoundary(statePath, () => ({ ...state, ...account }));
         return;
       }
@@ -671,22 +688,38 @@ const beginAtEnd = (statePath, transcriptPath, markers, account) =>
     };
   });
 
-// A save that comes late finds its turn behind the position, which can belong to
-// another account by then. It has nothing to say about that position any more.
-const comesLate = ({ offset }, turnEnd, size) => turnEnd !== undefined && offset >= turnEnd && offset <= size;
-
-// A save notes a change of account before it asks the network for anything. If it
-// fails there, what was typed under this account is not left for the other one.
-async function leaveOtherAccount(statePath, transcriptPath, turnEnd) {
+// A save notes whose conversation this is before it asks the network for anything. If it
+// fails there, what was typed under this account is not left for another one. False means
+// that the conversation has already gone on under another account.
+async function noteAccount(statePath, transcriptPath, turnEnd) {
   const account = await positionAccount();
   const known = await sessionState(statePath).catch(() => undefined);
-  if (known && !underOtherAccount(known, account)) return;
+  if (known && underThisAccount(known, account)) return true;
+  let late = false, noted = true;
   const acquired = await withFileLock(`${statePath}.lock`, async () => {
     const state = await sessionState(statePath);
-    if (!underOtherAccount(state, account) || comesLate(state, turnEnd, (await stat(transcriptPath)).size)) return;
-    if (!await beginAtEnd(statePath, transcriptPath, {}, account)) throw new Error("capture_busy");
+    if (underThisAccount(state, account)) return;
+    if (underNoAccount(state, account)) {
+      noted = await writeLocalActiveStartBoundary(statePath, () => ({ ...state, ...account }));
+      return;
+    }
+    late = comesLate(state) ||
+      (turnEnd !== undefined && state.offset >= turnEnd && state.offset <= (await stat(transcriptPath)).size);
+    if (!late) noted = await beginAtEnd(statePath, transcriptPath, {}, account);
   });
-  if (!acquired) throw new Error("capture_busy");
+  if (!acquired || !noted) throw new Error("capture_busy");
+  return !late;
+}
+
+// The start has one second, and a busy computer can use that up. After a pause, the first
+// save would then find no beginning and leave the first turn out. A prompt is not in the
+// transcript yet while its hook runs, so the conversation can still begin here.
+async function beginAtPrompt(statePath, transcriptPath, account) {
+  if ((await readControlState(dataDir)).generation === "initial") return;
+  if (await stat(transcriptPath).then(() => true, (error) => error.code !== "ENOENT"))
+    await beginAtEnd(statePath, transcriptPath, {}, account);
+  else await writeActiveStartBoundary(statePath, ({ generation }) => ({
+    startPending: true, startGeneration: generation, startedAt: observedAt, ...account }), recallEnd);
 }
 
 async function recordFirstPrompt(hookInput) {
@@ -694,9 +727,9 @@ async function recordFirstPrompt(hookInput) {
   if (!dataDir || sessionId === undefined) return;
   const path = captureCursorPath(dataDir, sessionId);
   const known = await captureMarkers(path), account = await positionAccount();
-  if (known.firstPromptAt !== undefined && !underOtherAccount(known, account)) return;
-  // One try-only acquisition serializes marker publication with all cursor
-  // writers. A contended first capture retains initial:true; never wait for it.
+  if (known.firstPromptAt !== undefined && underThisAccount(known, account)) return;
+  // One short acquisition serializes marker publication with all cursor
+  // writers. A contended first capture retains initial:true.
   // All work follows the recall fetch/decision, so none adds prefetch I/O.
   await withFileLock(`${path}.lock`, async () => {
     let current = {};
@@ -705,13 +738,21 @@ async function recordFirstPrompt(hookInput) {
     // The start of this session could not note that the account changed. This
     // prompt is not in the transcript yet, so everything there is older.
     if (underOtherAccount(current ?? {}, account)) {
+      if (comesLate(current)) return;
       await beginAtEnd(path, hookInput.transcript_path, {}, account);
       current = await sessionState(path);
       if (underOtherAccount(current, account)) return;
     }
-    if (!current || typeof current !== "object" || Array.isArray(current) || Object.hasOwn(current, "firstPromptAt")) return;
+    if (!current || typeof current !== "object" || Array.isArray(current)) return;
     // A later prompt cannot retroactively classify bytes from an earlier capture.
-    if (current.captureSeen === true) return;
+    if (Object.hasOwn(current, "firstPromptAt") || current.captureSeen === true) {
+      if (underNoAccount(current, account)) await writeCaptureCursor(path, { ...current, ...account });
+      return;
+    }
+    if (Object.keys(current).length === 0 && !portableHosted()) {
+      await beginAtPrompt(path, hookInput.transcript_path, account).catch(() => {});
+      current = await sessionState(path);
+    }
     if (hostedConfig && !hostedPauseMode(hostedConfig).barrier &&
         recallAuthority?.config === hostedConfig && recallAuthority.target === hostedTargetId(hostedConfig) &&
         Number.isSafeInteger(recallPromptOffset) && recallPromptOffset >= 0 &&
@@ -733,7 +774,7 @@ async function recordFirstPrompt(hookInput) {
       checkRecall();
     }
     await writeCaptureCursor(path, { ...account, ...current, firstPromptAt: observedAt });
-  }, { tryOnly: true });
+  }, { ...BRIEFLY, deadlineMs: recallEnd });
 }
 
 // Only portable first-prompt authority uses this publisher. Check the exact
@@ -791,38 +832,12 @@ async function capture(hookInput, requestedGeneration) {
   if (!event) return;
   const compacting = hookInput.hook_event_name === "PreCompact";
   if (requestedGeneration === undefined) { await captureSession(event, undefined, { compacting }); return; }
-  const turnEnd = await endOfTurn(event.transcript_path, hookInput).catch(() => undefined);
+  const turnEnd = await endOfTurn({ size: async () => (await stat(event.transcript_path)).size,
+    read: (from, to) => readSlice(event.transcript_path, from, to) }, hookInput);
   const end = await markDue(credentialDir, event,
     dueAuthority(requestedGeneration, await accountFingerprint()), turnEnd).catch(() => undefined);
   await makeUp(event, requestedGeneration, { turnEnd, compacting });
   if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end);
-}
-
-// Claude Code calls its hooks first and writes the last lines of the turn up to a
-// quarter of a second later. A save waits for them, or the answer would be missing.
-const LAST_LINES_MS = 3_000, LAST_LINES_POLL_MS = 50, LAST_LINES_QUIET_MS = 500, ANSWER_BYTES = 1_048_576;
-
-// Where the turn ends that this save is for. The next one can begin while the
-// save is still starting, and its first lines belong to its own save. The
-// launcher measured the transcript before the last lines of this one.
-async function endOfTurn(path, { turn_size: measured, prompt_id: prompt, answer, hook_event_name: hook }) {
-  if (!Number.isSafeInteger(measured) || measured < 0) return undefined;
-  const started = performance.now();
-  for (let size, grown;; await new Promise((resolve) => setTimeout(resolve, LAST_LINES_POLL_MS))) {
-    const { size: length } = await stat(path);
-    if (length !== size) {
-      size = length;
-      grown = performance.now();
-      const next = size > measured ? nextTurn(await readSlice(path, measured, size), prompt) : undefined;
-      if (next !== undefined) return measured + next;
-      if (answer && endsWithAnswer(await readSlice(path, Math.max(0, size - ANSWER_BYTES), size), answer)) return size;
-    }
-    // Before a compaction no answer is named: there the file has to be quiet. An
-    // older Claude Code names none at all, and its save starts at once as before.
-    const quiet = performance.now() - grown >= LAST_LINES_QUIET_MS;
-    if (hook === "PreCompact" ? quiet : !answer) return size;
-    if (performance.now() - started >= LAST_LINES_MS) return size;
-  }
 }
 
 // Returning means that everything asked for was saved, or refused for good. A
@@ -884,7 +899,7 @@ async function captureOwed(hookInput) {
 // Returns true when it finished an earlier window and the transcript has more.
 async function captureSession(event, requestedGeneration, range = {}) {
   const statePath = captureCursorPath(dataDir, event.session_id);
-  if (range.dueEnd === undefined) await leaveOtherAccount(statePath, event.transcript_path, range.turnEnd);
+  if (range.dueEnd === undefined && !await noteAccount(statePath, event.transcript_path, range.turnEnd)) return;
   let hosted;
   if (hostedConfig) {
     // Initial observation and rotation share the existing observation duration.
@@ -942,6 +957,8 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
     throw new Error("capture_state_unreadable");
   const portable = Boolean(hosted) && portableHosted();
   const account = hosted ? await positionAccount() : {};
+  // What waits under one account is never sent to another one.
+  if (underOtherAccount(captureExtension, account)) return;
   const writeCursor = (path, value) => {
     // A real cursor replaces pending-start authority, including EOF barriers.
     const { startPending, startGeneration, startHostedGeneration, ...cursorState } = value;
@@ -985,13 +1002,11 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   const portableStart = pendingStart && portable && markers.hostedAccount === account.hostedAccount &&
     markers.startHostedGeneration === hosted.generation;
   if (
-    underOtherAccount(markers, account) || // What waits under one account is never sent to another one.
     (generation !== "initial" && (!cursor || cursor.generation !== generation) && !pendingStart) ||
     (portable && !portableStart && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation))
   ) {
     // Only the session's own save may move its position past unknown text.
     if (dueEnd !== undefined) return;
-    if (underOtherAccount(markers, account) && cursor && comesLate(cursor, turnEnd, size)) return;
     const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
     await writeCursor(statePath, {
       ...markers,

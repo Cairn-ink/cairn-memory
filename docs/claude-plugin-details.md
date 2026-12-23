@@ -107,6 +107,9 @@ history, when the synchronous start hook finishes within its budget and validate
 active local control. If the transcript is missing at start, this also requires locally
 published active hosted authority; unknown pending starts remain conservative after a
 pause. Existing transcripts still use only local control for their start boundary.
+From 0.3.15, when the start hook ran out of its one second, for example on a very busy
+computer, the hook of the first prompt writes the same record by the same rules. The
+prompt itself is not in the transcript yet at that moment.
 On native Windows, from 0.3.14, a new conversation can be captured from its start too, by the
 rules in the native Windows section below.
 Known gaps, which skip a turn and never send paused text: the first new session after
@@ -182,8 +185,8 @@ content-free journal recovery rules.
 
 Capture is handed to a detached worker so it survives the end of the session without delaying
 Claude's response. The launcher pipes only session id, transcript path, working directory, a
-content-free control generation and, from 0.3.15, the transcript's size and the hook's name
-directly to the worker. From 0.3.14
+content-free control generation and, from 0.3.15, the hook's name and, when they are known, the
+transcript's size, the id of the prompt and a hash of the last answer directly to the worker. From 0.3.14
 Claude Code waits up to ten seconds for the launcher (`timeout` in `hooks.json`) instead of one:
 on a busy computer Node alone can need longer than a second to start, and the save was then lost.
 It normally takes a fraction of a second. The worker environment adds `CAIRN_MEMORY_STATE_DIR` and, when supplied by the launcher, the
@@ -193,11 +196,13 @@ paired launcher handoffs validate it.
 
 ### What is saved
 
-A save takes one turn: from your message to the end of Claude's answer. Claude Code asks for the save
-a moment before it writes the end of that answer, so the save waits for it, at most three seconds. It
-ends there even when you have already sent the next message. Before a compaction, Claude Code may ask
-for a save in the middle of a turn; the last request of that save says so, because the turn is not
-over.
+A save normally takes one turn: from your message to the end of Claude's answer. Turns that could not
+be saved before go with it. Claude Code asks for the save a moment before it writes the end of that
+answer, so the save waits for it, for about three seconds at most; an answer that comes even later
+goes with the next save. The save ends there even when you have already sent the next message. Before
+a compaction, Claude Code may ask for a save in the middle of a turn; the last request of that save
+says so, because the turn is not over. When such a save is made up later by another conversation, it
+no longer says so.
 
 | In the conversation | What Cairn gets |
 | --- | --- |
@@ -252,7 +257,8 @@ from an earlier version belongs to the account that uses it first. When you rest
 another account and resume a conversation, Cairn goes on from the end of its transcript, so your next
 turn is the first one that the new account gets. If the start hook could not record that, for example
 on a very busy computer, your next message does. If that fails too, the save does it, and the turn
-that is just ending is skipped as well.
+that is just ending is skipped as well. A hook or save of the first account that is still running by
+then changes nothing any more.
 
 Cairn sees only the token. A new token of the same account, for example after you signed out of
 Claude Code and ran setup again, counts as another account: turns that were not saved before stay

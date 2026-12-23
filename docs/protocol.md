@@ -569,6 +569,9 @@ with a two-second host timeout; telemetry remains asynchronous. An existing curs
 or start boundary of the same account returns without acquiring the lock. An existing empty file
 starts at zero, while a missing transcript leaves the boundary unknown. A prompt
 marker or any earlier capture attempt prevents a late start from claiming EOF.
+On Linux and macOS, when no start was recorded and the local generation is no longer
+the first one, the first prompt's hook writes that record instead, under the same
+lock and the same checks; its prompt is not in the transcript yet.
 Even an empty capture persists `captureSeen`, without creating a trusted byte
 boundary, so subsequently flushed bytes remain eligible for `initial: true`.
 

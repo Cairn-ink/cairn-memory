@@ -17,6 +17,15 @@ async function until(f, hook, done) {
   }
   assert.fail('the hook never wrote its record');
 }
+async function untilFrom(f, hook, done) {
+  const path = captureCursorPath(f.dataDir, f.session), before = await readFile(path);
+  for (let tries = 0; tries < 30; tries++) {
+    await hook();
+    if (done(await f.state())) return;
+    await writeFile(path, before);
+  }
+  assert.fail('the hook never finished its record');
+}
 const has = key => state => state[key] !== undefined;
 // A start is recorded once the computer knows from an earlier conversation that
 // saving is not paused.
@@ -37,7 +46,7 @@ const next = [['synthetic-second', 'Next question'], ['synthetic-second', 'Next 
 
 const wordsOf = f => f.bodies.flatMap(({ messages }, index) => messages.map(({ content }) => [f.tokens[index], content]));
 
-for (const [name, before, { env = {}, noticed = 'start', portable = false, hooks = true } = {}] of [
+for (const [name, before, { env = {}, noticed = 'start', portable = false, hooks = true, asked = true } = {}] of [
   ['in a new conversation', async f => { await recordedStart(f, first); f.offline = true; }],
   ['in a new conversation on Windows', async f => { await recordedStart(f, first); f.offline = true; }, { portable: true }],
   ['when only the start was recorded', async f => { await recordedStart(f, first); }, { hooks: false }],
@@ -51,16 +60,21 @@ for (const [name, before, { env = {}, noticed = 'start', portable = false, hooks
   ['when no start noticed the change on Windows', async f => { await f.start('startup', first); f.up = false; }, { noticed: 'prompt', portable: true }],
   ['when only the save noticed the change', async f => { await f.start('startup', first); f.up = false; }, { noticed: 'save' }],
   ['when only the save noticed the change on Windows', async f => { await f.start('startup', first); f.up = false; }, { noticed: 'save', portable: true }],
+  ['when no hook of the first account got through', async f => { f.offline = true; }, { noticed: 'prompt', asked: false }],
 ]) test(`a turn that one account could not save never reaches another one, ${name}`, { timeout: 90000 }, async t => {
   const f = await computer(t, { portable });
   await before(f);
-  if (hooks) await say(f, 'Private', { ...first, ...env });
+  if (hooks) await say(f, 'Private', { ...first, ...env }, { prompt: asked });
   else await f.write(turn('Private'));
   Object.assign(f, { offline: false, up: true });
   const { hostedAccount } = await f.state(), other = { ...second, ...env };
-  if (noticed !== 'save') await until(f, () => noticed === 'start' ? f.start('resume', other) : f.ask(other),
-    state => state.hostedAccount !== hostedAccount);
-  for (const words of ['Next', 'Later']) await say(f, words, other, { prompt: noticed !== 'save' });
+  const changed = state => state.hostedAccount !== hostedAccount;
+  if (noticed === 'start') await until(f, () => f.start('resume', other), changed);
+  // One prompt has to do everything, so another try begins where the first one did.
+  if (noticed === 'prompt') await untilFrom(f, () => f.ask(other), state => changed(state) && has('firstPromptAt')(state) &&
+    (!portable || has('hostedTarget')(state)));
+  await say(f, 'Next', other, { prompt: noticed === 'start' });
+  await say(f, 'Later', other, { prompt: noticed !== 'save' });
   const sent = wordsOf(f);
   // The start or the prompt sees the change first. Otherwise the turn that is just ending is left out too.
   assert.deepEqual(sent.filter(([token]) => token === 'synthetic-second'), noticed === 'save' ? later : [...next, ...later]);
@@ -86,18 +100,20 @@ const forgetAccount = async f => {
   await writeFile(captureCursorPath(f.dataDir, f.session), JSON.stringify(state));
 };
 
-test('a position from before this version belongs to the account that uses it first', { timeout: 90000 }, async t => {
+for (const noted of ['start', 'prompt', 'save']) test(`a position from before this version belongs to the account that uses it first, noted by the ${noted}`, { timeout: 90000 }, async t => {
   const f = await computer(t);
   await recordedStart(f, first);
   await say(f, 'Saved', first);
   await forgetAccount(f);
-  // Its own saves never get through, so only the start can say whose it is.
+  // Its own saves never get through.
   f.offline = true;
   const before = await f.state();
-  await until(f, () => f.start('resume', first), has('hostedAccount'));
+  if (noted === 'save') await f.write(turn('Private'));
+  const hook = { start: () => f.start('resume', first), prompt: () => f.ask(first), save: () => f.save(undefined, 'Stop', first).catch(() => {}) }[noted];
+  await until(f, hook, has('hostedAccount'));
   const { hostedAccount, ...kept } = await f.state();
   assert.deepEqual(kept, before, 'nothing else changes');
-  await say(f, 'Private', first);
+  if (noted !== 'save') await say(f, 'Private', first, { prompt: false });
   f.offline = false;
   await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
   for (const words of ['Next', 'Later']) await say(f, words, second);
@@ -113,6 +129,50 @@ test('a save that stops half-way has already said whose the conversation is', { 
   await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
   await say(f, 'Next', second);
   assert.deepEqual(wordsOf(f), next);
+});
+
+for (const [hook, late] of [
+  ['save', f => f.save(undefined, 'Stop', first)], // Nobody measured where its turn ended.
+  ['prompt', f => f.ask(first)],
+  ['start', f => f.start('resume', first)],
+]) for (const portable of [false, true]) test(`a ${hook} that began before the second account came changes nothing${portable ? ' on Windows' : ''}`, { timeout: 90000 }, async t => {
+  const f = await computer(t, { portable });
+  await f.start('startup', first); await say(f, 'Saved', first);
+  const { hostedAccount } = await f.state();
+  let state;
+  f.meanwhile = async () => {
+    await until(f, () => f.start('resume', second), ({ hostedAccount: account }) => account !== hostedAccount);
+    state = await f.state();
+  };
+  await late(f);
+  assert.deepEqual(await f.state(), state);
+  for (const words of ['Next', 'Later']) await say(f, words, second);
+  assert.deepEqual(wordsOf(f).filter(([token]) => token === 'synthetic-second'), [...next, ...later]);
+  // The first account can come back at any time.
+  await until(f, () => f.start('resume', first), state => state.hostedAccount === hostedAccount);
+  await say(f, 'Back', first);
+  assert.deepEqual(wordsOf(f).slice(-2), [['synthetic-first', 'Back question'], ['synthetic-first', 'Back answer']]);
+});
+
+test('a clock that was set back by hours keeps no account out', { timeout: 60000 }, async t => {
+  const f = await computer(t);
+  await f.start('startup', first); await say(f, 'Saved', first);
+  const { hostedAccount, ...state } = await f.state(), hours = new Date(Date.now() + 3 * 3600_000).toISOString();
+  await writeFile(captureCursorPath(f.dataDir, f.session), JSON.stringify({ ...state, startedAt: hours, firstPromptAt: hours, hostedAccount }));
+  for (const words of ['Next', 'Later']) await say(f, words, second, { prompt: false });
+  assert.deepEqual(wordsOf(f).filter(([token]) => token === 'synthetic-second'), later);
+});
+
+test('a late save of the first account does not use up the first prompt of the second one on Windows', { timeout: 90000 }, async t => {
+  const f = await computer(t, { portable: true }), length = async () => (await readFile(f.transcript)).length;
+  await f.start('startup', first); await say(f, 'Saved', first);
+  const { hostedAccount } = await f.state(), late = await length();
+  await until(f, () => f.start('resume', second), state => state.hostedAccount !== hostedAccount);
+  const state = await f.state();
+  await f.save(late, 'Stop', first);
+  assert.deepEqual(await f.state(), state);
+  await say(f, 'Next', second);
+  assert.deepEqual(wordsOf(f).slice(-2), next);
 });
 
 for (const failed of [false, true]) test(`a late save of the first account changes nothing for the second one${failed ? ', whose own save failed' : ''}`, { timeout: 90000 }, async t => {

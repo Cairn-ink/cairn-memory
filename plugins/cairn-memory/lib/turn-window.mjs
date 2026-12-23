@@ -44,23 +44,66 @@ export function nextTurn(bytes, prompt) {
 export const answerHash = (text) => typeof text === "string" && text.trim() !== ""
   ? createHash("sha256").update(text.trim()).digest("hex") : undefined;
 
-/** Whether the last thing said in these bytes of a transcript is the answer with this hash. */
-export function endsWithAnswer(bytes, hash) {
+/**
+ * Whether the last thing said in these bytes of a transcript is the answer with
+ * this hash. The turn before can have ended with the same words, so what the
+ * person sent has to belong to `prompt`, if the transcript says so.
+ */
+export function endsWithAnswer(bytes, hash, prompt) {
+  if (bytes.at(-1) !== 0x0a) return false; // The last line is not complete.
   const parts = [];
-  let message;
+  let message, found = false;
   for (const line of bytes.toString("utf8").split("\n").reverse()) {
     let record;
     try { record = JSON.parse(line); } catch { continue; } // Not a whole record.
     if (!["user", "assistant"].includes(record?.type) || record.isSidechain === true) continue;
+    if (found) {
+      if (record.type === "user" && record.promptId !== undefined) return record.promptId === prompt;
+      continue;
+    }
     // One answer can take several records; all of them name the same message.
     if (record.type === "user" || (parts.length > 0 && record.message?.id !== message)) return false;
     message = record.message?.id;
     const { content } = record.message ?? {};
     parts.unshift(...(typeof content === "string" ? [content] :
       (Array.isArray(content) ? content : []).filter((block) => block?.type === "text").map(({ text }) => text)));
-    if (answerHash(parts.join("\n")) === hash) return true;
+    found = answerHash(parts.join("\n")) === hash;
+    if (found && prompt === undefined) return true;
   }
-  return false;
+  return found;
+}
+
+// Claude Code calls its hooks first and writes the last lines of the turn about a
+// quarter of a second later. A save waits for them, or the answer would be missing.
+const LAST_LINES_MS = 3_000, LAST_LINES_POLL_MS = 50, LAST_LINES_QUIET_MS = 500, ANSWER_BYTES = 1_048_576;
+const realTime = { now: () => performance.now(), wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)) };
+
+/**
+ * Where the turn ends that a save is for, or undefined. The next one can begin
+ * while the save is still starting, and its first lines belong to its own save.
+ * `turn_size` is what the launcher measured, before the last lines of this one.
+ * `file` answers `size()` and `read(from, to)`.
+ */
+export async function endOfTurn(file, { turn_size: measured, prompt_id: prompt, answer, hook_event_name: hook }, time = realTime) {
+  if (!Number.isSafeInteger(measured) || measured < 0) return undefined;
+  const started = time.now();
+  try {
+    for (let size, grown;; await time.wait(LAST_LINES_POLL_MS)) {
+      const length = await file.size();
+      if (length !== size) {
+        size = length;
+        grown = time.now();
+        const next = size > measured ? nextTurn(await file.read(measured, size), prompt) : undefined;
+        if (next !== undefined) return measured + next;
+        if (answer && endsWithAnswer(await file.read(Math.max(0, size - ANSWER_BYTES), size), answer, prompt)) return size;
+      }
+      // Before a compaction no answer is named: there the file has to be quiet. An
+      // older Claude Code names none at all, and its save starts at once as before.
+      const quiet = time.now() - grown >= LAST_LINES_QUIET_MS;
+      if (hook === "PreCompact" ? quiet : !answer) return size;
+      if (time.now() - started >= LAST_LINES_MS) return size;
+    }
+  } catch { return measured; } // It cannot be read just now. What came later is for the next save.
 }
 
 /**

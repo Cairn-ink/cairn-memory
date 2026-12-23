@@ -56,6 +56,9 @@ export async function computer(t, { portable = false } = {}) {
     t.after(() => { if (child.exitCode === null) child.kill(); });
     let output = '';
     child.stdout.on('data', chunk => output += chunk); child.stderr.on('data', chunk => output += chunk);
+    // What happens while this hook has started and gets no further.
+    const { meanwhile } = f;
+    if (meanwhile) { f.meanwhile = undefined; await new Promise(resolve => setTimeout(resolve, 300)); await meanwhile(); }
     child.stdin.end(JSON.stringify({ session_id: f.session, transcript_path: transcript, cwd: '/synthetic/project', ...input }));
     assert.equal(await new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); }), 0, output);
     return output;

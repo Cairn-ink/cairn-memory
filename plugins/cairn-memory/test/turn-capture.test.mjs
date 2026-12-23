@@ -8,7 +8,6 @@ import { captureCursorPath } from '../lib/capture-cursor.mjs';
 import { setPaused } from '../lib/control-state.mjs';
 import { conforms } from '../lib/hosted-contract.mjs';
 import { captureEventId, legacyTranscriptMessages } from '../lib/transcript.mjs';
-import { answerHash } from '../lib/turn-window.mjs';
 import { assistant, bytes, computer, jsonl, now, plugin, recorded, user } from './turn-capture-harness.mjs';
 
 test('every batch is marked, and what the person said during the turn says how', { timeout: 60000 }, async t => {
@@ -215,43 +214,44 @@ test('a question asked before a pause and answered after it is not saved', { tim
 // moment later: 0.1 to 0.2 seconds in 2.1.356.
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-test('a save waits for the answer that its turn ended with', { timeout: 60000 }, async t => {
-  const f = await computer(t);
-  await f.start();
-  await f.write([user('Synthetic question')]);
-  await f.launch('Stop', undefined, { last_assistant_message: 'Synthetic first half\nand the rest\n' });
-  await pause(700);
+// How long, and until when, is in turn-end.test.mjs. Here a real save waits for real
+// lines. `check` gets the time that this process took to write them. It can be held up
+// for longer than the save waits, and then the case says nothing.
+async function whileWaiting(t, begin, records, limit, check) {
+  for (let tries = 0; tries < 5; tries++) {
+    const f = await computer(t);
+    await f.start();
+    const saving = begin(f);
+    // The worker is up once it has written what it knows about the token.
+    for (let i = 0; i < 4000 && !(await readdir(f.dataDir)).some(name => name.startsWith('credential')); i++) await pause(5);
+    const up = performance.now();
+    await pause(60);
+    await f.write(records);
+    const took = performance.now() - up;
+    await saving;
+    if (took < limit) return check(f);
+  }
+  assert.fail('this process was held up every time');
+}
+
+test('a save waits for the answer that its turn ended with', { timeout: 120000 }, async t => {
   // One answer in two records, as with every block that Claude Code writes.
-  await f.write(['Synthetic first half', 'and the rest\n'].map(text => { const record = assistant(text); record.message.id = 'synthetic-answer'; return record; }));
-  await f.settled();
-  assert.deepEqual(f.texts(), [['Synthetic question', 'Synthetic first half', 'and the rest']]);
-  assert.equal(f.bodies[0].window.final, true);
-  // An answer that never comes only makes the save late.
-  await f.write([user('Another question')]);
-  await f.save((await readFile(f.transcript)).length, 'Stop', undefined, { answer: answerHash('Never written') });
-  assert.deepEqual(f.texts().at(-1), ['Another question']);
-  // The answer of the turn before does not count, and the next turn ends the wait.
-  const [asked, same] = [user('Same again?'), assistant('Another answer')];
-  await f.write([assistant('Another answer'), asked]);
-  const saving = f.save((await readFile(f.transcript)).length, 'Stop', undefined, { answer: answerHash('Another answer') });
-  await pause(700);
-  await f.write([same, user('The next question')]);
-  await saving;
-  assert.deepEqual(f.texts().at(-1), ['Another answer', 'Same again?', 'Another answer']);
+  const answer = ['Synthetic first half', 'and the rest\n'].map(text => {
+    const record = assistant(text); record.message.id = 'synthetic-answer'; return record; });
+  await whileWaiting(t, async f => {
+    await f.write([user('Synthetic question', { promptId: 'synthetic-turn' })]);
+    await f.launch('Stop', undefined, { prompt_id: 'synthetic-turn', last_assistant_message: 'Synthetic first half\nand the rest\n' });
+    await f.settled();
+  }, answer, 2500, f => {
+    assert.deepEqual(f.texts(), [['Synthetic question', 'Synthetic first half', 'and the rest']]);
+    assert.equal(f.bodies[0].window.final, true);
+  });
 });
 
-test('a save before a compaction waits until the file is quiet', { timeout: 60000 }, async t => {
-  const f = await computer(t);
-  await f.start();
+test('a save before a compaction waits until the file is quiet', { timeout: 120000 }, async t => {
   const records = now(recorded['menu-one']), before = records.slice(0, 3);
-  await f.write(before);
-  const saving = f.save(bytes(before), 'PreCompact');
-  // The worker is up: it has just written what it knows about the token.
-  for (let i = 0; i < 4000 && !(await readdir(f.dataDir)).some(name => name.startsWith('credential')); i++) await pause(5);
-  await pause(60);
-  await f.write(records.slice(3, 4));
-  await saving;
-  assert.deepEqual(f.texts(), [['Synthetic words CASE one', 'Synthetic comment 8.', 'Synthetic question 1: which shelf?', 'Upper shelf']]);
+  await whileWaiting(t, async f => { await f.write(before); await f.save(bytes(before), 'PreCompact'); }, records.slice(3, 4), 400, f =>
+    assert.deepEqual(f.texts(), [['Synthetic words CASE one', 'Synthetic comment 8.', 'Synthetic question 1: which shelf?', 'Upper shelf']]));
 });
 
 test('the first line of the ending turn does not begin the next one', { timeout: 60000 }, async t => {
