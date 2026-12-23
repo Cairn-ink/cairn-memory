@@ -82,6 +82,8 @@ const cases = [
   ['new event of another thread', excluded, (r,p) => { p.type = 'future'; p.thread_id = 'other'; }],
   ['new row around another thread\'s reply', excluded, (r,p) => { r.type = 'future'; p.thread_id = 'other'; }, 'assistant'],
   ['telling event', stop, (r,p) => { p.type = 'userOpt-Out'; }],
+  ['event that takes a reply back', stop, () => ({ type: 'event_msg', payload: { type: 'item_moderated', item_id: 'item-1' } })],
+  ['event about the moderation of a turn', excluded, () => ({ type: 'event_msg', payload: { type: 'turn_moderation_metadata', metadata: 'CANARY' } })],
   ['start ignored', excluded, (r,p,i) => { p.type = 'item_started'; i.phase = 4; }],
   ['start of a reply ignored', excluded, (r,p,i) => { p.type = 'item_started'; i.extra = 'CANARY'; }, 'assistant'],
   ['item object', stop, (r,p) => { p.item = null; }],
@@ -111,6 +113,8 @@ const cases = [
   ['phase future', unread, (r,p,i) => { i.phase = 'future'; }, 'assistant'],
   ['moderation first', excluded, (r,p,i) => { i.moderation = { moderated: true }; i.extra = 'CANARY'; }, 'assistant'],
   ['moderation closed', excluded, (r,p,i) => { i.moderation = { moderated: false, future: null }; }, 'assistant'],
+  ['moderation of another kind', excluded, (r,p,i) => { i.moderation = 5; }, 'assistant'],
+  ['not moderated', save, (r,p,i) => { i.moderation = { moderated: false, display: null }; }, 'assistant'],
   ['outer null', save, (r,p) => { r.future = p.future = null; }],
   ['outer numbers', save, (r,p) => { r.future = 0; p.future = -1; }],
   ['outer telling number', unread, r => { r.expires_at = 0; }],
@@ -182,13 +186,13 @@ test('a piece that an earlier version began to send is cut in the same way again
 const values = [false, null, 0, '', [], {}, true, 1, 'CANARY', [0], { a: null }];
 const isSet = value => !!value && (typeof value !== 'object' || Object.keys(value).length > 0);
 const tells = [
-  ...'private incognito temporary ephemeral retention expire delete redact forget confidential sensitive hide hidden discard purge'.split(' ')
+  ...'private incognito temporary ephemeral retention expire delete redact forget confidential sensitive hide hidden discard purge moderat retract withh suppress censor'.split(' ')
     .flatMap(word => [word, `is_${word}`, `thread-${word}d`, `${word}Mode`, `chat${word[0].toUpperCase()}${word.slice(1)}`]),
   ...['opt_out', 'optOut', 'optout', 'user-opt-out', 'memoryOptOut', 'opted_out_at'],
   ...['store', 'persist', 'consent'].flatMap(word => [`do_not_${word}`, `never-${word}`, `dont${word[0].toUpperCase()}${word.slice(1)}`]),
 ].map(name => [name, isSet]);
 const bare = ['store', 'stored', 'persist', 'consent'].map(name => [name, value => value === false]);
-const silent = ['restored', 'thread_restored', 'auth_identity', 'withIdentifier', 'adopt_output', 'opt_output', 'optOuter', 'case_insensitive',
+const silent = ['turn_moderation_metadata', 'restored', 'thread_restored', 'auth_identity', 'withIdentifier', 'adopt_output', 'opt_output', 'optOuter', 'case_insensitive',
   'persist_extended_history', 'history_store', 'datastore', 'notify'].map(name => [name, () => false]);
 test('privacy names and values at the header and hook', () => {
   assert.match(PARSER_REVISION, /^[a-f0-9]{64}$/);

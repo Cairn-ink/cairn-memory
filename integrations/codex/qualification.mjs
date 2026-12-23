@@ -105,13 +105,16 @@ function neededFields() {
   const input = { session_id: 'string', cwd: 'string', transcript_path: 'string' };
   const agent = { agent_id: 'string', agent_type: 'string' };
   const textPart = { properties: { type: { literal: 'text' }, text: 'string' } };
+  const moderation = { properties: { moderated: 'boolean' } };
   return freezeTable({
     hooks: {
-      'session-start.command.input': { properties: { ...input, hook_event_name: { literal: 'SessionStart' }, source: 'string' } },
+      'session-start.command.input': { properties: { ...input, hook_event_name: { literal: 'SessionStart' }, source: 'string' },
+        optional: agent },
       'user-prompt-submit.command.input': { properties: { ...input, ...agent,
-        hook_event_name: { literal: 'UserPromptSubmit' }, prompt: 'string' } },
-      'stop.command.input': { properties: { ...input, hook_event_name: { literal: 'Stop' } } },
-      'pre-compact.command.input': { properties: { ...input, ...agent, hook_event_name: { literal: 'PreCompact' } } },
+        hook_event_name: { literal: 'UserPromptSubmit' }, prompt: 'string' }, optional: { source: 'string' } },
+      'stop.command.input': { properties: { ...input, hook_event_name: { literal: 'Stop' } }, optional: { ...agent, source: 'string' } },
+      'pre-compact.command.input': { properties: { ...input, ...agent, hook_event_name: { literal: 'PreCompact' } },
+        optional: { source: 'string' } },
       'user-prompt-submit.command.output': { properties: { hookSpecificOutput: { properties: {
         hookEventName: { literal: 'UserPromptSubmit' }, additionalContext: 'string' } } } },
       'session-start.command.output': { properties: { systemMessage: 'string' } },
@@ -120,11 +123,15 @@ function neededFields() {
       ThreadItem: { variants: [
         { properties: { type: { literal: 'userMessage' }, id: 'string', content: { items: textPart } } },
         { properties: { type: { literal: 'agentMessage' }, id: 'string', text: 'string' },
-          optional: { phase: 'string', delivery: 'string' } },
+          optional: { phase: 'string', delivery: 'string', moderation } },
       ] },
       UserInput: textPart,
       ThreadHistoryMode: { member: 'paginated' },
     },
+    // From this version on Codex marks a reply that is not to be shown in the reply itself.
+    // Without the mark there, we would not know such a reply.
+    marks: { since: [169, 0], appServer: { ThreadItem: { variants: [
+      { properties: { type: { literal: 'agentMessage' }, moderation } }] } } },
   });
 }
 const needs = neededFields();
@@ -205,22 +212,24 @@ function readableCase(conditions, need, lookup, writes) {
 
 const lookup = (definitions, prefix) => ref => typeof ref === 'string' && ref.startsWith(prefix) && definitions &&
   Object.hasOwn(definitions, ref.slice(prefix.length)) ? definitions[ref.slice(prefix.length)] : undefined;
-export function readableMessages(app) {
-  return Object.entries(needs.appServer).every(([key, need]) =>
+export function readableMessages(app, version) {
+  const holds = table => Object.entries(table).every(([key, need]) =>
     matches(app?.[key], need, lookup(app, '#/definitions/v2/')) === true);
+  return holds(needs.appServer) && (validVersion(version) && !since(version, ...needs.marks.since) || holds(needs.marks.appServer));
 }
-export function readable(evidence) {
+export function readable(evidence, version) {
   return Object.entries(needs.hooks).every(([key, need]) => {
     const doc = evidence?.hooks?.[key];
     return matches(doc, need, lookup(doc?.definitions, '#/definitions/'), key.endsWith('.output')) === true;
-  }) && readableMessages(evidence?.appServer);
+  }) && readableMessages(evidence?.appServer, version);
 }
 
-export function readableCreator(version) {
-  if (!validVersion(version)) return false;
-  const [major, minor, patch] = version.split(/[-+]/u, 1)[0].split('.').map(Number);
-  return major > 0 || minor > 157 || (minor === 157 && patch >= 1);
+// Is this Codex 0.<minor>.<patch> or later? A test build counts as the version it leads to.
+function since(version, minor, patch) {
+  const [major, ...rest] = version.split(/[-+]/u, 1)[0].split('.').map(Number);
+  return major > 0 || rest[0] > minor || (rest[0] === minor && rest[1] >= patch);
 }
+export const readableCreator = version => validVersion(version) && since(version, 157, 1);
 const directory = configPath => join(dirname(configPath),'qualification');
 async function safeCache(configPath,{create=false}={}) {
   const parent=dirname(configPath),home=dirname(parent);
@@ -372,7 +381,7 @@ export async function qualifyBinary(configPath,host,{collect=collectEvidence,cac
   try {
     const result=await collect(binary,join(temporary,'probe'));
     if(!await boundBinary(host)) return {status:'pending'};
-    const digest=fingerprint(result.evidence), accepted=readable(result.evidence);
+    const digest=fingerprint(result.evidence), accepted=readable(result.evidence,result.version);
     verdict={identity:host.identity,policy,version:result.version,
       status:accepted?'qualified':'changed',fingerprint:digest,
       ...(accepted && !KNOWN_FORMATS.includes(digest) ? {readable:true} : {}),
@@ -381,7 +390,7 @@ export async function qualifyBinary(configPath,host,{collect=collectEvidence,cac
     // Incomplete required schemas indicate drift. Failed probes remain retryable.
     // What was collected before one failed can still show that a message changed.
     const drift = ['schema_missing','schema_ref_missing','serde_marker_missing','embedded_schema_missing','embedded_schema_conflict'].includes(error.message) ?
-      error.message : error.appServer && !readableMessages(error.appServer) ? 'schema_changed' : undefined;
+      error.message : error.appServer && !readableMessages(error.appServer,error.version) ? 'schema_changed' : undefined;
     if(validVersion(error.version) && drift)
       verdict={identity:host.identity,policy,version:error.version,status:'changed',reason:drift};
     else return {status:'unavailable',reason:'probe_failed',...(validVersion(error.version)?{version:error.version}:{})};

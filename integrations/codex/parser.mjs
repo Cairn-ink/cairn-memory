@@ -33,7 +33,10 @@ const rules = {
   hook: ['hook_event_name','session_id','cwd','transcript_path','source','model','permission_mode','prompt',
     'turn_id','agent_id','agent_type','stop_hook_active','last_assistant_message','workspace_roots','trigger'],
   words: ['private','incognito','temporary','ephemeral','retention','expire','delete','redact','forget',
-    'confidential','sensitive','hide','hidden','discard','purge'],
+    'confidential','sensitive','hide','hidden','discard','purge',
+    'moderat','retract','withh','suppress','censor'],
+  // An event with such a word in its name. The mark that counts is the one in the reply.
+  harmless: ['turn_moderation_metadata'],
   kept: ['store','persist','consent'],
   denied: ['no','not','non','dont','never','without','disable','skip'],
 };
@@ -45,6 +48,7 @@ export const set = value => value !== false && value != null && value !== 0 && v
 export function telling(name, value = true) {
   const words = name.replace(/([a-z\d])([A-Z])/gu, '$1 $2').toLowerCase().split(/[^a-z\d]+/u).filter(word => word);
   const holds = list => words.some(word => list.some(start => word.startsWith(start)));
+  if (rules.harmless.includes(name)) return false;
   if (holds(rules.words) || /(?:^| )opt(?:ed)? ?out(?: |$)/u.test(words.join(' '))) return set(value);
   if (!holds(rules.kept)) return false;
   return words.some(word => rules.denied.includes(word)) ? set(value) : words.length === 1 && value === false;

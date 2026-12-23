@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, writeFile, rename } from 'node:fs/promises';
-import { fixture, header, item, jsonl } from './helpers.mjs';
+import { appendFile, readFile, writeFile, rename } from 'node:fs/promises';
+import { fixture, header, item, jsonl, stableCapture } from './helpers.mjs';
 import { virtualHook } from './lock-contention.mjs';
 import { workerFromHandoff } from '../hook.mjs';
 import { prepareCapture, runWorker, resetCapture, establishPauseBoundary, stopCapture, withHookScan } from '../worker.mjs';
 import { cursorPath, publishCursor } from '../cursor.mjs';
+import { transcriptDigest } from '../digest.mjs';
 import { MAX_LINE, MAX_READ, PARSER_REVISION } from '../parser.mjs';
 import { clientProjectId } from '../../client/pairing.mjs';
 import { setPaused } from '../../client/control-state.mjs';
@@ -178,6 +179,31 @@ test('a stop ends the launched loop and a pending range excludes unread records'
   assert.equal(result.state.suppressReplies, true);
   assert.equal(result.state.offset, header().length + item('Before').length + omitted.length + item('REPLY_CANARY', 2, 'assistant').length);
 });
+
+// The version before began to send this range. Between its four messages stand records that are left
+// out now, or that hold the replies after them back.
+test('a range that an earlier version began to send is sent again as it was', async t => {
+  const { transcript, cursor, sent: before } = JSON.parse(await readFile(new URL('./fixtures/pending-range.json', import.meta.url), 'utf8'));
+  const f = await fixture(t, { text: transcript }), { state } = await prepareCapture(f.binding);
+  assert.ok(state.pending.end < cursor.pending.end);
+  // These belong to this file and this folder.
+  const { file, binding, generation, arm } = state, digest = (await transcriptDigest(f.binding))(await readFile(f.path));
+  await publishCursor(cursorPath(f.root, f.binding.targetId, f.binding.sessionId),
+    { ...cursor, file, binding, generation, arm, pending: { ...cursor.pending, digest } }, state);
+  await run(f);
+  assert.deepEqual(f.calls.map(stableCapture), before);
+  assert.deepEqual([(await f.cursor()).offset, (await f.cursor()).pending], [cursor.pending.end, null]);
+});
+
+for (const type of ['item_moderated', 'item_retracted', 'item_withheld', 'item_suppressed', 'item_censored', 'turn_moderation_metadata'])
+  test('a reply that Codex takes back in a record of its own is not sent: ' + type, async t => {
+    const mark = jsonl({ type: 'event_msg', payload: { type, thread_id: 'synthetic', item_id: 'item-2' } });
+    const f = await fixture(t, { text: header() + item('Question', 1) + item('Reply', 2, 'assistant') + mark });
+    const { status } = await run(f);
+    // The last one has long been known and takes nothing back.
+    if (type === 'turn_moderation_metadata') assert.deepEqual(sent(f), ['Question', 'Reply']);
+    else assert.deepEqual([status, sent(f)], ['unsupported_format', []]);
+  });
 
 // A later version may know this envelope. What waits to be sent has to read the same then.
 test('a reply in a new envelope is left out of a pending range, and the replies after it are kept', async t => {

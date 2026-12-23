@@ -308,7 +308,8 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     let verdict={status:'pending'};
     try {
       host=await refreshObservedHost(host);
-      verdict=installed?await qualifyBinary(path,host,{cache:!dryRun}):await cachedQualification(path,host);
+      verdict=await cachedQualification(path,host);
+      if(installed && !['qualified','changed'].includes(verdict.status))verdict=await qualifyBinary(path,host,{cache:!dryRun});
     } catch { continue; }
     if(host.identity!==cliHost?.identity || host.kind!==cliHost?.kind)verdicts.push({host,verdict,version:verdict.version,observed:true});
   }
@@ -360,7 +361,7 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     if (await unreadCount(config.root) >= 3) write(t('codex_format_unread'));
     for (const [kind,count] of Object.entries(await stoppedCounts(config.root)))
       // The text about the older ones promises that new conversations are saved.
-      if (count && (kind!=='older' || verdicts.some(item=>item.saving))) write(t('codex_stopped_' + kind,{count}));
+      if (count && (kind!=='older' || works && verdicts.some(item=>item.saving))) write(t('codex_stopped_' + kind,{count}));
     const lastCapture = await readLastCapture(config.root);
     const localCaptureDate = lastCapture ? new Date(lastCapture.at) : null;
     const pad = value => String(value).padStart(2,'0');

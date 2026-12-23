@@ -17,7 +17,7 @@ import { translator } from '../lib/messages.mjs';
 const hooks = f => mergeHooks('',f.installation,f.config,null,true);
 async function status(f,verdict,language = 'en',{hooks:text = hooks(f),dryRun = false} = {}) {
   const lines = [];
-  await installedStatus({home:f.home,hostVersion:f.config.hostVersion,cliHost:f.host,hostVerdict:verdict,
+  lines.saves = await installedStatus({home:f.home,hostVersion:f.config.hostVersion,cliHost:f.host,hostVerdict:verdict,
     write:line => lines.push(line),t:translator(language),snapshot:async () => ({text}),dryRun});
   assert.ok(!lines.includes(translator(language)('status_unsafe')));
   return lines;
@@ -267,6 +267,7 @@ test('status says that conversations are saved only when saving is really set up
       const lines = await status(f,{status:'pending'},language,options), tr = translator(language);
       for (const name of ['codex_format_pending','codex_format_unchecked','codex_format_changed'])
         assert.equal(lines.includes(tr(name,{version})),name === text,name+'\n'+lines.join('\n'));
+      assert.equal(lines.saves,text === 'codex_format_unchecked');
     }
   };
   await says('codex_format_unchecked');
@@ -327,7 +328,12 @@ test('status separates recent stops, explicit refusals and older permanent stops
   // While nothing is saved, no line promises that new conversations are.
   await f.verdict('changed',true);
   const lines = await status(f,{status:'pending'}), tr = translator('en');
-  assert.deepEqual(['current','refused','older'].map(kind => lines.includes(tr('codex_stopped_'+kind,{count:1}))),[true,true,false]);
+  const stops = lines => ['current','refused','older'].map(kind => lines.includes(tr('codex_stopped_'+kind,{count:1})));
+  assert.deepEqual(stops(lines),[true,true,false]);
+  await f.verdict('qualified',true);
+  assert.deepEqual(stops(await status(f,{status:'qualified'})),[true,true,true]);
+  await privateWrite(f.installation,JSON.stringify({...f.config,enabled:false}));
+  assert.deepEqual(stops(await status(f,{status:'qualified'})),[true,true,false]);
 });
 
 test('a dry run checks another program too, and writes nothing',async t => {
@@ -338,9 +344,27 @@ if [ "$1" = --version ]; then echo 'codex-cli 0.167.0'; exit; fi
 echo '{"definitions":{"v2":{}}}' > "$4/codex_app_server_protocol.schemas.json"
 `,{mode:0o700});
   await observeHost(f.installation,{binaryPath,kind:'app-server',identity:await binaryIdentity(binaryPath)});
-  const before = await readdir(f.cache), blocked = translator('en')('codex_format_changed',{version:'0.167.0'});
+  const cache = async () => Object.fromEntries(await Promise.all((await readdir(f.cache)).map(async name =>
+    [name,await readFile(join(f.cache,name),'utf8')])));
+  const before = await cache(), blocked = translator('en')('codex_format_changed',{version:'0.167.0'});
   assert.ok((await status(f,{status:'pending'},'en',{dryRun:true})).includes(blocked));
-  assert.deepEqual(await readdir(f.cache),before);
+  assert.deepEqual(await cache(),before);
   assert.ok((await status(f,{status:'pending'})).includes(blocked));
-  assert.notDeepEqual(await readdir(f.cache),before);
+  assert.notDeepEqual(await cache(),before);
+});
+
+test('a dry run says the same as status about a program that passed its check and does not answer now',async t => {
+  const f = await unchecked(t), binaryPath = join(f.path,'editor');
+  await writeFile(binaryPath,'#!/bin/sh\nexit 1\n',{mode:0o700});
+  const editor = {binaryPath,kind:'app-server',identity:await binaryIdentity(binaryPath)};
+  await observeHost(f.installation,editor);
+  await f.verdict('qualified');
+  // The same passed check, for the editor's program.
+  const own = join(f.cache,f.host.identity+'.json'), passed = JSON.parse(await readFile(own,'utf8'));
+  await privateWrite(join(f.cache,editor.identity+'.json'),JSON.stringify({...passed,identity:editor.identity}));
+  await rm(own);
+  await f.verdict('changed');
+  const lines = await status(f,{status:'changed'},'en',{dryRun:true});
+  assert.deepEqual(lines,await status(f,{status:'changed'}));
+  assert.ok(lines.includes(translator('en')('codex_prompt_recall_status',{state:translator('en')('recall_per_host')})),lines.join('\n'));
 });

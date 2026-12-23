@@ -35,7 +35,7 @@ for (const [creator, accepted] of [['0.999.1-beta', true], ['0.157.0', false], [
     await privateWrite(policyPath(root, endpoint), JSON.stringify({ version: 1, dailyCap: 200, concurrency: 2 }));
     await writeFile(codex, version, { mode: 0o700 });
     const host = { binaryPath: codex, kind: 'cli', identity: await binaryIdentity(codex) };
-    const evidence = await formatFixture('0.167.2');
+    const evidence = await formatFixture('0.178.0');
     evidence.appServer.ThreadItem.description = 'extra';
     assert.equal((await qualifyBinary(config, host, { collect: async () => ({ version, evidence }) })).status, 'qualified');
     const saved = [];

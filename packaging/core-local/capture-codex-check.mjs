@@ -112,7 +112,8 @@ export async function codexCheckStatus(config) {
 // adds nothing.
 export async function statusIsCurrent(config, host) {
   return validHost(host) && (await lastMet(config))?.host.identity === host.identity &&
-    ((await codexCheckStatus(config)).status === 'qualified' || waits(await lastAttempt(config, host)));
+    ((await codexCheckStatus(config)).status === 'qualified' ||
+      !settled(await cachedQualification(config, host)) && waits(await lastAttempt(config, host)));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

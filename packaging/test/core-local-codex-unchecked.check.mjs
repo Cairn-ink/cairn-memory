@@ -18,13 +18,14 @@ import { attemptName } from '../core-local/capture-codex-qualification.mjs?origi
 
 const linux = { skip: process.platform !== 'linux', timeout: 240000 };
 const readJSON = path => JSON.parse(readFileSync(path, 'utf8'));
-const evidence = readJSON(new URL('../../integrations/codex/test/fixtures/binary-0.167.2/format.json', import.meta.url));
+const formats = Object.fromEntries(['0.167.2', '0.178.0'].map(version =>
+  [version, readJSON(new URL(`../../integrations/codex/test/fixtures/binary-${version}/format.json`, import.meta.url))]));
 
 async function program(path, config, version) {
   const binaryPath = join(path, version);
   writeFileSync(binaryPath, version, { mode: 0o700 });
   const host = { binaryPath, kind: 'cli', identity: await shared.binaryIdentity(binaryPath) };
-  const format = structuredClone(evidence);
+  const format = structuredClone(formats[version === '0.167.2' ? version : '0.178.0']);
   if (version === '1.1.0') format.appServer.ThreadItem.description = 'extra';
   const result = await shared.qualifyBinary(config, host, { collect: async () => ({ version, evidence: format }) });
   assert.equal(result.status, 'qualified');

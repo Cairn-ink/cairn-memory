@@ -9,12 +9,13 @@ import * as local from '../../../packaging/core-local/capture-codex-qualificatio
 import { collectEvidence } from '../schema-evidence.mjs';
 import { formatFixture } from './format-fixtures.mjs';
 
-const version = '1.1.0';
+// The last one before Codex marked hidden replies: the stored formats of this test lack the mark.
+const before = '0.168.0';
 const policy = cloud.fingerprint(cloud.KNOWN_FORMATS);
 const oldPolicy = '79400e596b7caf35711096511990734fc4b1ec4887702da9b28fee5e282635f3';
 const base = await formatFixture('0.167.2');
 
-async function program(t, evidence, extra = [], schema = { definitions: { v2: evidence.appServer } }) {
+async function program(t, evidence, { extra = [], schema = { definitions: { v2: evidence.appServer } }, version = before } = {}) {
   const { path } = createTestWorkspace(t);
   const binaryPath = join(path, 'codex'), config = join(path, 'installation.json');
   const script = `#!/bin/sh
@@ -36,8 +37,8 @@ ${[...Object.values(evidence.hooks), ...extra].map(doc => JSON.stringify(doc, nu
   return { path, host, config, verdict: { identity, version, policy, binarySha256 } };
 }
 
-async function probe(t, evidence, expected, { extra, schema, status = 'qualified', reason } = {}) {
-  const { path, config, host, verdict } = await program(t, evidence, extra, schema);
+async function probe(t, evidence, expected, { extra, schema, version = before, status = 'qualified', reason } = {}) {
+  const { path, config, host, verdict } = await program(t, evidence, { extra, schema, version });
   if (status === 'unavailable') {
     await assert.rejects(collectEvidence(host.binaryPath, join(path, 'probe')), { message: 'evidence_unavailable', version });
   }
@@ -64,8 +65,8 @@ test('optional documents, markers and unused references may disappear together',
   const e = structuredClone(base);
   e.serdeMarkers = [];
   // Remove even the transitive definitions for unused variants and fields.
-  const { ThreadItem, UserInput, ThreadHistoryMode } = e.appServer;
-  e.appServer = { ThreadItem, UserInput, ThreadHistoryMode };
+  const { ThreadItem, UserInput, ThreadHistoryMode, AgentMessageDelivery } = e.appServer;
+  e.appServer = { ThreadItem, UserInput, ThreadHistoryMode, AgentMessageDelivery };
   const agent = ThreadItem.oneOf.find(v => v.properties.type.enum.includes('agentMessage'));
   delete agent.properties.phase;
   delete e.hooks['stop.command.output'];
@@ -111,6 +112,14 @@ test('absent evidence is retryable, partial required evidence is changed', async
   await probe(t, e, e, { status: 'changed' });
 });
 
+test('a program that has to mark hidden replies is changed without the mark', async t => {
+  const marked = await formatFixture('0.180.0-alpha.28');
+  await probe(t, marked, marked, { version: '0.169.0' });
+  await probe(t, base, base, { version: '0.169.0', status: 'changed' });
+  // Also when the probe did not come to the hook documents.
+  await probe(t, { ...base, hooks: {} }, base, { version: '0.169.0', status: 'changed', reason: 'schema_changed' });
+});
+
 test('both old verdicts are probed again and both readers require the new mark', async t => {
   assert.deepEqual(cloud.KNOWN_FORMATS, local.KNOWN_FORMATS);
   assert.equal(cloud.KNOWN_FORMATS.length, 14);
@@ -129,7 +138,7 @@ test('both old verdicts are probed again and both readers require the new mark',
     await writeFile(file, JSON.stringify(old));
     for (const reader of [cloud, local]) {
       assert.deepEqual(await reader.cachedQualification(config, host), { status: 'pending' });
-      assert.equal(await reader.hasQualifiedCreator(config, version), false);
+      assert.equal(await reader.hasQualifiedCreator(config, before), false);
     }
     let probes = 0;
     const collect = (...args) => { probes++; return collectEvidence(...args); };
@@ -140,7 +149,7 @@ test('both old verdicts are probed again and both readers require the new mark',
     await writeFile(file, JSON.stringify({ ...current, readable }));
     for (const reader of [cloud, local]) {
       assert.deepEqual(await reader.cachedQualification(config, host), readable === true ? current : { status: 'pending' });
-      assert.equal(await reader.hasQualifiedCreator(config, version), readable === true);
+      assert.equal(await reader.hasQualifiedCreator(config, before), readable === true);
     }
   }
 });
