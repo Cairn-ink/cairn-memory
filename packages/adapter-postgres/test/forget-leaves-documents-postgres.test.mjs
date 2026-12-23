@@ -365,6 +365,23 @@ test("a document that says nothing but a forgotten text with a secret in it is h
     cards: { later: [room], list: [calls], twin: [calls] } });
 });
 
+test("a document that says nothing but a sentence that was forgotten under the first mask rules is hidden", dbTest, async t => {
+  const f = await open(t);
+  // The first version of the rules took the date for a phone. Now it is kept.
+  const dentist = "The dentist is on Wednesday (2026-12-30) at three.", masked = "The dentist is on Wednesday [REDACTED] at three.";
+  const list = `Appointments\n\nFor the new flat.\n- ${dentist}\n- ${calls}`;
+  await f.save("list", list);
+  await f.save("alone", dentist);
+  await f.save("titled", `Teeth\n\n${dentist}`);
+  assert.equal((await f.rows("UPDATE memories SET text = $2, text_hash = $3 WHERE user_id = $1 AND text = $4 RETURNING id",
+    [masked, createHash("sha256").update(masked.toLowerCase()).digest("hex"), dentist])).length, 1);
+  await f.forget(masked);
+  const { originals, memories } = await f.shown();
+  assert.deepEqual([originals, memories], [["list"], [calls]]);
+  await f.save("again", dentist);
+  assert.deepEqual((await f.shown()).originals, ["list"]);
+});
+
 test("a row that a host writes for a forget counts in the same way", dbTest, async t => {
   const f = await open(t);
   for (const [name, content] of Object.entries({ ...documents, copy: diet, titled: `Food\n\n${diet}` })) await f.save(name, content);
