@@ -1,7 +1,8 @@
-import { verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
+import { rawRecordSourceIdentity, verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
 import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/planner.mjs';
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
+import { restOfTurn } from './capture-look-ahead.mjs';
 import { clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
 import { MAX_REDACTED_MESSAGE_UNITS, RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
   sourceSize, verifyCursorSource, anchor, sourceReason }
@@ -36,13 +37,15 @@ async function captureMessage(message, selectedUnitBound) {
   return { id, role, occurredAtMs: occurredAt === null ? null : Date.parse(occurredAt), content: parts.join('') };
 }
 
-export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed }) {
+export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed, endedTurn }) {
   const { client, namespace } = options.authority;
   const projectId = namespace.projectId || null;
   if (cursor.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
   let selected, scan, scanEnd, advanced = false, cursorWriteFailed = false;
   // Inspected records without a message, after the cursor and not yet committed to it.
   let skipped = [];
+  // Up to here, the turns may be saved, without the records that a program wrote into them.
+  let looked = 0, apart = new Set();
   const position = () => skipped.at(-1) ?? cursor;
   const save = async next => {
     validateCursor(next, identity, client);
@@ -59,6 +62,15 @@ export async function advanceCapture({ options, identity, context, opened, curso
       }
       return await anchor(identity, fresh, end);
     } finally { await fresh.close(); }
+  }
+  // What the selection of later messages remembers of a turn that is left out.
+  async function selectionPast(marks) {
+    let { selection } = cursor;
+    for (const range of marks) {
+      const binding = producerInput(options, identity, context, opened.source, range, cursor.issuedOrdinal + 1, selection);
+      selection = selectionAfter(client, { selection }, await prepareCaptureRecord(binding, producerOptions(identity, operation), { read: false }));
+    }
+    return selection;
   }
   async function commitSkipped() {
     if (!skipped.length) return;
@@ -102,12 +114,34 @@ export async function advanceCapture({ options, identity, context, opened, curso
         range = next.value;
       }
       if (range.start !== position().offset) fault('source_changed');
+      if (!pending && range.start >= looked) {
+        const turn = await restOfTurn({ client, file: opened.file, start: range.start, end: sourceEnd, endedTurn },
+          producerOptions(identity, operation));
+        // A later event saves a turn that is still going on. A turn that forgets or corrects a memory
+        // repeats what should go, so none of it is saved. The cursor stays in front of it until
+        // another turn follows, because the client can still add to it.
+        if (turn.open || turn.out) {
+          await commitSkipped();
+          if (turn.last && !turn.whole) return { status: 'waiting', reason: 'partial_record' };
+          if (turn.last) return { status: advanced ? 'progress' : 'ready' };
+          const source = { ...cursor.source, anchor: await prove([], turn.end) };
+          await save({ ...cursor, offset: turn.end, source, selection: await selectionPast(turn.marks) });
+          advanced = true;
+          await scan.return();
+          scan = undefined;
+          continue;
+        }
+        looked = turn.end;
+        ({ apart } = turn);
+      }
+      const passed = !pending && apart.has(range.start);
       const binding = producerInput(options, identity, context, opened.source, range,
         pending ? pending.projection.messageOrdinal : cursor.issuedOrdinal + 1, position().selection);
-      selected = await prepareCaptureRecord(binding, producerOptions(identity, operation));
+      selected = passed ? { disposition: 'excluded', sourceIdentity: await rawRecordSourceIdentity(binding, producerOptions(identity, operation)) }
+        : await prepareCaptureRecord(binding, producerOptions(identity, operation));
       if (selected.disposition === 'excluded' && !pending) {
         skipped.push({ binding, sourceIdentity: selected.sourceIdentity, offset: range.end,
-          selection: selectionAfter(client, position(), selected) });
+          selection: passed ? position().selection : selectionAfter(client, position(), selected) });
         selected = undefined;
         if (skipped.length === GROUP.records || range.end - cursor.offset >= GROUP.bytes) await commitSkipped();
         continue;

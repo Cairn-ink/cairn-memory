@@ -107,7 +107,8 @@ function memoryScratch(state) {
   };
 }
 
-export async function prepareCaptureRecord(input, options) {
+// With `read: false`, the message is not opened: its text would go through a file in the temporary folder.
+export async function prepareCaptureRecord(input, options, { read: opens = true } = {}) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
@@ -155,7 +156,7 @@ export async function prepareCaptureRecord(input, options) {
 
     const selectedUnits = view?.file.units;
     const overUnits = !overBytes && !result.reason && exceedsCaptureMessageLimit(selectedUnits);
-    if (overBytes || overUnits || result.reason) {
+    if (overBytes || overUnits || result.reason || !opens) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
       return { disposition: overBytes || overUnits ? 'over_limit' : 'excluded', sourceIdentity,

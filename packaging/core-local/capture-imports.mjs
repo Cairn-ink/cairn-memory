@@ -288,6 +288,11 @@ export const captureImports = {
       "platform"
     ]
   },
+  "packaging/core-local/capture-look-ahead.mjs": {
+    "builtins": {
+      "buffer": "Buffer"
+    }
+  },
   "packaging/core-local/capture-progress.mjs": {},
   "packaging/core-local/capture-slot.mjs": {
     "builtins": {

@@ -31,7 +31,7 @@ export function hookSelection(payload, event, client) {
       ![Object.prototype, null].includes(Object.getPrototypeOf(payload))) fault('event_refused');
   const selected = {};
   // Native clients can include unrelated fields. Select only own data.
-  for (const field of ['hook_event_name', 'session_id', 'transcript_path', 'source']) {
+  for (const field of ['hook_event_name', 'session_id', 'transcript_path', 'source', 'turn_id', 'prompt_id']) {
     const descriptor = Object.getOwnPropertyDescriptor(payload, field);
     if (!descriptor) continue;
     if (!Object.hasOwn(descriptor, 'value')) fault('event_refused');
@@ -40,5 +40,7 @@ export function hookSelection(payload, event, client) {
   const { hook_event_name: nativeEvent, session_id: sessionId, transcript_path: sourcePath, source } = selected;
   if (!events(client).includes(event) || nativeEvent !== event || !id(sessionId) || !absolute(sourcePath) ||
       source != null && (typeof source !== 'string' || source.length > 65536)) fault('event_refused');
-  return { sessionId, sourcePath, source: source ?? undefined };
+  // Codex and Claude Code each have their own name for the turn.
+  const turn = [selected.turn_id, selected.prompt_id].find(value => typeof value === 'string');
+  return { sessionId, sourcePath, source: source ?? undefined, turn };
 }

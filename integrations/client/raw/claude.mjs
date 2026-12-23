@@ -3,6 +3,8 @@ import { units } from './scratch.mjs';
 import { refuse } from './bounds.mjs';
 
 export const claudePolicy = () => ({ paths:new Set(['type','uuid','timestamp','isMeta','isCompactSummary','promptSource','message.content']),closed:new Map() });
+// The name of a command, and what Cairn's own commands print, end long before this.
+const SHORT = 4096;
 const whitespace = value => value!=='' && /\s/.test(value);
 const portablePath = path => path.replaceAll('\\','/').replace(/\/+$/,'');
 
@@ -36,8 +38,8 @@ export async function selectClaude(view,input,state) {
     for (let index=0;index<prefix.length;index++) if (await read(start+index)!==prefix[index]) return false;
     return true;
   }
-  async function policyText(singleLine=false) {
-    let stop = end;
+  async function policyText(singleLine=false,most=end-start) {
+    let stop = Math.min(end,start+most);
     if (singleLine) for (let at=start;at<end;at++) if (['\r','\n'].includes(await read(at))) { stop = at; break; }
     if ((stop-start)*2>state.limits.metadataByteLimit) refuse('raw_source_resource_limit');
     const value = (await view.file.bytes(start*2,stop*2)).toString('utf16le'); state.metadata(Buffer.byteLength(value)); return value;
@@ -58,14 +60,14 @@ export async function selectClaude(view,input,state) {
       starts = Boolean(path?.startsWith(root) && /^[\w-]+$/.test(path.slice(root.length)));
     }
     if (!(typed && !get('isMeta')) && (await begins('<command-name>') || await begins('<command-message>'))) {
-      const text = await policyText(), name = /<command-name>([^<]+)<\/command-name>/.exec(text)?.[1] ?? /<command-message>([^<]+)<\/command-message>/.exec(text)?.[1];
+      const text = await policyText(false,SHORT), name = /<command-name>([^<]+)<\/command-name>/.exec(text)?.[1] ?? /<command-message>([^<]+)<\/command-message>/.exec(text)?.[1];
       starts ||= /^\/?cairn-memory:[\w-]+$/.test(name ?? '');
     }
   }
   if (starts) own = true; else if (role==='user' && !machine) own = false;
   if (machine) return result(machine);
   if (own) return result('own-skill');
-  if (role==='assistant' && await begins('Cairn ')) {
+  if (role==='assistant' && end-start<=SHORT && await begins('Cairn ')) {
     let multiline = false;
     for (let at=start;at<end;at++) if (['\r','\n'].includes(await read(at))) { multiline = true; break; }
     if (!multiline && control(await policyText())) return result('control-output');
