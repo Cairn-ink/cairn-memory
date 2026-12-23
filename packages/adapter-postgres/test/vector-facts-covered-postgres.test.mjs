@@ -1,44 +1,49 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import { SUPPRESSION_DISTANCE, SUPPRESSION_DISTANCE_TOLERANCE } from "../../core/src/privacy/fact-match.mjs";
-import { factVectorsJson } from "../src/memory-candidates.mjs";
+import { createPostgresMemoryCandidates, createPostgresSuppressionStore, createPostgresUnitOfWork } from "../src/index.mjs";
 import { CREATED_AT_US } from "../src/memory-rows.mjs";
 import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
-// Leaving out covered vector_facts entries changes no row's suppression: the query's own EXISTS clause (read from
-// the source) gives the same verdict for every memory with the entries left out and with every entry sent.
+// Vector candidates compare each forgotten vector once per namespace, with the latest exemption time of its facts.
+// That changes no row's suppression: every memory gets the verdict of a clause that compares it with every fact.
 
 /** @param {number} seed */
 function vector(seed) {
   let x = seed * 2654435761 % 4294967296;
   return Array.from({ length: 1536 }, () => { x = (x * 1664525 + 1013904223) % 4294967296; return Math.fround(x / 4294967296 - 0.5); });
 }
+const sha = (/** @type {string} */ value) => createHash("sha256").update(value).digest("hex");
 
-test("every memory's suppression is the same with covered entries left out", migrationDbTest, async (t) => {
-  const { pool } = await migrationDatabase(t);
+test("every memory's suppression is the same with each forgotten vector compared once", migrationDbTest, async (t) => {
+  const { pool, source } = await migrationDatabase(t);
+  const { run } = createPostgresUnitOfWork(source);
   const owner = "covered-owner";
   await pool.query("INSERT INTO users (id) VALUES ($1)", [owner]);
+  await pool.query("INSERT INTO core_owner_state (user_id, index_revision, legacy_facts_ready) VALUES ($1, 1, true)", [owner]);
   const at = "2026-12-01 00:00:00+00";
   const { rows: [{ us }] } = await pool.query(`SELECT ${CREATED_AT_US.replaceAll("created_at", "$1::timestamptz")}::text AS us`, [at]);
   const [a, b, c, d] = [vector(11), vector(12), vector(13), vector(14)];
-  /** @param {object} fields */
-  const fact = fields => ({ fact: { kind: "text", mode: "full", namespace: null, text: { digests: [], embedding: a }, ...fields } });
-  const timed = { explicitSaveExemptAfterUs: us };
+  // Those with an origin are the host's rows, which exempt explicit saves after them, or none at all without a time.
   const facts = [
-    fact(timed), fact({}),                                                            // a dual-write pair: the timed one is covered
-    fact({ ...timed, text: { digests: [], embedding: b } }),                          // timed with no twin: its exemption still applies
-    fact({ ...timed, namespace: "team:a", text: { digests: [], embedding: c } }),     // a pair in a namespace: covered
-    fact({ namespace: "team:a", text: { digests: [], embedding: c } }),
-    fact({ ...timed, text: { digests: [], embedding: c } }),                         // same vector, other namespace: not covered
-    fact({ explicitSaveExemptAfterUs: "infinity", text: { digests: [], embedding: d } }), // infinity is not null: both sent
-    fact({ ...timed, text: { digests: [], embedding: d } }),
+    { embedding: a, exempt: us, origin: "forget" }, { embedding: a },                         // a dual-write pair
+    { embedding: b, exempt: us, origin: "forget" },                                           // timed with no twin
+    { embedding: c, exempt: us, namespace: "team:a" }, { embedding: c, namespace: "team:a" }, // a pair in a namespace
+    { embedding: c, exempt: us, origin: "forget" },                                           // same vector, other namespace
+    { embedding: d, exempt: "infinity", origin: null }, { embedding: d, exempt: us, origin: "forget" },
   ];
-  const stats = {};
-  const covered = factVectorsJson(facts, stats);
-  const every = `[${facts.map(f => /** @type {string} */ (factVectorsJson([f])).slice(1, -1)).join(",")}]`;
-  assert.equal(stats.covered, 2);
-  assert.equal(JSON.parse(covered).length, facts.length - 2);
+  for (const [index, { embedding, exempt, origin, namespace = null }] of facts.entries()) {
+    const digest = sha(`forgotten ${index}`);
+    if (origin !== undefined) {
+      await pool.query(`INSERT INTO suppressions (id, user_id, kind, text_hash, embedding, origin, created_at)
+        VALUES ($1, $2, 'text', $3, $4, $5, $6)`, [`h${index}`, owner, digest, JSON.stringify(embedding), origin, at]);
+      continue;
+    }
+    const text = { digests: [{ alg: "sha256", keyId: null, pipeline: "core", redactionVersion: 1, value: digest }], embedding };
+    await run(owner, {}, tx => createPostgresSuppressionStore().writeFact(tx, { owner, namespace, kind: "text", origin: "forget",
+      mode: "full", actionId: `forget-${index}`, text, ...(exempt && { explicitSaveExemptAfterUs: exempt }) }, sha(`action ${index}`)));
+  }
 
   let n = 0;
   const rows = [];
@@ -58,25 +63,28 @@ test("every memory's suppression is the same with covered entries left out", mig
     FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[]) AS t(id, ns, kind, off, vec)`,
   [owner, at, ...rows[0].map((_, i) => rows.map(row => row[i]))]);
 
-  const source = readFileSync(new URL("../src/memory-candidates.mjs", import.meta.url), "utf8");
-  const body = source.match(/const suppression = vectorFactsJson !== null \? `EXISTS \(([\s\S]*?)\)` : "false";/u)?.[1];
-  assert.ok(body, "the suppression clause is found in the source");
-  const clause = (/** @type {string} */ table) => /** @type {string} */ (body)
-    .replace("FROM vector_facts f", `FROM ${table} f`)
-    .replaceAll("${CREATED_AT_US}", CREATED_AT_US)
-    .replaceAll("${SUPPRESSION_CUTOFF}", String(SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE));
-  const recordset = "(namespace text, embedding vector(1536), exempt_after_us numeric)";
-  const { rows: verdicts } = await pool.query(`WITH covered AS MATERIALIZED (SELECT * FROM jsonb_to_recordset($2::jsonb) AS f${recordset}),
-      every_fact AS MATERIALIZED (SELECT * FROM jsonb_to_recordset($3::jsonb) AS f${recordset})
-    SELECT m.id, EXISTS (${clause("covered")}) AS left_out, EXISTS (${clause("every_fact")}) AS sent
-    FROM memories m WHERE m.user_id = $1 ORDER BY m.id`, [owner, covered, every]);
+  const every = facts.map(({ embedding, exempt, namespace }) => ({ namespace: namespace ? JSON.stringify(namespace) : null,
+    exempt_after_us: exempt ?? null, embedding: JSON.stringify(embedding) }));
+  const { rows: verdicts } = await pool.query(`WITH every_fact AS MATERIALIZED (
+      SELECT * FROM jsonb_to_recordset($2::jsonb) AS f(namespace text, embedding vector(1536), exempt_after_us numeric)
+    )
+    SELECT m.id, EXISTS (
+      SELECT 1 FROM every_fact f
+      WHERE f.namespace IS NOT DISTINCT FROM m.core_namespace
+        AND NOT (f.exempt_after_us IS NOT NULL AND m.source_kind IN ('mcp', 'web')
+          AND ${CREATED_AT_US} > f.exempt_after_us)
+        AND (f.embedding IS NULL OR NOT ((m.embedding <=> f.embedding) > ${SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE}
+          AND (m.embedding <=> f.embedding) <> 'NaN'::float8))
+    ) AS hidden FROM memories m WHERE m.user_id = $1 ORDER BY m.id`, [owner, JSON.stringify(every)]);
   assert.equal(verdicts.length, rows.length);
-  for (const row of verdicts) assert.equal(row.left_out, row.sent, row.id);
-  const hidden = new Set(verdicts.filter(row => row.sent).map(row => row.id));
-  assert.ok(hidden.size > 0 && hidden.size < verdicts.length, `hidden ${hidden.size} of ${verdicts.length}`);
-  // The pair hides even the explicit saves after the forget; the lone timed fact still exempts them.
-  assert.ok(verdicts.some(row => row.id.startsWith("m-a-mcp-1 hour-personal") && row.sent));
-  assert.ok(verdicts.some(row => row.id.startsWith("m-b-mcp-1 hour-personal") && !row.sent));
-  assert.ok(verdicts.some(row => row.id.startsWith("m-b-plugin-1 hour-personal") && row.sent));
-  assert.ok(verdicts.every(row => !row.id.startsWith("m-far-") || !row.sent));
+  const found = await run(owner, { readOnly: true }, tx => createPostgresMemoryCandidates({ allowNonNullNamespace: true }).vector.vector(tx,
+    { owner, namespaces: [null, "team:a"] }, Float32Array.from(vector(7)), "test", rows.length));
+  assert.equal(found.coverage.complete, true);
+  assert.deepEqual(found.rows.map(({ ref }) => ref.id).sort(), verdicts.filter(row => !row.hidden).map(row => row.id).sort());
+
+  // A pair hides even the explicit saves after the forget; the lone timed fact still exempts them.
+  const hidden = (/** @type {string} */ prefix) => verdicts.find(row => row.id.startsWith(prefix))?.hidden;
+  assert.deepEqual(["m-a-mcp-1 hour-personal", "m-b-mcp-1 hour-personal", "m-b-plugin-1 hour-personal", "m-b-mcp--1 hour-personal",
+    "m-c-web-1 hour-personal", "m-c-web-1 hour-ns", "m-d-mcp-1 hour-personal"].map(hidden), [true, false, true, true, false, true, true]);
+  assert.ok(verdicts.every(row => !row.id.startsWith("m-far-") || !row.hidden));
 });

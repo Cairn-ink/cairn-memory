@@ -2,12 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { factVectorsJson } from "../src/memory-candidates.mjs";
-import { CREATED_AT_US } from "../src/memory-rows.mjs";
 
 // factVectorsJson leaves out an entry with an exemption time when an entry with none has the same namespace text
-// and the same embedding text. vector-facts-covered-postgres.test.mjs checks in PostgreSQL that no row's
-// suppression changes; this file checks which entries are left out, and that the query still reads vector_facts
-// only where that reasoning holds.
+// and the same embedding text. This file checks which entries are left out, and that the query reading them
+// compares only the vectors, so that a repeated one makes no difference.
 
 const f32 = new Float32Array(1), u32 = new Uint32Array(f32.buffer);
 /** @param {number} seed */
@@ -71,15 +69,9 @@ test("an entry with an exemption time is left out only when an entry without one
     fact({ explicitSaveExemptAfterUs: "infinity", namespace: "team:a" })])).map(entry => entry.exempt_after_us), ["5", "9", "infinity"]);
 });
 
-test("vector_facts is read once, in the suppression EXISTS with this exemption clause", () => {
-  const source = readFileSync(new URL("../src/memory-candidates.mjs", import.meta.url), "utf8");
-  const flat = source.replace(/\s+/gu, " ");
-  assert.equal(source.match(/FROM vector_facts\b/gu)?.length, 1, "one read of vector_facts");
-  assert.equal(source.match(/\bvector_facts AS MATERIALIZED\b/gu)?.length, 1, "one definition");
-  assert.equal(source.match(/f\.exempt_after_us/gu)?.length, 2, "the exemption is used only in this clause");
-  const clause = "SELECT 1 FROM vector_facts f WHERE f.namespace IS NOT DISTINCT FROM m.core_namespace"
-    + " AND NOT (f.exempt_after_us IS NOT NULL AND m.source_kind IN ('mcp', 'web') AND ${CREATED_AT_US} > f.exempt_after_us)"
-    + " AND (f.embedding IS NULL OR NOT ((m.embedding <=> f.embedding) > ${SUPPRESSION_CUTOFF}";
-  assert.equal(flat.split(clause).length, 2, "the clause keeps this shape");
-  assert.match(CREATED_AT_US, /created_at/u);
+test("the one statement that reads these entries uses only their vectors", () => {
+  const read = (/** @type {string} */ name) => readFileSync(new URL(`../src/${name}`, import.meta.url), "utf8");
+  const uses = (/** @type {string} */ name) => read(name).match(/(?<!function )\bfactVectorsJson\(/gu)?.length ?? 0;
+  assert.deepEqual([uses("topics.mjs"), uses("memory-candidates.mjs")], [1, 0]);
+  assert.equal(read("topics.mjs").match(/SELECT embedding FROM jsonb_to_recordset\([^)]*\) AS f\(embedding vector\(1536\)\)/gu)?.length, 1);
 });

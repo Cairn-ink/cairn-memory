@@ -3,7 +3,7 @@ import { copyReadScope, guardOwner, inputText, invalid } from "./memory-input.mj
 import { SUPPRESSION_DISTANCE, SUPPRESSION_DISTANCE_TOLERANCE } from "../../core/src/privacy/fact-match.mjs";
 import { toPostgresError } from "./errors.mjs";
 import { CREATED_AT_US, memorySourceDenied, readCandidate } from "./memory-rows.mjs";
-import { readVisibility, ROW_CHECKS } from "./memory-visibility.mjs";
+import { MEMORY_VECTOR, nearFact, readVisibility, rowChecks, VECTOR_FACTS } from "./memory-visibility.mjs";
 import { MEMORY_FILTER, memoryScopeParams } from "./retrieval-scope.mjs";
 import { ANN_SETUP_BATCH, DISABLE_SORT, HNSW_ITERATIVE_SCAN, READ_SORT, RESTORE_SORT } from "./statement-batches.mjs";
 import { queryBatchInRun, runOperation } from "./uow.mjs";
@@ -132,7 +132,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
         if (!tokenizeT1(text).length) return { rows: [], matched: false };
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
-          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
+          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
           const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
           const batchSize = Math.min(BATCH_SIZE, depth);
@@ -180,8 +180,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             await restoreSort();
             return query(text, values);
           } : query;
-          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
-          const facts = visibility.selectedFacts(namespaces);
+          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
           const { rows: [counts] } = await query(`SELECT count(*)::text AS eligible,
             count(*) FILTER (WHERE $7::boolean AND embedding_model = $8)::text AS embedded
             FROM memories WHERE ${MEMORY_FILTER}`, [...params, matchesDimension, model]);
@@ -189,10 +188,10 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
           let embedded = Number(counts.embedded);
           const gap = eligible - embedded;
 
-          const identities = facts.flatMap(({ fact }) => fact.kind === "identity" ? [{
+          const identities = visibility.identityFacts(namespaces).map(fact => ({
             id: fact.memoryId, namespace: fact.namespace == null ? null : JSON.stringify(fact.namespace),
             through_revision: fact.throughRevision ?? null,
-          }] : []);
+          }));
           const hiddenIds = new Set();
           if (identities.length) {
             const { rows } = await query(`SELECT DISTINCT m.id, m.embedding_model
@@ -222,9 +221,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
           }
           if (!embedded) return { rows: [], coverage: { eligible, embedded, complete: eligible === 0 } };
 
-          // Every page and mode sends the same fact vectors: build their JSON text once per request.
-          const vectorStats = { covered: 0 };
-          const vectorFactsJson = factVectorsJson(facts, vectorStats);
+          const forgottenVectors = visibility.hasVectors(namespaces);
           const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
           const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
@@ -254,16 +251,11 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             // The pool's distance is computed from the stored vector. Force a fresh sort of
             // that value because the index can emit candidates out of distance order.
             const rankDistance = ann ? "c.distance + 0" : "c.distance";
-            const vectorFacts = vectorFactsJson !== null ? `, vector_facts AS MATERIALIZED (
-              SELECT * FROM jsonb_to_recordset($11::jsonb) AS f(namespace text, embedding vector(1536), exempt_after_us numeric)
-            )` : "";
-            const suppression = vectorFactsJson !== null ? `EXISTS (
+            const suppression = forgottenVectors ? `EXISTS (
               SELECT 1 FROM vector_facts f
               WHERE f.namespace IS NOT DISTINCT FROM m.core_namespace
-                AND NOT (f.exempt_after_us IS NOT NULL AND m.source_kind IN ('mcp', 'web')
-                  AND ${CREATED_AT_US} > f.exempt_after_us)
-                AND (f.embedding IS NULL OR NOT ((m.embedding <=> f.embedding) > ${SUPPRESSION_CUTOFF}
-                  AND (m.embedding <=> f.embedding) <> 'NaN'::float8))
+                AND NOT (m.source_kind IN ('mcp', 'web') AND ${CREATED_AT_US} > f.exempt_after_us)
+                AND ${nearFact(SUPPRESSION_CUTOFF)}
             )` : "false";
             /** @type {number | null} */
             let afterDistance = null;
@@ -272,7 +264,6 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
               // Exclude every previously checked ID in the same snapshot, including hidden rows.
               const cursor = ann ? [...seen] : exact ? afterDistance : page * pageSize;
               const arguments_ = [...params, model, JSON.stringify(values), size, cursor];
-              if (vectorFactsJson !== null) arguments_.push(vectorFactsJson);
               if (ann && previousSortOn && !sortDisabled) {
                 await query(DISABLE_SORT);
                 sortDisabled = true;
@@ -281,10 +272,10 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
                   SELECT id, updated_at, ${distance} AS distance FROM memories
                   WHERE ${MEMORY_FILTER} AND embedding_model = $7 AND $8::vector IS NOT NULL ${filter}
                   ${boundary}
-                )${vectorFacts}
+                )${forgottenVectors ? `, ${VECTOR_FACTS}` : ""}
                 SELECT page.*, c.distance FROM candidates c CROSS JOIN LATERAL (
                   SELECT ${columns}, ${suppression} AS vector_hidden, ${memorySourceDenied("m")} AS source_denied
-                  FROM memories m WHERE m.id = c.id AND m.user_id = $1
+                  FROM memories m${forgottenVectors ? ` ${MEMORY_VECTOR}` : ""} WHERE m.id = c.id AND m.user_id = $1
                   OFFSET 0
                 ) page ORDER BY ${rankDistance}, c.updated_at DESC, c.id COLLATE "C" DESC`, arguments_);
               if (ann) {
@@ -293,7 +284,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
               }
               const pending = rows.filter(row => !seen.has(row.id) && Number.isFinite(row.distance));
               const denied = new Set(pending.filter(row => row.source_denied).map(row => row.id));
-              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied);
+              const checked = await visibility.check(pending.map(row => readCandidate(row, selection.owner)), false, denied, false);
               for (const [i, { memory, hidden }] of checked.entries()) {
                 seen.add(memory.id);
                 if (hidden || pending[i].vector_hidden) {
@@ -386,7 +377,6 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             coverage: {
               eligible, embedded, complete,
               ...(poolRequested > 0 && { pool: { requested: poolRequested, returned: poolReturned } }),
-              ...(vectorStats.covered > 0 && { coveredFacts: vectorStats.covered }),
             },
             rows: result,
           };

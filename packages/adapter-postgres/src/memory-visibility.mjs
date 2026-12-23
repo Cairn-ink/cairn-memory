@@ -3,7 +3,9 @@ import {
   allDigests, compareUtf8, CoreError, factBlocksIncoming, PRIVACY_REDACTION_VERSIONS,
   validateSuppressionFact,
 } from "../../core/src/index.mjs";
-import { prepareTrustedIncomingMatcher, prepareTrustedRowMatchFact, prepareTrustedRowMatcher } from "../../core/src/privacy/fact-match.mjs";
+import {
+  prepareTrustedIncomingMatcher, prepareTrustedRowMatchFact, prepareTrustedRowMatcher, SUPPRESSION_DISTANCE,
+} from "../../core/src/privacy/fact-match.mjs";
 import { saveVisibilityContext } from "../../core/src/privacy/withholds.mjs";
 import { factBody } from "../../core/src/suppression-fact.mjs";
 import { factSlot, matchesDecodedFactSlot } from "./facts.mjs";
@@ -17,10 +19,14 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { LegacySuppressionRow } from "./index.mjs" */
 
 /** @typedef {StoredFact & { rawOnly?: boolean }} VisibilityFact See rawOnlySession. */
-/** @typedef {{ facts: VisibilityFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean }} NamespaceFacts */
+/** @typedef {{ facts: VisibilityFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean,
+ * brief: boolean }} NamespaceFacts brief: see MANY_VECTORS. */
 /** @typedef {Promise<Map<Scope["namespace"], NamespaceFacts>>} VisibilityFactsPromise */
 // One entry per owner; facts decoded for row checks never share an entry with frozen facts.
-/** @typedef {Map<string, { frozen?: VisibilityFactsPromise, rows?: VisibilityFactsPromise }>} VisibilityFactsCache */
+/** @typedef {{ frozen?: VisibilityFactsPromise, rows?: VisibilityFactsPromise, brief?: VisibilityFactsPromise,
+ * near?: Map<string, NearFacts | null> }} VisibilityFactsEntry near: by memory ID, null when no forgotten vector is near. */
+/** @typedef {Map<string, VisibilityFactsEntry>} VisibilityFactsCache */
+/** @typedef {{ embedding: string, facts: [legacy: boolean, factId: string][] }} NearFacts */
 /** @typedef {{ stored: VisibilityFact, prepared: PreparedRowMatchFact }} PreparedVisibilityFact */
 /** @typedef {Map<string, { row: any, value: PreparedVisibilityFact }[]>} PreparedVisibilityFacts */
 /** @typedef {(row: any, owner: string) => PreparedVisibilityFact} VisibilityFactReader */
@@ -28,6 +34,13 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
  * legacyOnly?: boolean, allowPendingLegacy?: boolean, limit?: number }} VisibilityFactOptions */
 
 const SHA256 = /^(?:sha256:)?[0-9a-f]{64}$/u;
+// With more forgotten vectors than this, a read-only row check reads brief facts: without vectors and shingles. The
+// database picks the facts whose vectors could match, and the matcher decides with those whole facts. A hosted forget
+// stores two vectors.
+const MANY_VECTORS = 64;
+const FACT_BATCH = 64;
+// A margin over the matcher's distance, because PostgreSQL adds up single-precision numbers.
+const NEAR_DISTANCE = SUPPRESSION_DISTANCE + 0.001;
 
 /** @param {string} value */
 function digestValue(value) {
@@ -220,6 +233,9 @@ export function usesSource({ fact, rawOnly }) {
 
 const FACT_KIND = "COALESCE(kind, body->>'kind')";
 const TEXT_FACT = `${FACT_KIND} = 'text'`;
+// The operators that return text would write out a whole vector only to compare it with NULL.
+const present = (/** @type {string} */ value) => `COALESCE(jsonb_typeof(${value}), 'null') <> 'null'`;
+const CORE_VECTOR = present("body #> '{text,embedding}'");
 // Select candidate evidence from the same live fact rows that the matcher decodes.
 const ROW_EVIDENCE = {
   needs_digests: { when: TEXT_FACT, columns: { logical_hash: TEXT_HASH, core_digests: "core_digests" } },
@@ -229,8 +245,8 @@ const ROW_EVIDENCE = {
     columns: { source_client: "source_client", source_session_id: "source_session_id" } },
   needs_window: { when: `${FACT_KIND} = 'window'`,
     columns: { created_ms: `${CREATED_MS}::text` } },
-  needs_vector: { when: `${TEXT_FACT} AND CASE WHEN legacy THEN (body->>'origin') IS DISTINCT FROM 'edit' AND body->>'embedding' IS NOT NULL
-    ELSE mode = 'full' AND body #>> '{text,embedding}' IS NOT NULL END`, columns: { embedding: "embedding::text" } },
+  needs_vector: { when: `${TEXT_FACT} AND CASE WHEN legacy THEN (body->>'origin') IS DISTINCT FROM 'edit' AND ${present("body->'embedding'")}
+    ELSE mode = 'full' AND ${CORE_VECTOR} END`, columns: { embedding: "embedding::text" } },
   needs_physical_source: { when: `${TEXT_FACT} AND CASE WHEN legacy THEN body->>'origin' IN ('forget', 'correct', 'backfill')
     ELSE body->>'explicitSaveExemptAfterUs' IS NOT NULL END`,
     columns: { source_kind: "source_kind", created_at_us: `${CREATED_AT_US}::text` } },
@@ -257,8 +273,44 @@ export function endpointEvidenceSql(currentness) {
   ].join(" || ");
 }
 
-const CORE_VISIBILITY_COLUMNS = `fact_id, action_id, incarnation, epoch::text, body,
+const coreColumns = (/** @type {string} */ body) => `fact_id, action_id, incarnation, epoch::text, ${body},
   ${CREATED_AT_US}::text AS created_at_us, kind, origin, mode, slot`;
+const CORE_VISIBILITY_COLUMNS = coreColumns("body");
+const OWNER_STATE = `owner_state AS (
+    SELECT legacy_facts_ready AS ready, legacy_writes_reconciled AS reconciled
+    FROM core_owner_state WHERE user_id = $1
+  )`;
+const LEGACY_LIVE = "NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)";
+
+/** CTEs that end in forgotten, every live forgotten vector. A core fact keeps its vector in a column as well.
+ * At unit length, even tiny numbers keep their direction in single precision.
+ * @param {string} core @param {string} legacy What else to read of each record. */
+const forgottenVectors = (core, legacy) => `${OWNER_STATE}, forgotten AS MATERIALIZED (
+    SELECT l2_normalize(COALESCE(embedding::real[]::vector, (body #>> '{text,embedding}')::vector(1536))) AS embedding, ${core}
+    WHERE user_id = $1 AND kind = 'text' AND mode = 'full' AND (embedding IS NOT NULL OR ${CORE_VECTOR})
+    UNION ALL
+    SELECT l2_normalize(embedding::real[]::vector), ${legacy} FROM suppressions
+    WHERE user_id = $1 AND kind = 'text' AND origin IS DISTINCT FROM 'edit' AND embedding IS NOT NULL AND ${LEGACY_LIVE}
+  )`;
+/** CTEs that end in vector_facts, each forgotten vector once per scope. An explicit save is exempt when it is later than
+ * all the forgets of that vector: infinity means never. */
+export const VECTOR_FACTS = `${forgottenVectors(`NULLIF(fields->'namespace', 'null'::jsonb)::text AS namespace,
+      (fields->>'explicitSaveExemptAfterUs')::numeric AS exempt_after_us
+    FROM core_suppression_facts CROSS JOIN LATERAL (SELECT body || '{}'::jsonb AS fields OFFSET 0) b`,
+`NULL, CASE WHEN origin IS NULL THEN 'infinity' ELSE ${CREATED_AT_US} END`)}, vector_facts AS MATERIALIZED (
+    SELECT namespace, embedding, max(COALESCE(exempt_after_us, 'infinity')) AS exempt_after_us FROM forgotten GROUP BY namespace, embedding
+  )`;
+/** Join a memory m to its vector v. The cast reads the stored vector once, not once for every forgotten one. */
+export const MEMORY_VECTOR = "CROSS JOIN LATERAL (SELECT m.embedding::real[]::vector AS embedding OFFSET 0) v";
+/** Whether v is within a distance of the forgotten vector f. A distance that cannot be computed counts as near.
+ * @param {number} distance */
+export const nearFact = distance => `COALESCE(NULLIF(v.embedding <=> f.embedding, 'NaN'::float8) <= ${distance}, v.embedding IS NOT NULL)`;
+const NEAR_FACTS = `WITH ${forgottenVectors("false AS legacy, fact_id FROM core_suppression_facts", "true, id")}
+  SELECT m.id, m.embedding::text AS embedding, near.facts FROM memories m ${MEMORY_VECTOR}
+  CROSS JOIN LATERAL (
+    SELECT jsonb_agg(jsonb_build_array(f.legacy, f.fact_id)) AS facts FROM forgotten f WHERE ${nearFact(NEAR_DISTANCE)}
+  ) near
+  WHERE m.user_id = $1 AND m.id = ANY($2::text[]) AND near.facts IS NOT NULL`;
 
 /** @param {Query} query @param {Scope} scope @param {string} messageId */
 export async function readRawSpanFacts(query, scope, messageId) {
@@ -289,10 +341,14 @@ export async function readReceiptSpanFacts(query, owner, ids) {
 export function visibilityFactsSql({
   textOnly = "false", legacyOnly = "false", limit = "NULL", allowPendingLegacy = "false", rawSpans = "false",
   hasSource = "false", namespace = "NULL", client = "NULL", sessionId = "NULL", rowEvidence = false, forgetOnly = false,
+  brief = false, selected = false,
 } = {}) {
   const forget = forgetOnly ? "\n      AND kind = 'text' AND origin = 'forget'" : "";
-  const liveFacts = `SELECT false AS legacy, false AS pending, ${CORE_VISIBILITY_COLUMNS}
-    FROM core_suppression_facts WHERE user_id = $1
+  const only = (/** @type {string} */ ids) => selected ? ` AND ${ids}` : "";
+  const many = "(SELECT many FROM vectors)";
+  // Concatenation returns the stored body as is, read once for all the expressions over it.
+  const liveFacts = `SELECT false AS legacy, false AS pending, ${rowEvidence ? coreColumns("body || '{}'::jsonb AS body") : CORE_VISIBILITY_COLUMNS}
+    FROM core_suppression_facts WHERE user_id = $1${only("fact_id = ANY($2::text[])")}
       AND (kind IN ('identity', 'text', 'session', 'window') OR (${rawSpans} AND kind = 'rawSpan'))
       AND (NOT ${textOnly} OR kind = 'text') AND NOT ${legacyOnly}${forget}
       AND (NOT ${hasSource} OR (
@@ -308,23 +364,31 @@ export function visibilityFactsSql({
       'start_ms', floor(EXTRACT(EPOCH FROM window_start) * 1000),
       'end_ms', ceil(EXTRACT(EPOCH FROM window_end) * 1000),
       'text_hash', text_hash, 'text_hmac', text_hmac, 'key_id', key_id,
-      'embedding', embedding::text, 'redaction_version', redaction_version, 'shingles', shingles),
+      'embedding', ${brief ? `CASE WHEN embedding IS NULL THEN NULL WHEN ${many} THEN 'true'::jsonb ELSE to_jsonb(embedding::text) END` : "embedding::text"},
+      'redaction_version', redaction_version, 'shingles', ${brief ? `CASE WHEN ${many} THEN NULL ELSE shingles END` : "shingles"}),
     ${CREATED_AT_US}::text, NULL, NULL, NULL, NULL
-    FROM suppressions WHERE user_id = $1
+    FROM suppressions WHERE user_id = $1${only("id = ANY($3::text[])")}
       AND (NOT ${textOnly} OR kind = 'text' OR (NOT ${allowPendingLegacy} AND NOT COALESCE((SELECT ready FROM owner_state), false)))
-      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)${forget}
+      AND ${LEGACY_LIVE}${forget}
       AND (NOT ${hasSource} OR (
         kind IN ('session', 'window') AND ${namespace}::text IS NULL
         OR kind = 'session' AND client = ${client}::text AND session_id <> ${sessionId}::text
       ))
     LIMIT ${limit}`;
+  const flags = () => evidence.map(([key, { when }]) => `(${when}) AS ${key}`).join(", ");
   // Both halves see the same statement snapshot while legacy writers are still active.
-  return `WITH owner_state AS (
-    SELECT legacy_facts_ready AS ready, legacy_writes_reconciled AS reconciled
-    FROM core_owner_state WHERE user_id = $1
-  )
-  ${rowEvidence ? `SELECT f.*, ${evidence.map(([key, { when }]) => `(${when}) AS ${key}`).join(", ")}
+  if (!brief) return `WITH ${OWNER_STATE}
+  ${rowEvidence ? `SELECT f.*, ${flags()}
     FROM (${liveFacts}) f` : liveFacts}`;
+  return `WITH ${OWNER_STATE}, vectors AS (
+    SELECT count(*) > ${MANY_VECTORS} AS many FROM (
+      SELECT 1 FROM core_suppression_facts WHERE user_id = $1 AND kind = 'text' AND embedding IS NOT NULL
+      UNION ALL SELECT 1 FROM suppressions WHERE user_id = $1 AND kind = 'text' AND embedding IS NOT NULL
+      LIMIT ${MANY_VECTORS + 1}) v
+  )
+  SELECT legacy, pending, fact_id, action_id, incarnation, epoch, created_at_us, kind, origin, mode, slot, ${flags()},
+      many AS brief, CASE WHEN many AND kind = 'text' THEN body #- '{text,embedding}' #- '{text,shingles}' ELSE body END AS body
+    FROM (${liveFacts}) f CROSS JOIN vectors`;
 }
 
 /** @template {object} T @param {T} value @param {object} [keep] One array left unfrozen. @returns {T} */
@@ -338,7 +402,7 @@ function freezeFactTree(value, keep) {
 /** @param {any} row @param {string} owner @param {boolean} [rows] Decode for row checks only. @returns {VisibilityFact} */
 function decodeVisibilityFact(row, owner, rows = false) {
   const stored = row.legacy ? {
-    fact: legacyFact({ ...row.body, created_at_us: row.created_at_us }, owner, rows),
+    fact: legacyFact({ ...row.body, created_at_us: row.created_at_us, ...(row.brief && { embedding: null }) }, owner, rows),
     factId: row.fact_id, incarnation: "", epoch: 0n,
     createdAtMs: row.created_at_us === "Infinity" || row.created_at_us === "-Infinity"
       ? Number(row.created_at_us) : readCreatedAtMs(row.created_at_us),
@@ -369,14 +433,22 @@ function prepareVisibilityFact(row, owner) {
   return { stored, prepared: prepareTrustedRowMatchFact(stored) };
 }
 
-/** Readers whose facts may carry an unfrozen embedding: row checks only. */
-const rowReaders = new WeakSet();
+/** Readers whose facts may carry an unfrozen embedding: row checks only. The second set also takes brief facts. */
+const rowReaders = new WeakSet(), briefReaders = new WeakSet();
 
 /**
  * Opt-in for row-check decoding (see decodeVisibilityFact). Only engine modules import it; the package
  * index does not export it, so no caller of the public readVisibility can ask for unfrozen facts.
  */
 export const ROW_CHECKS = Object.freeze({ rowChecks: true });
+const BRIEF_ROW_CHECKS = Object.freeze({ rowChecks: true });
+
+/**
+ * The mode for the row checks of one transaction. Only a read-only one, which sees a single snapshot, may read brief
+ * facts (see MANY_VECTORS). A write reads every fact whole.
+ * @param {Tx} tx
+ */
+export const rowChecks = tx => tx.readOnly ? BRIEF_ROW_CHECKS : ROW_CHECKS;
 
 /** @param {VisibilityFactReader} reader */
 function rowReader(reader) {
@@ -416,7 +488,7 @@ function sameFactProjection(row, previous) {
 /** @param {Tx} tx @param {Run} run @param {typeof ROW_CHECKS} [mode] Row checks only (see decodeVisibilityFact).
  * @returns {VisibilityFactReader} */
 export function visibilityFactReader(tx, run, mode) {
-  const rows = mode === ROW_CHECKS;
+  const rows = mode === ROW_CHECKS || mode === BRIEF_ROW_CHECKS;
   const context = saveVisibilityContext(tx);
   /** @type {VisibilityFactReader} */
   const reader = (row, owner) => {
@@ -432,6 +504,7 @@ export function visibilityFactReader(tx, run, mode) {
     context?.trustedFacts.add(value.stored.fact);
     return value;
   };
+  if (mode === BRIEF_ROW_CHECKS) briefReaders.add(reader);
   return rows ? rowReader(reader) : reader;
 }
 
@@ -537,22 +610,40 @@ export function rowVisibilityPolicy(hashSessionKey) {
  * always get frozen facts. */
 export async function readVisibility(query, owner, hashSessionKey, cache, readFact, mode) {
   // The reader decides whether facts may carry an unfrozen embedding; the cache keeps the two apart.
-  const rowMode = readFact === undefined ? mode === ROW_CHECKS : rowReaders.has(readFact);
+  const brief = readFact === undefined ? mode === BRIEF_ROW_CHECKS : briefReaders.has(readFact);
+  const rowMode = brief || (readFact === undefined ? mode === ROW_CHECKS : rowReaders.has(readFact));
   let entry = cache?.get(owner);
   if (cache && entry === undefined) cache.set(owner, entry = {});
-  const slot = rowMode ? "rows" : "frozen";
+  const slot = brief ? "brief" : rowMode ? "rows" : "frozen";
+  const reader = readFact ?? (rowMode ? prepareRowVisibilityFact : prepareVisibilityFact);
+  /** @param {{ brief?: boolean, selected?: boolean }} [options] @param {string[][]} ids */
+  const load = async (options, ...ids) => prepareVisibilityFacts(
+    (await query(visibilityFactsSql({ rowEvidence: true, ...options }), [owner, ...ids])).rows, owner, reader);
   let facts = entry?.[slot];
   if (facts === undefined) {
-    const reader = readFact ?? (rowMode ? prepareRowVisibilityFact : prepareVisibilityFact);
-    facts = query(visibilityFactsSql({ rowEvidence: true }), [owner])
-      .then(({ rows: found }) => prepareVisibilityFacts(found, owner, reader));
+    facts = load({ brief });
     if (entry) entry[slot] = facts;
   }
-  return visibilityForFacts(await facts, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
+  const loaded = await facts;
+  return visibilityForFacts(loaded, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
     if (!ids.length) return new Set();
     const { rows } = await query(deniedMemorySourcesSql("$2::text[]"), [owner, ids]);
     return new Set(rows.map(({ memory_id }) => memory_id));
-  }, readFact !== undefined);
+  }, readFact !== undefined, [...loaded.values()].some(({ brief }) => brief) ? {
+    async near(ids) {
+      const known = entry ? entry.near ??= new Map() : new Map();
+      const unknown = ids.filter(id => !known.has(id));
+      if (unknown.length) {
+        const { rows } = await query(NEAR_FACTS, [owner, unknown]);
+        // Only now: until the answer arrives, or after an error, nobody may take these memories for checked.
+        for (const id of unknown) known.set(id, null);
+        for (const { id, ...found } of rows) known.set(id, found);
+      }
+      return known;
+    },
+    facts: ids => load({ selected: true }, ...[false, true].map(legacy => ids.flatMap(id => id[0] === legacy ? [id[1]] : []))),
+    whole: () => entry ? entry.rows ??= load() : load(),
+  } : undefined);
 }
 
 /** @template {Pick<Receipt, "client" | "sessionId">} R
@@ -573,24 +664,31 @@ function prepareVisibilityFacts(rows, owner, readFact = prepareVisibilityFact) {
     const { stored, prepared } = readFact(row, owner);
     const ns = stored.fact.namespace ?? null;
     let selected = byNamespace.get(ns);
-    if (!selected) byNamespace.set(ns, selected = { facts: [], prepared: [], evidence: new Set(), needsSha: false });
+    if (!selected) byNamespace.set(ns, selected = { facts: [], prepared: [], evidence: new Set(), needsSha: false, brief: row.brief === true });
     selected.facts.push(stored);
     selected.prepared.push(prepared);
     for (const [key] of evidence) {
       if (row[key]) selected.evidence.add(key);
     }
+    if (stored.fact.kind === "text" && stored.fact.mode === "full" && stored.fact.text.embedding) selected.evidence.add("needs_vector");
   }
   for (const selected of byNamespace.values()) selected.needsSha = needsTextMarks(selected.facts);
   return byNamespace;
 }
+
+/** Reads what brief facts leave out: the facts near these memories, some facts whole, and all of them whole.
+ * @typedef {{ near: (ids: string[]) => Promise<ReadonlyMap<string, NearFacts | null>>,
+ *   facts: (ids: NearFacts["facts"]) => VisibilityFactsPromise, whole: () => VisibilityFactsPromise }} LeftOut */
 
 /** @template {Pick<Receipt, "client" | "sessionId">} R
  * @param {Map<Scope["namespace"], NamespaceFacts>} byNamespace
  * @param {(ids: string[]) => Promise<Map<string, R[]>>} loadReceipts
  * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
  * @param {(ids: string[]) => Promise<ReadonlySet<string>>} [loadDeniedMemoryIds]
- * @param {boolean} [trustedIncoming] The write port copies candidates before matching. */
-function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDeniedMemoryIds, trustedIncoming = false) {
+ * @param {boolean} [trustedIncoming] The write port copies candidates before matching.
+ * @param {LeftOut} [leftOut] Given with brief facts. Only the row checks below may use those: for anything else, what
+ *   they leave out would look like evidence that does not match. */
+function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDeniedMemoryIds, trustedIncoming = false, leftOut) {
   const policy = rowVisibilityPolicy(hashSessionKey);
   const capture = /** @type {const} */ ({ ...policy, mode: "capture" });
   const explicitSave = /** @type {const} */ ({ ...policy, mode: "explicitSave" });
@@ -602,16 +700,39 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
       (match ? match(prepared) : factBlocksIncoming(stored, candidate, rules)) !== false;
   }
 
+  function refuseBrief() {
+    if (leftOut) throw new CoreError("internal_error");
+  }
+
   /** @param {readonly Scope["namespace"][]} namespaces */
   function selectedFacts(namespaces) {
+    refuseBrief();
     return namespaces.flatMap(namespace => byNamespace.get(namespace)?.facts ?? []);
   }
+
+  /** Every fact of these namespaces with all its evidence, also after a brief read.
+   * @param {readonly Scope["namespace"][]} namespaces */
+  async function wholeFacts(namespaces) {
+    const whole = leftOut ? await leftOut.whole() : byNamespace;
+    return namespaces.flatMap(namespace => whole.get(namespace)?.facts ?? []);
+  }
+
+  /** @param {readonly Scope["namespace"][]} namespaces */
+  function identityFacts(namespaces) {
+    return namespaces.flatMap(namespace => byNamespace.get(namespace)?.facts ?? [])
+      .flatMap(({ fact }) => fact.kind === "identity" ? [fact] : []);
+  }
+
+  /** @param {readonly Scope["namespace"][]} namespaces */
+  const hasVectors = namespaces => namespaces.some(namespace => byNamespace.get(namespace)?.evidence.has("needs_vector"));
+  /** @param {readonly Scope["namespace"][]} namespaces */
+  const needsMarks = namespaces => namespaces.some(namespace => byNamespace.get(namespace)?.needsSha === true);
 
   /** @param {readonly Scope["namespace"][]} namespaces @param {{exact?: boolean, distance?: boolean, skipEmbedding?: boolean, textMarks?: boolean}} [options] */
   function candidateColumns(namespaces, { exact, distance, skipEmbedding, textMarks = false } = {}) {
     const projections = new Set(namespaces.flatMap(namespace => [...(byNamespace.get(namespace)?.evidence ?? [])]));
+    if (skipEmbedding || leftOut) projections.delete("needs_vector");
     if (!skipEmbedding && distance) projections.add("needs_vector");
-    if (skipEmbedding) projections.delete("needs_vector");
     const columns = [MATCH_COLUMNS];
     if (exact && !projections.has("needs_digests")) columns.push(`${TEXT_HASH} AS logical_hash`);
     for (const [key, { columns: required }] of evidence) {
@@ -621,9 +742,9 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     return columns.join(", ");
   }
 
-  /** @param {MemoryEntry | CandidateEntry} entry @param {readonly R[]} evidence */
-  async function hides(entry, evidence) {
-    const selected = byNamespace.get(entry.memory.scope.namespace);
+  /** @param {MemoryEntry | CandidateEntry} entry @param {readonly R[]} evidence @param {typeof byNamespace} [groups] */
+  async function hides(entry, evidence, groups = byNamespace) {
+    const selected = groups.get(entry.memory.scope.namespace);
     if (!selected) return false;
     const { facts, prepared } = selected;
     const candidate = await rowFactCandidate(entry, facts, selected.needsSha);
@@ -631,22 +752,54 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     return facts.some((stored, index) => matches(stored, prepared[index]));
   }
 
+  /** Compare vectors for brief facts. The database picks the facts near each memory, and the matcher decides with them.
+   * @template {MemoryEntry | CandidateEntry} T @param {(T & { evidence: R[], hidden: boolean })[]} checked @param {LeftOut} source */
+  async function hideNear(checked, source) {
+    const open = checked.filter(entry => !entry.hidden && hasVectors([entry.memory.scope.namespace]));
+    if (!open.length) return;
+    const near = await source.near(open.map(({ memory }) => memory.id));
+    const compared = new Set();
+    while (true) {
+      /** @type {Map<string, NearFacts["facts"][number]>} */
+      const batch = new Map();
+      const waiting = open.filter(entry => {
+        const keys = entry.hidden ? [] : (near.get(entry.memory.id)?.facts ?? []).flatMap(id => {
+          const key = JSON.stringify(id);
+          if (compared.has(key)) return [];
+          if (batch.size < FACT_BATCH) batch.set(key, id);
+          return [key];
+        });
+        return keys.some(key => batch.has(key));
+      });
+      if (!waiting.length) return;
+      const groups = await source.facts([...batch.values()]);
+      for (const entry of waiting) {
+        const vector = entry.memory.embedding?.vector ?? JSON.parse(/** @type {NearFacts} */ (near.get(entry.memory.id)).embedding);
+        entry.hidden = await hides(/** @type {CandidateEntry} */ ({ ...entry, memory: { ...entry.memory, embedding: { vector } } }), entry.evidence, groups);
+      }
+      for (const key of batch.keys()) compared.add(key);
+    }
+  }
+
   /** @template {MemoryEntry | CandidateEntry} T @param {readonly T[]} entries @param {boolean} [includeReceipts]
-   * @param {ReadonlySet<string>} [projectedDenials] */
-  async function check(entries, includeReceipts = false, projectedDenials) {
+   * @param {ReadonlySet<string>} [projectedDenials] @param {boolean} [vectors] False when the caller's statement compares them. */
+  async function check(entries, includeReceipts = false, projectedDenials, vectors = true) {
     const ids = entries.filter(({ memory }) => includeReceipts ||
       byNamespace.get(memory.scope.namespace)?.facts.some(usesSource)).map(({ memory }) => memory.id);
     const receipts = await loadReceipts(ids);
     const denied = projectedDenials ?? await loadDeniedMemoryIds?.(entries.map(({ memory }) => memory.id));
-    return Promise.all(entries.map(async (entry) => {
+    const checked = await Promise.all(entries.map(async (entry) => {
       const evidence = receipts.get(entry.memory.id) ?? [];
       return { ...entry, evidence, hidden: denied?.has(entry.memory.id) === true || await hides(entry, evidence) };
     }));
+    if (leftOut && vectors) await hideNear(checked, leftOut);
+    return checked;
   }
 
   /** @param {Scope} scope @param {DuplicateQuery} incoming @param {"hash" | "full"} mode
    * @param {FactMatchIncoming["sourceMemory"]} sourceMemory */
   function blocks(scope, incoming, mode, sourceMemory) {
+    refuseBrief();
     const passages = [{ digests: digestAliases(incoming), embedding: incoming.embedding }];
     const selected = byNamespace.get(scope.namespace);
     const matches = incomingCheck({ scope, passages, sourceMemory }, mode === "hash" ? explicitSave : capture);
@@ -657,6 +810,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
   /** @param {Scope} scope @param {Pick<SourceRef, "client" | "sessionId">} source
    * @param {boolean} [edit] The write edits a visible memory from this conversation. */
   function blocksSession(scope, { client, sessionId }, edit = false) {
+    refuseBrief();
     if (client === null || sessionId === null) return false;
     const selected = byNamespace.get(scope.namespace);
     const matches = incomingCheck({ scope, passages: [], session: { client, sessionId } }, capture);
@@ -666,6 +820,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
 
   /** @param {ReadonlySet<StoredFact>} facts @returns {{ candidateColumns: typeof candidateColumns, check: typeof check }} */
   function restrictTo(facts) {
+    refuseBrief();
     const selected = new Map([...byNamespace].map(([namespace, group]) => [namespace, {
       ...group,
       facts: group.facts.filter(fact => facts.has(fact)),
@@ -674,5 +829,5 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     return visibilityForFacts(selected, loadReceipts, hashSessionKey);
   }
 
-  return { check, blocks, blocksSession, candidateColumns, selectedFacts, restrictTo };
+  return { check, blocks, blocksSession, candidateColumns, selectedFacts, restrictTo, wholeFacts, identityFacts, hasVectors, needsMarks };
 }

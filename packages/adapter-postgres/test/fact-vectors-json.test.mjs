@@ -4,11 +4,12 @@ import test from "node:test";
 import { factIncarnationBody } from "../../core/src/index.mjs";
 import { createPostgresUnitOfWork, factSlot } from "../src/index.mjs";
 import { createPostgresMemoryCandidates, factVectorsJson } from "../src/memory-candidates.mjs";
+import { VECTOR_FACTS } from "../src/memory-visibility.mjs";
 
-// Vector candidates send the forget facts' normalized vectors to PostgreSQL as one JSON parameter. It is built
-// once per request; these tests pin that it carries what the per-page construction used to send: the same rows,
-// namespaces and exemptions, and embedding elements that name the same float4 (float4-text-postgres.test.mjs
-// checks that last part in PostgreSQL).
+// Topic reads send the forget facts' normalized vectors to PostgreSQL as a JSON parameter. The first test pins that
+// it carries what vector candidates used to send: the same rows, namespaces and exemptions, and embedding elements
+// that name the same float4 (float4-text-postgres.test.mjs checks that last part in PostgreSQL). Vector candidates
+// now compare with the stored vectors instead.
 
 /** The construction this replaces, kept verbatim as the reference. */
 function previousJson(facts) {
@@ -82,7 +83,7 @@ test("the vector_facts text carries what the previous construction sent", () => 
   assert.equal(factVectorsJson([text({ mode: "hash" })]), null);
 });
 
-test("every candidate page sends the same vector_facts text", async () => {
+test("every candidate page compares with the stored forgotten vectors, and sends none", async () => {
   const owner = "fact-vectors-owner";
   const axis = new Float32Array(1536);
   axis[0] = 1;
@@ -113,7 +114,8 @@ test("every candidate page sends the same vector_facts text", async () => {
           if (sql.includes("vector_norm(embedding) = 0")) return result([]);
           if (sql.startsWith("WITH candidates")) {
             assert.match(sql, /FROM vector_facts f/u);
-            sent.push(values[10]);
+            assert.ok(sql.includes(VECTOR_FACTS));
+            sent.push(values.length);
             const excluded = new Set(Array.isArray(values[9]) ? values[9] : []);
             return result(candidates.filter(row => !excluded.has(row.id)).slice(0, values[8]));
           }
@@ -124,6 +126,5 @@ test("every candidate page sends the same vector_facts text", async () => {
   });
   await run(owner, { readOnly: true }, tx => createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 50));
   assert.ok(sent.length >= 2, `pages read: ${sent.length}`);
-  for (const text of sent) assert.equal(text, sent[0]);
-  assertSameVectorFacts(/** @type {string} */ (sent[0]), previousJson([{ fact: body }]), "first page");
+  for (const count of sent) assert.equal(count, 10);
 });
