@@ -22,6 +22,7 @@ else {
   await import('./handoff-helper.test.mjs');
   await import('./codex.test.mjs');
   await import('./codex-hooks.test.mjs');
+  await import('./codex-macos.test.mjs');
 }
 import { PassThrough, Writable } from 'node:stream';
 import { detectLanguage, messages, translator } from '../lib/messages.mjs';
