@@ -56,7 +56,7 @@ permission**. Snapshot possession grants no access. No refresh tool exists.
 Without an embedding provider, lookup defaults to lexical-only (`semantic:false`).
 MCP enables semantic lookup automatically with `OPENAI_API_KEY`; each read can
 set `semantic:false` to use BM25 only. Lexical candidate lookup uses, 12 items and a 1,000 ms
-cooperative deadline. Maximums are 24 items, a 4,000 UTF-16-unit query, and 5,000 ms.
+cooperative deadline (3,000 ms in the installed local server). Maximums are 24 items, a 4,000 UTF-16-unit query, and 5,000 ms.
 Pages partition one frozen top-24 ranking; continuations never embed or rerank.
 Rankings expire five minutes after creation, with at most 128 retained per handle.
 The complete core envelope is at most 65,536 UTF-8 bytes. The complete encoded
@@ -69,7 +69,8 @@ bound. Escaped transport framing can therefore refuse a core result that fits.
 candidate search. The engine `budget.maxTokens` is an integer from 64–6,000
 (default 6,000); `budget.maxItems` is 1–24 (default 24), counting packed units.
 An adapter may supply a smaller budget. `deadlineMs` is
-1–5,000 (default 1,000). The host maps the two size arguments to core `budget`;
+1–5,000 (default 1,000; 3,000 in the installed local server, so that a slower computer
+can bring the linked cards along). The host maps the two size arguments to core `budget`;
 callers cannot supply `budget`, a cursor, authority or configuration. `policy`
 is a strict `{id}` object: `rank-first-whole-v1` (initial default) or
 `coverage-first-v1` or `rank-first-first-source-v1` (body, then only the earliest
