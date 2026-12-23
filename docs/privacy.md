@@ -813,8 +813,10 @@ add or refresh these tags. From plugin 0.3.14 a new conversation (session start
 first byte: the start hook records the account hash, the hosted generation last
 seen for that account and the local generation, and the first capture uses the
 start only when all three are unchanged. A pause, another account, a resumed or
-forked conversation, an unknown source or an existing transcript leaves the first
-capture at EOF. There, text waiting under one account is never sent to another one. A denied observation, busy capture lock, unknown byte
+forked conversation, an unknown source, a run that a program starts (`claude -p` or
+the Agent SDK) or an existing transcript leaves the first capture at EOF. There,
+text waiting under one account is never sent to another one. A denied observation,
+busy capture lock, unknown byte
 boundary or insufficient recall cleanup time leaves the first capture to establish
 EOF; Stop still requires a fresh observation matching both tags. POSIX-only
 availability diagnostics and root revocation checkpoints are skipped there. Other platforms never

@@ -11,7 +11,7 @@
 - **On a busy computer, a turn is no longer lost because saving did not start within one second.** Claude Code now waits up to ten seconds for it. Normally it takes a fraction of a second.
 - A turn that could not be saved, for example because Cairn could not be reached or the computer was shut down, is now saved when you start a new conversation in the same folder, and not only with the next turn of its own conversation. A new conversation picks up only the turns that failed, never text from before a pause, from another account, or typed while saving was off. `/cairn-memory:status` shows what is still waiting.
 - If you used automatic memory before 0.3.13, the update to 0.3.13 could leave it off when you use only the editor extension, because the `claude` command was not found, or when the token was missing at that moment. 0.3.14 turns it back on, once. If you turned it off yourself or never used it, it stays off.
-- Known limits: on a very busy computer the first turn of a conversation can still be skipped on Windows, because the start of a conversation has one second. On Windows, `claude -p` runs are now saved like any other conversation, as on macOS and Linux; start them with `CAIRN_MEMORY_CAPTURE=off` if you do not want that.
+- Known limits: on a very busy computer the first turn of a conversation can still be skipped on Windows, because the start of a conversation has one second. On Windows, runs that a program starts (`claude -p` or the Agent SDK) still skip their first turn, as before.
 
 ## 0.7.7 — 2026-12-20
 

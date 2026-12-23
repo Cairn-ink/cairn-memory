@@ -6,7 +6,7 @@ import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { accountFingerprint as fingerprintOf } from "../lib/account.mjs";
-import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine } from "../lib/automatic-memory.mjs";
+import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine, startedByProgram } from "../lib/automatic-memory.mjs";
 
 const action = process.argv[2] ?? "status";
 // Automatic memory (capture, prompt recall and start telemetry) stays off until
@@ -546,9 +546,10 @@ async function writeActiveStartBoundary(path, state) {
 // must find unchanged: the account, the website pause generation and the local
 // generation. Only startup and clear begin an empty conversation: a fork copies
 // old text into its new file, and every other or unknown source keeps today's
-// rule, where the first save begins at the end of the file.
+// rule, where the first save begins at the end of the file. So does a run that
+// a program started: nobody typed its first question.
 async function writePortableStart(path, transcriptPath, source, markers) {
-  if (!token || !["startup", "clear"].includes(source)) return;
+  if (!token || !["startup", "clear"].includes(source) || startedByProgram(process.env)) return;
   const hostedAccount = await accountFingerprint();
   let startHostedGeneration = await seenPauseGeneration(hostedAccount);
   if (startHostedGeneration === undefined) {

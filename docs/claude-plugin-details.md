@@ -158,8 +158,9 @@ hook records three things: a hash of the endpoint and token, the website pause
 generation last seen for that account, and the local pause generation. The first
 capture begins at the first byte only when all three are still the same. It begins at
 EOF, as before, after any pause, under another account, for a resumed or forked
-conversation or an unknown source, for a transcript that already existed, and when the
-start hook ran out of its one second. Generations only go up, so an unchanged number
+conversation or an unknown source, for a run that a program starts (`claude -p` or the
+Agent SDK), for a transcript that already existed, and when the start hook ran out of
+its one second. Generations only go up, so an unchanged number
 means that no pause happened in between. The number comes from `hosted-pause-seen.json`,
 which captures keep up to date; only the first use of an account on a computer asks the
 service once, inside the start hook's budget. A start is recorded only while automatic

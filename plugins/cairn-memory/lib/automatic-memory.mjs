@@ -173,12 +173,15 @@ const NOTICES = {
 const language = (env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG ||
   Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en";
 
+// claude -p and the Agent SDK: a run that a program started, not a person.
+export const startedByProgram = (env) => /^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT ?? "");
+
 // The line for a session start that has no token, so that automatic memory
 // never stops without a word: at the first such start, then at most once a day.
 // A start that has a token clears the record, so the next loss is told at once.
-// Nobody would see it in a run that a program started (claude -p or the Agent
-// SDK), so such a run does not use up the day's one either. Whoever turned
-// automatic memory off is not told that nothing is saved.
+// Nobody would see it in a run that a program started, so such a run does not
+// use up the day's one either. Whoever turned automatic memory off is not told
+// that nothing is saved.
 export function missingTokenLine(env = process.env, { usedWithToken = false, now = Date.now() } = {}) {
   const root = dataRoot(env);
   if (!root) return undefined;
@@ -189,7 +192,7 @@ export function missingTokenLine(env = process.env, { usedWithToken = false, now
       if (last !== undefined) rmSync(record, { recursive: true, force: true });
       return undefined;
     }
-    if (/^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT ?? "")) return undefined;
+    if (startedByProgram(env)) return undefined;
     if (!automaticMemoryEnabled(env) && existsSync(migratedRecord(root))) return undefined;
     if (last !== undefined && Math.abs(now - last) < REMIND_EVERY_MS) return undefined;
     rmSync(record, { recursive: true, force: true });

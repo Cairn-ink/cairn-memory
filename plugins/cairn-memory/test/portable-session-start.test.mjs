@@ -152,6 +152,27 @@ for (const source of ['resume', 'fork', 'compact', 'unknown', undefined])
     assert.deepEqual(ids(f), ['next-turn'], 'later turns are saved as before');
   });
 
+test('a run that a program starts still skips its first turn', async t => {
+  const f = await computer(t);
+  for (const entry of ['sdk-cli', 'sdk-ts', 'sdk-py']) {
+    await runWith(f, 'start-boundary', { CLAUDE_CODE_ENTRYPOINT: entry });
+    await missing(f.state());
+  }
+  await f.write(row('asked-by-a-program', now()));
+  await f.run('capture');
+  assert.deepEqual(ids(f), []);
+  await appendFile(f.transcript, row('asked-after-a-resume', now()));
+  await f.run('capture');
+  assert.deepEqual(ids(f), ['asked-after-a-resume'], 'later turns are saved as before');
+  for (const entry of ['cli', 'claude-vscode']) {
+    const session_id = `synthetic-${entry}`, transcript_path = join(f.workspace.path, `${entry}.jsonl`);
+    await runWith(f, 'start-boundary', { CLAUDE_CODE_ENTRYPOINT: entry }, { session_id, transcript_path });
+    await writeFile(transcript_path, row(`typed-in-${entry}`, now()));
+    await f.run('capture', { session_id, transcript_path });
+  }
+  assert.deepEqual(ids(f).slice(1), ['typed-in-cli', 'typed-in-claude-vscode'], 'a person typed these');
+});
+
 for (const source of ['startup', 'clear']) test(`a file that is already there keeps today's rule (${source})`, async t => {
   const f = await computer(t);
   await f.write(row('already-there', now()));
