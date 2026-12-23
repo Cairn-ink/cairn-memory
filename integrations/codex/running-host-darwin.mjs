@@ -1,28 +1,27 @@
-// Which Codex program runs this hook, on macOS. There is no /proc: ps lists the
-// parents with their start times and arguments, and lsof names the file that
-// runs. The arguments can hold what the person typed. They are compared here
-// and never returned, recorded, printed or sent, and neither is any other line
-// of this output. Whatever cannot be told gives no host, or no saving.
+// Which Codex program runs this hook, on macOS. There is no /proc: ps lists all
+// programs with their parents, start times and names, and then the arguments of
+// every Codex above the hook. lsof names the file that runs. The arguments can
+// hold what the person typed. They are compared here and never returned,
+// recorded, printed or sent, and neither is any other line of this output.
+// Whatever cannot be told gives no host, or no saving.
 import { execFile } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 
 const PS='/bin/ps', LSOF='/usr/sbin/lsof';
 // npm, Homebrew, the editor extension and Codex's own server name the file codex.
-// In a release archive its name also has the platform.
-const program = path => /^codex(?:-(?:aarch64|x86_64)-apple-darwin)?$/u.test(basename(path));
+// In a release archive its name also has the platform. In brackets: it has just ended.
+const program = path => /^codex(?:-(?:aarch64|x86_64)-apple-darwin)?$/u.test(basename(path)) || /^\(codex[^/]*\)$/u.test(path);
 // File names in any language, dates in one format.
 const run = (file,args) => new Promise((resolve,reject)=>{
   execFile(file,args,{cwd:'/',env:{LC_CTYPE:'en_US.UTF-8',LC_TIME:'C'},timeout:2000,killSignal:'SIGKILL',maxBuffer:4194304,encoding:'utf8'},
     (error,output)=>error?reject(new Error('process_list_unavailable')):resolve(output));
 });
 const START=String.raw`\w{3} +\w{3} +\d+ +[\d:]{8} +\d{4}`;
-const PARENTS=new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+(${START})\\s*$`,'u'), NAMED=new RegExp(`^\\s*(\\d+)\\s+(${START})\\s+(.+)$`,'su');
+const ALL=new RegExp(`^\\s*(\\d+)\\s+(\\d+)\\s+(${START})\\s+(\\S.*)$`,'su'), NAMED=new RegExp(`^\\s*(\\d+)\\s+(${START})\\s+(.+)$`,'su');
 // One row for each program. Its arguments can have several lines.
 const ROWS=new RegExp(`\\n(?=\\s*\\d+\\s+(?:\\d+\\s+)?${START}(?:\\s|$))`,'u');
 const rows = (output,pattern) => output?output.replace(/\n$/u,'').split(ROWS).map(row=>pattern.exec(row)):[];
-const named = async (list,...which) => rows(await list(PS,[...which,'-ww','-o','pid=,lstart=,comm=']),NAMED)
-  .filter(Boolean).map(([,number,start,name])=>{const id=Number(number);return {id,start,name};});
 // The name comes from whoever started the program. The file comes from the
 // system: the first text entry is the program itself, the others are libraries.
 async function programFile(list,id) {
@@ -71,35 +70,37 @@ export function launchKind(text) {
   if(words[at+1]==='daemon')return words[at+2]==='pid-update-loop'?'manager':'own-server';
   return words.includes('--managed-daemon',at+1)?'own-server':'app-server';
 }
-// The word for each of these programs, or undefined for one that is not the same any more.
+// For each of these programs its word, and whether it wants no server of Codex's own; undefined for one
+// that has ended, also while its name still stands in the list in brackets.
 async function kindsOf(list,programs) {
   const found=rows(await list(PS,['-ww','-o','pid=,lstart=,args=','-p',programs.map(({id})=>id).join(',')]),NAMED);
   const now=new Map(found.map(row=>[Number(row?.[1]),row]));
   // A line of somebody's text can look like a row. Then nobody can tell where the arguments end.
-  if(now.size!==found.length || [...now.keys()].some(id=>!programs.some(value=>value.id===id)))return programs.map(()=>'unclear');
+  if(now.size!==found.length || [...now.keys()].some(id=>!programs.some(value=>value.id===id)))return programs.map(()=>({kind:'unclear'}));
   return programs.map(({id,start,name})=>{
-    const [,,began,line]=now.get(id)??[];
-    return began===start && (line===name || line.startsWith(name+' '))?launchKind(line.slice(name.length)):undefined;
+    const [,,began,line]=now.get(id)??[],text=line?.slice(name.length);
+    return began===start && !name.startsWith('(') && (line===name || line.startsWith(name+' '))?{kind:launchKind(text),alone:text.split(' ').includes('--no-daemon')}:undefined;
   });
 }
 
 export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
   try {
-    const parents=new Map(rows(await list(PS,['-A','-o','pid=,ppid=,lstart=']),PARENTS).filter(Boolean).map(row=>[Number(row[1]),{parent:Number(row[2]),start:row[3]}]));
+    // One list has the names, too: a program that ends a moment later is still known by its name.
+    const found=rows(await list(PS,['-A','-ww','-o','pid=,ppid=,lstart=,comm=']),ALL).filter(Boolean);
+    const all=new Map(found.map(([,number,above,start,name])=>{const id=Number(number);return [id,{id,parent:Number(above),start,name}];}));
+    // A name can have a line that looks like a row. Then a number is there twice.
+    if(all.size!==found.length)return undefined;
     const chain=[];
-    for(let next=pid;next>1 && chain.length<24 && !chain.includes(next);next=parents.get(next)?.parent??0)chain.push(next);
-    if(!chain.length)return undefined;
-    const names=new Map((await named(list,'-p',chain.join(','))).map(value=>[value.id,value]));
-    // Another program can get the number of one that ended. Every parent must still be the same one.
-    if(chain.some(id=>names.get(id)?.start!==parents.get(id)?.start))return undefined;
-    const candidates=chain.map(id=>names.get(id)).filter(({name})=>program(name));
-    if(!candidates.length)return undefined;
+    let next=all.get(pid);
+    for(;next?.id>1 && chain.length<24 && !chain.includes(next);next=all.get(next.parent))chain.push(next);
+    const candidates=chain.filter(({name})=>program(name));
+    if(next?.id!==1 || !candidates.length)return undefined;
     pid=candidates[0].id;
     const entry=await programFile(list,pid);
     if(!entry.n?.startsWith('/') || !program(entry.n))return undefined;
     const binaryPath=entry.n,key=await identity(binaryPath);
     if(await replaced(entry,file))return undefined;
-    const kinds=await kindsOf(list,candidates),[closest]=kinds;
+    const kinds=(await kindsOf(list,candidates)).map(value=>value?.kind),[closest]=kinds;
     if(!closest)return undefined;
     // Codex runs terminal conversations in a server of its own. A terminal starts the manager of
     // that server, as its own child, and codex exec starts none. So the Codex right above the
@@ -107,7 +108,7 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
     let from=0;
     while(['own-server','manager'].includes(kinds[from]))from++;
     const own=from>0;
-    if(kinds[from-1]==='manager' && parents.get(candidates[from-1].id).parent===candidates[from]?.id)from++;
+    if(kinds[from-1]==='manager' && candidates[from-1].parent===candidates[from]?.id)from++;
     // The conversation itself says who began the closest Codex. Further up, all that can be
     // codex exec is a program that started this one. What has ended since can have been anything.
     const fine=index=>['app-server','other',...(own || index?['own-server','manager']:['new','maybe'])];
@@ -119,15 +120,18 @@ export async function detectDarwinHost({pid,identity,list=run,file=stat}) {
 
 /**
  * How many open Codex programs have lost their file in an update of Codex. detectDarwinHost gives no
- * host for them, so nothing is saved. Only a program that runs hooks itself counts: while a server
- * of Codex's own is open, a terminal does not have to, and codex exec is not saved anyway.
+ * host for them, so nothing is saved. The manager runs no conversation. While a server of Codex's own
+ * is open, a terminal does not have to run its own either, unless it was told to use no server.
+ * codex exec counts as well: a question can look like it, and nothing is saved in both.
  */
 export async function countReplaced({list=run,file=stat}={}) {
   try {
-    const open=(await named(list,'-x')).filter(({name})=>program(name));
+    const open=rows(await list(PS,['-x','-ww','-o','pid=,lstart=,comm=']),NAMED).filter(Boolean)
+      .map(([,number,start,name])=>{const id=Number(number);return {id,start,name};}).filter(({name})=>program(name));
     if(!open.length)return 0;
-    const kinds=await kindsOf(list,open),hosts=['app-server','own-server',...(kinds.includes('own-server')?[]:['other'])];
-    const lost=await Promise.all(open.filter((_,index)=>hosts.includes(kinds[index])).slice(0,32).map(async({id})=>{
+    const kinds=await kindsOf(list,open),own=kinds.some(value=>value?.kind==='own-server');
+    const hosts=kinds.map(value=>['app-server','own-server'].includes(value?.kind) || value && value.kind!=='manager' && (value.alone || !own));
+    const lost=await Promise.all(open.filter((_,index)=>hosts[index]).slice(0,32).map(async({id})=>{
       // One that ends meanwhile is not open any more.
       try {const entry=await programFile(list,id);return entry.i!==undefined && (entry.n===undefined || await replaced(entry,file));}
       catch {return false;}

@@ -11,8 +11,9 @@ const NPM='/Users/someone/.nvm/versions/node/v24.24.0/lib/node_modules/@openai/c
 const START='Wed Dec 23 00:56:07 2026',LATER='Wed Dec 23 00:56:09 2026';
 const identity=async path=>createHash('sha256').update(path).digest('hex');
 // What ps and lsof print on macOS, for a hook whose parents are given closest first.
-// A parent that is not given has ended: the system is the parent then.
-function mac(chain,{binary=chain.find(row=>/codex/u.test(row.name))?.binary,dev='0x1000004',ino='12888203672',disk={},before={},after={},text,fail}={}) {
+// A parent that is not given has ended: the system is the parent then. After the list
+// of all programs, those in after have ended (null), or something else has their number.
+function mac(chain,{binary=chain.find(row=>/codex/u.test(row.name))?.binary,dev='0x1000004',ino='12888203672',disk={},after={},more='',text,fail}={}) {
   const calls=[],row=id=>chain.find(value=>value.pid===id);
   const listed=(ids,render)=>ids.map(Number).map(row).filter(Boolean).map(render).join('');
   const list=async(file,args)=>{
@@ -25,9 +26,9 @@ function mac(chain,{binary=chain.find(row=>/codex/u.test(row.name))?.binary,dev=
     }
     assert.equal(file,'/bin/ps');
     // Without the start times nobody can tell that a number was taken by another program.
-    assert.match(args[args.indexOf('-o')+1],/^pid=,(?:ppid=,lstart=|lstart=,(?:comm|args)=)$/u);
-    if(args.includes('-A'))return `    1     0 ${START}    \n${chain.map(value=>`${String(value.pid).padStart(5)} ${String(row(value.parent)?value.parent:1).padStart(5)} ${before[value.pid]??value.start??START}    \n`).join('')}`;
-    if(args.some(value=>value.includes('comm=')))return listed(ids.filter(id=>before[id]!==null),value=>`${String(value.pid).padStart(5)} ${value.start??START}     ${value.name}\n`);
+    assert.equal(args[args.indexOf('-o')+1],args.includes('-A')?'pid=,ppid=,lstart=,comm=':'pid=,lstart=,args=');
+    assert.ok(args.includes('-ww'));
+    if(args.includes('-A'))return `    1     0 ${START}     /sbin/launchd\n${chain.map(value=>`${String(value.pid).padStart(5)} ${String(row(value.parent)?value.parent:1).padStart(5)} ${value.start??START}     ${value.name}\n`).join('')}${more}`;
     return listed(ids.filter(id=>after[id]!==null),value=>`${String(value.pid).padStart(5)} ${after[value.pid]??value.start??START}     ${value.name}${value.args?' '+value.args:''}\n`);
   };
   const file=async path=>{
@@ -51,7 +52,9 @@ test('the Codex that runs the hook is found through its parents, with the file t
   const host=await detect();
   assert.deepEqual(host,{identity:await identity(NPM),binaryPath:NPM,kind:'cli',pid:400});
   assert.ok(validHost(host));
-  assert.deepEqual(calls.map(([file])=>file),['/bin/ps','/bin/ps','/usr/sbin/lsof','/bin/ps']);
+  assert.deepEqual(calls.map(([file])=>file),['/bin/ps','/usr/sbin/lsof','/bin/ps']);
+  // Only the arguments of a Codex are asked for.
+  assert.equal(calls[2].at(-1),'400');
 });
 test('a program started by its name alone, and the names of Homebrew and of a release archive, are found too',async()=>{
   for(const binary of ['/usr/local/Caskroom/codex/0.177.4/bin/codex','/usr/local/bin/codex-x86_64-apple-darwin','/Users/someone/bin/codex-aarch64-apple-darwin',
@@ -69,17 +72,36 @@ test('a file that was replaced while Codex runs gives no host',async()=>{
   for(const disk of [{ino:'7'},{dev:'0x5'},{missing:true}])
     assert.equal(await mac([hook,codex('a question'),shell],{disk}).detect(),undefined,JSON.stringify(disk));
 });
-test('a number that another program took in between gives no host',async()=>{
-  assert.equal(await mac([hook,codex('a question'),shell],{after:{400:LATER}}).detect(),undefined);
-  assert.equal(await mac([hook,codex('a question'),shell],{after:{400:null}}).detect(),undefined);
-  // Every parent counts: a Codex that has just ended further up could have been a run by a program.
-  for(const id of [500,400,300,200])for(const value of [LATER,null])
-    assert.equal(await mac([hook,codex('a question'),launcher,shell],{before:{[id]:value}}).detect(),undefined,`${id} ${value}`);
-  // The Codex further up ended: whether a program had started this one is not known any more.
-  for(const value of [LATER,null]) {
-    const host=await mac(above('app-server --listen stdio://',between,'a question'),{after:{398:value}}).detect();
-    assert.deepEqual([host.execSession,host.unclear],[true,true]);
+test('the Codex that runs the hook has to be the same one until the end',async()=>{
+  for(const value of [LATER,null])
+    assert.equal(await mac([hook,codex('a question'),launcher,shell],{after:{400:value}}).detect(),undefined);
+  // What is no Codex further up has no part in it.
+  for(const id of [300,200])
+    assert.deepEqual(await mac([hook,codex('a question'),launcher,shell],{after:{[id]:null}}).detect(),await mac([hook,codex('a question'),launcher,shell]).detect());
+});
+test('a Codex further up can end at any moment of the look',async()=>{
+  const seen=async(chain,options)=>{const host=await mac(chain,options).detect();return host && [host.execSession,host.unclear];};
+  // It was a run by a program, or nobody can tell any more: the server that it started is still there.
+  for(const tree of [[server,run],[server,between,run],[editor,'a question'],[server,between,'a question'],['resume 0199',between,run],[...own,between,run],[...own,'resume 0199',between,run]]) {
+    const chain=above(...tree),last=chain.at(-2);
+    for(const value of [LATER,null])assert.deepEqual(await seen(chain,{after:{[last.pid]:value}}),[true,true],JSON.stringify(tree.map(String)));
+    // It ended while ps was reading its name. What is left of it can still stand in the second list.
+    for(const name of ['(codex)','(codex-aarch64-ap)'])for(const after of [{[last.pid]:null},{}])
+      assert.deepEqual(await seen(chain.map(value=>value===last?{...value,name,args:''}:value),{binary:NPM,after}),[true,true],name);
   }
+  // The terminal that started Codex's own server means nothing, also when it is closed just then.
+  for(const args of ['a question','resume 0199',run,again]) {
+    const chain=above(...own,args),last=chain.at(-2);
+    for(const value of [LATER,null])assert.deepEqual(await seen(chain,{after:{[last.pid]:value}}),[undefined,undefined],args);
+    assert.deepEqual(await seen(chain.map(value=>value===last?{...value,name:'(codex)'}:value),{after:{[last.pid]:null}}),[undefined,undefined],args);
+  }
+});
+test('a list that does not lead to the first program, or names one twice, gives no host',async()=>{
+  const chain=[hook,codex('a question'),shell];
+  assert.ok(await mac(chain,{more:`  900 1 ${START}     /Applications/One\nmore line of a name\n`}).detect());
+  for(const more of [`  200 1 ${START}     -zsh\n`,`  900 1 ${START}     /Applications/One\n  400 200 ${START}     codex\n`,`    1 0 ${START}     codex\n`])
+    assert.equal(await mac(chain,{more}).detect(),undefined,more);
+  assert.equal(await mac([hook,codex('a question',{parent:200}),{...shell,name:''}]).detect(),undefined);
 });
 test('only the first text entry names the program',async()=>{
   const entry=(...lines)=>['ftxt',...lines,''].join('\n'),run=text=>mac([hook,codex('a question'),shell],{text}).detect();
@@ -153,20 +175,13 @@ test('a line of a question that looks like a row leaves it open where the argume
   // Other text with several lines stays the text of its program.
   assert.equal((await mac(above('why?\n 77 is a number\nexec resume --last')).detect()).unclear,undefined);
 });
-test("the terminal of Codex's own server can end during the look, a program above it cannot",async()=>{
-  const tree=above(...own,'a question',between,'a question');
-  for(const value of [LATER,null]) {
-    assert.equal((await mac(tree,{after:{398:value}}).detect()).unclear,undefined);
-    assert.equal((await mac(tree,{after:{396:value}}).detect()).unclear,true);
-  }
-});
 test('nothing from the arguments is returned, also when a list fails',async()=>{
   const host=await mac([hook,codex('-c instructions=private words please exec this, then resume it'),shell]).detect();
   assert.deepEqual(Object.keys(host).sort(),['binaryPath','execSession','identity','kind','pid','unclear']);
   assert.doesNotMatch(JSON.stringify(host),/private|please|instructions/u);
   for(const line of ['private-first-word more','-c private exec resume','exec private','-m private','-c private words exec','app-server private','app-server daemon private'])
     assert.ok(['unclear','new','maybe','app-server','own-server','manager','other'].includes(launchKind(' '+line)),line);
-  for(const fail of [1,2,3,4])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
+  for(const fail of [1,2,3])assert.equal(await mac([hook,codex('a question'),shell],{fail}).detect(),undefined);
 });
 test('a circle or a very long line of parents ends the search',async()=>{
   assert.equal(await mac([{...hook,parent:300},{...launcher,parent:500}]).detect(),undefined);
@@ -206,10 +221,13 @@ test('status counts the open programs whose file an update took away',async()=>{
   assert.equal(await count([['a question',GONE,'another']]),1);
   assert.equal(await count([['a question',GONE,'no name']]),1);
   assert.equal(await count([['a question',GONE,'ended']]),0);
-  // codex exec is never saved, and the manager runs no conversation.
-  assert.equal(await count([[run],[again],[hidden],[own[1]]]),0);
-  // The conversation of this terminal can run in Codex's own server, which has its file.
-  assert.equal(await count([['a question'],[own[0],HERE],[own[1]]]),0);
+  // A question can look like codex exec, and nothing is saved in both. The manager runs no conversation.
+  const questions=['exec format error, why?','--no-daemon exec format error, why?','--no-daemon -m test why does exec fail',again];
+  for(const args of questions)assert.equal(await count([[args]]),1,args);
+  assert.equal(await count([[own[1]]]),0);
+  // The conversation of a terminal can run in Codex's own server, which has its file. Not with this option.
+  for(const args of ['a question','-m test a question','exec format error, why?'])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),0,args);
+  for(const args of ['--no-daemon','--no-daemon why?','-m test --no-daemon a question',...questions.slice(1,3)])assert.equal(await count([[args],[own[0],HERE],[own[1]]]),1,args);
   assert.equal(await count([['a question'],[own[0]]]),1);
   for(const fail of [1,2])assert.equal(await count([['a question']],{fail}),0);
 });

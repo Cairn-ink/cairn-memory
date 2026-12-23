@@ -77,9 +77,10 @@ async function savesNothing({ directory, event, payload, headless }, signal) {
     const { authority, supportPath } = JSON.parse(await privateRead(join(directory, 'binding.json'))), legacy = dirname(directory);
     if (authority.client === 'claude-code') return headless === true;
     const context = hookSelection(payload, event, authority.client), host = await detectRunningHost();
-    // On macOS a person's question can look like codex exec.
-    if (host?.execSession === true || host?.newRun === true &&
-        !(await firstLine(supportPath, context, await cachedQualification(supportPath, host), signal))?.interactive) return context.source !== 'fork';
+    // On macOS a person's question can look like codex exec. The conversation says who began it. As
+    // long as that cannot be read, because a new version has not passed its check yet, it can be a person.
+    const line = host?.newRun === true ? await firstLine(supportPath, context, await cachedQualification(supportPath, host), signal) : undefined;
+    if (host?.execSession === true || line && !line.interactive) return context.source !== 'fork';
     // Another program needs its check, also when the conversation has a position.
     if (event !== 'UserPromptSubmit' || !await statusIsCurrent(supportPath, host)) return false;
     const identity = await loadIdentity({ authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') },

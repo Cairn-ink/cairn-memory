@@ -159,16 +159,20 @@ for (const lang of ['en', 'zh']) {
       return screen;
     };
     const nothingStarted = screen => never(screen, 'codex_hooks_ready', 'codex_hooks_updated', 'next_codex');
-    const fresh = await toolsOnly();
-    nothingStarted(fresh);
-    shows(fresh, 'codex_restart', 'codex_automatic');
-    await assert.rejects(stat(f.installation), { code: 'ENOENT' });
+    // By then this version has passed, so no screen says that it has not. Once more: with the tools there.
+    for (const more of ['codex_restart', 'codex_credential_kept']) {
+      const fresh = await toolsOnly();
+      nothingStarted(fresh);
+      shows(fresh, more, 'codex_automatic_ready', 'codex_explicit_only');
+      never(fresh, 'codex_automatic');
+      await assert.rejects(stat(f.installation), { code: 'ENOENT' });
+    }
     await rm(join(f.codexHome, 'config.toml'));
     await run(setup);
     // It is on already: it stays on, and no screen says that it is off.
     const on = await toolsOnly();
     shows(on, 'codex_hooks_updated', 'next_codex');
-    never(on, 'codex_automatic', ...waiting);
+    never(on, 'codex_automatic', 'codex_automatic_ready', ...waiting);
     shows((await run(['status', '--lang', lang])).screen, ...working);
     await fromBefore(f);
     const before = await files(f);
@@ -202,7 +206,9 @@ export const main = (argv, options) => setup(argv, { ...options, platform: argv.
 // The last lines of setup follow from what this run has written, for each tool.
 for (const lang of ['en', 'zh']) {
   const lines = ['done_shared', 'next_both', 'next_reopen', 'claude_restart', 'next_codex', 'optional_mcp'], setup = ['setup', '--lang', lang];
-  const ends = (screen, ...keys) => assert.deepEqual(lines.filter(key => flat(screen).includes(fixed(key, lang))), keys, screen);
+  // In the order in which they stand on the screen.
+  const ends = (screen, ...keys) => assert.deepEqual(lines.map(key => [flat(screen).indexOf(fixed(key, lang)), key])
+    .filter(([place]) => place !== -1).sort(([a], [b]) => a - b).map(([, key]) => key), keys, screen);
   const normal = f => installer(f, 'normal', load => `export { main } from ${load('setup.mjs')};\n`);
   const linux = { skip: process.platform === 'darwin' };
 
@@ -224,6 +230,7 @@ for (const lang of ['en', 'zh']) {
     const both = await fixture(c), one = await fixture(c, { claude: false });
     const { screen } = await (await checkedOnce(both))(setup);
     assert.ok(flat(screen).includes(fixed('codex_automatic', lang)), screen);
+    assert.ok(!flat(screen).includes(fixed('codex_automatic_ready', lang)), screen);
     ends(screen, 'claude_restart');
     ends((await (await checkedOnce(one))(setup)).screen);
     for (const f of [both, one]) await assert.rejects(stat(f.installation), { code: 'ENOENT' });

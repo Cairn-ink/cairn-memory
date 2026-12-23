@@ -678,6 +678,10 @@ export const messages = {
     "zh": "Codex 自動記憶尚未開啟（這個版本還沒驗證）。",
     "en": "Codex automatic memory is off (this version has not been verified)."
   },
+  "codex_automatic_ready": {
+    "zh": "Codex 自動記憶尚未開啟。想打開的話，再執行一次 setup。",
+    "en": "Codex automatic memory is off. To turn it on, run setup again."
+  },
   "codex_explicit_only": {
     "zh": "目前可以在 Codex 用 /mcp 的 Cairn 工具手動存取記憶。",
     "en": "You can use the Cairn tools in Codex /mcp to save and find memories manually."

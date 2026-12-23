@@ -104,8 +104,8 @@ function fallback(write, t) {
   write(t('codex_env_explanation'));
 }
 
-function automaticStatus(write, t) {
-  write(t('codex_automatic'));
+function automaticStatus(write, t, off = 'codex_automatic') {
+  write(t(off));
   write(t('codex_explicit_only'));
 }
 
@@ -290,7 +290,9 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     }
     // The check can pass now although it did not when the question was asked: whoever agreed to
     // the memory tools alone did not agree to automatic memory.
-    if (!toolsOnly && hostVerdict.status==='qualified' && hostVerdict.version===hostVersion) {
+    const passed = hostVerdict.status==='qualified' && hostVerdict.version===hostVersion;
+    const off = passed ? 'codex_automatic_ready' : 'codex_automatic';
+    if (!toolsOnly && passed) {
       return await setupInstalledCodex({action,flags,home,hostVersion,write,prompt,interactive,browse,
         SetupError,t,endpointOverride,authOptions,signal,before,configPath,existing,usable,
         neutral,get,snapshot,unchanged,cliHost,hostVerdict,pairingConsent,claudeDeclined,dailyCap,captureExec,verbose,identityPlan,
@@ -305,19 +307,19 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         write(t('codex_dry_token'));
         write(t('codex_preserve'));
       }
-      automaticStatus(write, t);
+      automaticStatus(write, t, off);
       write(t('dry_unverified'));
       return 0;
     }
     if (existing && (!usable || !existing.enabled || (!credential &&
         (envName || transport.http_headers_helper || Object.keys(transport.http_headers || {}).length ||
           Object.keys(transport.env_http_headers || {}).length)))) {
-      write(t('codex_automatic'));
+      write(t(off));
       write(t('codex_repair')); return 0;
     }
     if (credential && usable) {
       write(t('codex_credential_kept'));
-      automaticStatus(write, t); return 0;
+      automaticStatus(write, t, off); return 0;
     }
     if (existing) {
       write(t('codex_oauth'));
@@ -325,12 +327,12 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       write(t('codex_login_command'));
       if (!interactive || !flags.includes('--manual-token')) {
         write(t('codex_login_kept'));
-        automaticStatus(write, t); return 0;
+        automaticStatus(write, t, off); return 0;
       }
     }
     if (!interactive) {
       write(t('codex_pending'));
-      fallback(write, t); automaticStatus(write, t); return 0;
+      fallback(write, t); automaticStatus(write, t, off); return 0;
     }
     await mkdir(home, { recursive: true, mode: 0o700 });
     const homeStat = await lstat(home);
@@ -400,7 +402,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       if (lock) { await lock.close(); await rm(lockPath); }
       await rm(validationHome, { recursive: true, force: true });
     }
-    automaticStatus(write, t);
+    automaticStatus(write, t, off);
     write(t('codex_restart'));
     return 0;
   };

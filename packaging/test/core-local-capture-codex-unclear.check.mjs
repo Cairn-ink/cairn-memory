@@ -11,6 +11,7 @@ import { pathToFileURL } from 'node:url';
 import { initLocalRawStore } from '../../integrations/client/raw/local-setup-init.mjs';
 import { createLocalRawSetup, setupLocalRaw } from '../../integrations/client/raw/local-setup.mjs';
 import { qualifyBinary } from '../../integrations/codex/qualification.mjs';
+import { SERDE_MARKERS } from '../../integrations/codex/schema-evidence.mjs';
 import { countUnclearRuns } from '../../integrations/codex/unclear-runs.mjs';
 import { runLocalCutover } from '../../packages/setup/lib/local-cutover.mjs';
 import { installerFixture } from '../../packages/setup/test/daemon-installer-fixture.mjs';
@@ -67,10 +68,28 @@ async function installedHook(t) {
       { format: 'module', shortCircuit: true, source } : next(url, context) });`);
   let time = Date.parse('2026-12-23T01:00:00.000Z');
   return { directory, host, lock: join(installationDirectory, '.setup.lock'),
-    conversation(id, source = 'cli') {
+    // A script stands in for a Codex that has just updated itself. The hook checks it: it reports
+    // its version, writes its schemas and carries the text that the check looks for.
+    async update(version) {
+      const path = join(support, 'updated');
+      writeFileSync(path, `#!/bin/sh
+case "$1" in
+  --version) echo 'codex-cli ${version}' ;;
+  app-server) cat > "$4/codex_app_server_protocol.schemas.json" <<'SCHEMAS'
+${JSON.stringify({ definitions: { v2: evidence.appServer } })}
+SCHEMAS
+  ;;
+esac
+exit 0
+${SERDE_MARKERS.join('\n')}
+${Object.values(evidence.hooks).map(value => JSON.stringify(value, null, 2)).join('\n')}
+`, { mode: 0o700 });
+      return { binaryPath: path, kind: 'cli', identity: await reader.binaryIdentity(path) };
+    },
+    conversation(id, source = 'cli', version = '0.167.2') {
       const transcript = join(sourceRoot, id + '.jsonl');
       writeFileSync(transcript, JSON.stringify({ type: 'session_meta', payload: { id, source, originator: 'codex-tui',
-        cli_version: '0.167.2', history_mode: 'paginated' } }) + '\n', { mode: 0o600 });
+        cli_version: version, history_mode: 'paginated' } }) + '\n', { mode: 0o600 });
       return {
         say(text) {
           time += 60000;
@@ -121,22 +140,27 @@ test('a Codex that a person or a program could have started saves nothing, and i
     assert.doesNotMatch(readFileSync(join(dirname(f.directory), 'unclear-runs.json'), 'utf8'), /known|first/u);
   });
 
-test("a person's question that looks like codex exec waits for its turn like any other", { skip: process.platform !== 'linux', timeout: 240000 }, async t => {
-  const f = await installedHook(t), running = { ...f.host, newRun: true }, question = 'exec format error, what is wrong?';
-  const person = f.conversation('person'), script = f.conversation('script', 'exec');
-  let start;
-  await captureLock(f.lock, async () => {
-    // codex exec itself is never saved, so it does not wait.
-    const from = performance.now();
-    await script.hook('UserPromptSubmit', running);
-    assert.ok(performance.now() - from < 20000);
-    start = person.hook('UserPromptSubmit', running);
-    await delay(2000);
+// The second time Codex has just updated itself. Until the new version has passed its check, nobody
+// can read who began the conversation, so it can be a person.
+for (const updated of [false, true])
+test(`a person's question that looks like codex exec waits for its turn like any other${updated ? ', right after an update of Codex, too' : ''}`,
+  { skip: process.platform !== 'linux', timeout: 240000 }, async t => {
+    const f = await installedHook(t), question = 'exec format error, what is wrong?', version = updated ? '0.167.3' : '0.167.2';
+    const running = { ...(updated ? await f.update(version) : f.host), newRun: true };
+    const person = f.conversation('person', 'cli', version), script = f.conversation('script', 'exec', version);
+    let start;
+    await captureLock(f.lock, async () => {
+      // codex exec itself is never saved, so it does not wait once its conversation can be read.
+      const from = performance.now();
+      if (!updated) await script.hook('UserPromptSubmit', running);
+      assert.ok(performance.now() - from < 20000);
+      start = person.hook('UserPromptSubmit', running);
+      await delay(2000);
+    });
+    await start;
+    for (const conversation of [person, script]) {
+      conversation.say(question);
+      await conversation.hook('Stop', running);
+    }
+    assert.deepEqual(f.saved(), [question]);
   });
-  await start;
-  for (const conversation of [person, script]) {
-    conversation.say(question);
-    await conversation.hook('Stop', running);
-  }
-  assert.deepEqual(f.saved(), [question]);
-});
