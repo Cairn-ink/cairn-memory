@@ -304,7 +304,7 @@ test('status says that conversations are saved only when saving is really set up
   await says('codex_format_pending');
   await rm(program);
   await says('codex_format_pending');
-  await writeFile(program,current);
+  await writeFile(program,current,{mode:0o600});
   await says('codex_format_unchecked');
   // The website was on pause when the hooks last asked.
   const website = join(f.root,'hosted-pause',hostedTargetId(f.config)+'.json'), active = await readFile(website,'utf8');
