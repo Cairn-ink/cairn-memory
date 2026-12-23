@@ -24,7 +24,7 @@ const facts = {
   "the old words of a correction": text(await allDigests("The kettle is green."), { origin: "edit" }),
   "another namespace": text(await allDigests("The harbour opens at nine."), { namespace: "workspace" }),
   "a time window": stored({ ...scope, actionId: "window", kind: "window", origin: "forget", client: session.client, sessionKeyHash: null,
-    fromMs: at - 1, toMs: at + 1 }),
+    window: { startMs: at - 1, endMs: at + 1 } }),
 };
 const messages = {
   "nothing": "The hallway light is on. The door is shut.",
