@@ -8,9 +8,9 @@ and keep data. Before upgrading, `config --local-capture on` re-enables capture
 (optionally `--client claude|codex`) and read-only status shows on/off/blocked
 with the reason. After upgrading, capture that is off stays off. Check the off
 command’s output for each client.
-Codex requires approval in `/hooks`; if its format is unqualified, capture waits
-for qualification with its hooks installed. After a Codex update, capture resumes
-once background qualification passes; rerun setup if it stays pending or failed.
+Codex requires approval in `/hooks`. After a Codex update, capture goes on while
+Cairn checks the new version. It stops only if Codex changed something that Cairn
+reads; `status` says so, and running setup again updates Cairn.
 Status reads the engine's last observed qualification state and reason without
 launching qualification. New Claude sessions capture from their first turn.
 A fork or resume of a hidden conversation stays hidden; Codex forks aren't saved
@@ -18,9 +18,10 @@ locally. Re-enabling skips off-period text and,
 for an already-running Claude Code conversation, the first turn after re-enabling.
 
 
-Forgetting or correcting a memory hides conversations with messages within
-30 minutes before or after when it was saved. This can hide unrelated
-conversations and miss others about the same subject. To remove a conversation:
+Forgetting or correcting a memory hides the messages recorded within 30 minutes
+before or after it was saved, and in some cases the whole conversation. This can
+hide something unrelated and miss the same subject elsewhere, or in a message
+without a recorded time. To remove a conversation:
 
 ```sh
 npx @cairn-ink/memory raw list [--client claude|codex]
@@ -73,7 +74,10 @@ index. The MCP server exposes `find_memory_candidates`,
 `fetch_memory_candidate_evidence`, and `read_memory_context` alongside the old
 recall tools. Prefer these contextRead tools for memory reads. The default dated read
 combines Memory with eligible Raw evidence; its default budget is
-6,000 local tokens and 24 items.
+6,000 local tokens and 24 items. On the upgraded local engine, a default lookup of
+memories, with or without cards, uses the compact form described below and returns
+no Raw excerpts. A history lookup, or `representation:'representation-v2-dated'`,
+returns the dated read with them.
 
 These defaults apply to the ordinary local MCP server, including the shared
 background server used by eligible sessions from the same installation on Linux
@@ -198,7 +202,7 @@ Capabilities omit this option. The MCP schema and the product engine refuse it. 
 Card bundles use Memory content only with the Raw opt-in on or off. Without Raw
 spans, the feature is slightly weaker at telling that something is no longer true.
 
-For local Raw selections, forget/correct terminally hide every source session
+In the previous local engine, for local Raw selections, forget/correct terminally hide every source session
 whose event-time range overlaps ±30 minutes around an old receipt's creation
 time, plus every real receipt-named session. This includes concurrent sessions
 and can hide more than the affected memory. Permanent content-free namespace
@@ -207,6 +211,13 @@ Hiding anchors on when the memory was saved or corrected; the saving turn
 normally has a captured message nearby. A conversation with no captured message
 near that time, no range crossing the window and no named receipt is not hidden.
 Use `raw delete` to remove it. This is a known limit for delayed memory saves.
+
+The upgraded local engine hides less when the memory was saved on request: the
+messages recorded from 30 minutes before to 30 minutes after it was saved or
+corrected, but not the rest of their conversation, and not a message without a
+recorded time. Forgetting a memory that was taken from a conversation hides that
+whole conversation; correcting one does not. Windows recorded before the upgrade
+keep hiding whole conversations.
 
 If an existing attested layout cannot hold the Raw capabilities, `raw:true`
 opens Memory-only and reports `raw:'unsupported_store'` in Raw search status;
@@ -245,8 +256,11 @@ before you agreed.
 After you agree, `find_memory_candidates` and `read_memory_context` send the
 query to OpenAI for embeddings only if the search can use stored memory or card
 vectors. They send it at most once per search, with at most one more request per
-further page of `find_memory_candidates` results. You can set `semantic: false`
-for a keyword-only search in either tool.
+further page of `find_memory_candidates` results. The query is usually your whole
+message, because the tools ask your assistant to pass it on. Your assistant also
+searches before it starts work in a project, so the message in which you give it
+work is sent too. You can set `semantic: false` for a keyword-only search in
+either tool.
 
 The memory, card and query requests all use `text-embedding-3-small` and share
 one embedding allowance per running Cairn server. The estimated cost limit is

@@ -161,28 +161,29 @@ for (const version of versions) test(`Q01–Q04 ${version}: strict markers, exac
 test('Q04/Q05 accepted dynamic tool definitions stay nonconversation; unknown creators still need proof', () => {
   const header = version => Buffer.from(JSON.stringify({ type: 'session_meta', payload: { cli_version: version, history_mode: 'paginated', id: 's', source: 'cli' } }));
   for (const version of versions) assert.equal(verifyHeader(header(version), 's'), FORMAT);
-  assert.throws(() => verifyHeader(header('0.168.0'), 's'), /creator_unqualified/);
-  assert.equal(verifyHeader(header('0.168.0'), 's', { qualifiedCreatorVersion: '0.168.0' }), FORMAT);
+  assert.throws(() => verifyHeader(header('0.999.0'), 's'), /creator_unqualified/);
+  assert.equal(verifyHeader(header('0.999.0'), 's', { qualifiedCreatorVersion: '0.999.0' }), FORMAT);
   const context = { sessionId: 's', wireSessionId: 'a'.repeat(64), epoch: 0, start: 0, end: 1 };
   assert.equal(parseLine(Buffer.from(JSON.stringify({ type: 'dynamic_tools_updated', payload: { tools: [{ description: 'Synthetic tool definitions.' }] } })), context).reason, 'non_conversation');
   for (const type of ['hook_started', 'hook_completed', 'context_compacted'])
     assert.equal(parseLine(Buffer.from(JSON.stringify({ type: 'event_msg', payload: { type } })), context).reason, 'non_conversation');
-  assert.throws(() => parseLine(Buffer.from(JSON.stringify({ type: 'event_msg', payload: { type: 'unknown_event' } })), context), /unsupported_format/);
+  assert.deepEqual(parseLine(Buffer.from(JSON.stringify({ type: 'event_msg', payload: { type: 'unknown_event' } })), context),
+    { start: 0, end: 1, reason: 'non_conversation' });
 });
 
-test('Q03/Q06 complete fingerprint refuses mutations; both old verdict kinds become pending and schedule once', async t => {
+test('Q03/Q06 a changed field that is read refuses, other changes do not; both old verdict kinds become pending and schedule once', async t => {
   const ws = createTestWorkspace(t, { prefix: 'codex-requalify-' }), configPath = join(ws.path, 'installation.json'), binaryPath = join(ws.path, 'codex');
   await copyFile(process.execPath, binaryPath); await chmod(binaryPath, 0o700);
   const host = { binaryPath, identity: await binaryIdentity(binaryPath), kind: 'app-server' };
   const evidence = await formatFixture('0.166.0');
   const collect = async () => ({ version: '0.166.0', evidence, binarySha256: 'a'.repeat(64) });
   const verdict = await qualifyBinary(configPath, host, { collect }); assert.equal(verdict.status, 'qualified');
-  for (const mutate of [f => { f.appServer.ThreadItem.oneOf[2].properties.text.type = 'array'; },
-    f => { f.hooks['user-prompt-submit.command.input'].properties.prompt.type = 'array'; },
-    f => { f.appServer.HookMetadata.properties.environmentId.description = 'Unexpected drift.'; },
-    f => { f.appServer.UnlistedDefinition = { type: 'string' }; }]) {
+  for (const [status, mutate] of [['changed', f => { f.appServer.ThreadItem.oneOf[2].properties.text.type = 'array'; }],
+    ['changed', f => { f.hooks['user-prompt-submit.command.input'].properties.prompt.type = 'array'; }],
+    ['qualified', f => { f.appServer.HookMetadata.properties.environmentId.description = 'Unexpected drift.'; }],
+    ['qualified', f => { f.appServer.UnlistedDefinition = { type: 'string' }; }]]) {
     const changed = structuredClone(evidence); mutate(changed);
-    assert.equal((await qualifyBinary(configPath, host, { cache: false, collect: async () => ({ ...await collect(), evidence: changed }) })).status, 'changed');
+    assert.equal((await qualifyBinary(configPath, host, { cache: false, collect: async () => ({ ...await collect(), evidence: changed }) })).status, status);
   }
   const path = join(ws.path, 'qualification', host.identity + '.json');
   for (const old of [{ status: 'qualified', fingerprint: oldFormats[1] }, { status: 'changed', reason: 'serde_marker_missing' }]) {

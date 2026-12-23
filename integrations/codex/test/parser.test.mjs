@@ -29,8 +29,13 @@ test('0.160.1 binary evidence is immutable and qualifies exactly the observed pa
 });
 test('unseeded creators need qualification evidence, while malformed versions fail closed',()=>{
   assert.deepEqual(QUALIFIED_CREATORS,['0.157.1','0.160.1','0.161.0','0.162.0',
-    '0.163.0','0.164.0','0.165.0','0.166.0','0.167.0','0.167.2']);
-  for (const version of ['0.157.2','0.160.0','0.160.2','0.160.99','0.168.0','0.160.1-dev']) {
+    '0.163.0','0.164.0','0.165.0','0.166.0','0.167.0','0.167.1','0.167.2',
+    '0.168.0','0.169.0','0.169.1','0.170.0','0.171.0',
+    '0.172.0','0.173.0','0.174.0','0.175.0','0.176.0','0.176.1','0.177.0',
+    '0.177.1','0.177.3','0.177.4','0.178.0','0.179.0','0.180.0-alpha.28',
+    '0.171.0-alpha.13','0.171.0-alpha.13.2','0.173.0-alpha.4.1','0.174.0-alpha.17',
+    '0.176.0-alpha.10','0.177.0-alpha.2.1','0.178.0-alpha.5','0.179.0-alpha.5.1','0.180.0-alpha.5']);
+  for (const version of ['0.157.2','0.160.0','0.160.2','0.160.99','0.999.0','0.160.1-dev']) {
     const row=JSON.parse(lines[0]);row.payload.cli_version=version;
     assert.throws(()=>verifyHeader(Buffer.from(JSON.stringify(row)),sessionId),/creator_unqualified/);
     assert.equal(verifyHeader(Buffer.from(JSON.stringify(row)),sessionId,{qualifiedCreatorVersion:version}),FORMAT);
@@ -75,9 +80,13 @@ for(const patch of [{history_mode:'legacy'},{source:'mcp'},{source:'unknown'},{s
     assert.throws(()=>verifyHeader(Buffer.from(JSON.stringify(row)),sessionId),/unsupported_format/);
   });
 
-for(const mutate of [r=>r.type='new_format',r=>r.payload.type='new_event',r=>r.payload.item.type='new_item',
-  r=>r.payload.item.channel='analysis',r=>r.payload.item.phase='analysis',r=>r.payload.item.content[0].type='output_text',
-  r=>r.payload.item.content[0].secret='fake',r=>r.payload.thread_id='another-thread']) test(`fail closed discriminator ${mutate}`,()=>{
+for(const [mutate,unread=true] of [[r=>r.type='new_format'],[r=>r.payload.type='new_event'],[r=>r.payload.item.type='new_item',false],
+  [r=>r.payload.item.channel='analysis'],[r=>r.payload.item.phase='analysis'],[r=>r.payload.item.content[0].type='output_text'],
+  [r=>r.payload.item.content[0].secret='fake']]) test(`unknown discriminator leaves the record out ${mutate}`,()=>{
+    const row=JSON.parse(lines[4]);mutate(row);
+    assert.deepEqual(parseLine(Buffer.from(JSON.stringify(row)),context),{start:0,end:100,reason:'non_conversation',...(unread?{unread}:{})});
+  });
+for(const mutate of [r=>r.payload.thread_id='another-thread']) test(`fail closed discriminator ${mutate}`,()=>{
     const row=JSON.parse(lines[4]);mutate(row);
     assert.throws(()=>parseLine(Buffer.from(JSON.stringify(row)),context),/unsupported_format/);
   });

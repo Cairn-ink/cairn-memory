@@ -106,6 +106,9 @@ export async function boundedJSON(path, limit, { privateFile = false, strict = t
   const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
     const info = await file.stat();
+    // On new Windows versions, Node 22.12 to 22.16 and 24.0 to 24.1 report device 0 for every path. The plugin takes
+    // each of its own files for a replaced one there, and neither saves nor recalls anything.
+    if (process.platform === 'win32' && before.dev === 0 && info.dev !== 0) throw new SetupError('node_windows', 2);
     if (info.ino !== before.ino || info.dev !== before.dev || info.size > limit) throw new Error('changed');
     const buffer = Buffer.alloc(limit + 1);
     let length = 0;

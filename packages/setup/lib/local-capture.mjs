@@ -166,15 +166,29 @@ export async function codexCaptureNeedsQualification(root, context, { requireQua
   const result = await engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
   return result.exitCode !== 0 || result.status !== 'unchanged';
 }
+// The upgrade moves only hooks that are installed. A tool that does not have
+// them yet could never be saved again after the upgrade.
+export async function captureNotInstalled(root, clients, context) {
+  const receipts = (await captureSettings(root)).clients;
+  for (const client of clients) {
+    const receipt = receipts[client];
+    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    const record = await legacyCaptureRecord(root, client).catch(() => null);
+    if (record === undefined || record && record.phase !== 'active') return true;
+  }
+  return false;
+}
 // Codex runs its conversations in a background server. The server has its own
 // copy of the program, so the command on PATH is not the one the hooks see.
 // Check both. The server comes last: it decides the result and the status.
 async function codexQualificationScript(module, config, env) {
   const home = await clientConfigDirectory('codex', env).catch(() => null);
   const server = home && join(home, 'packages/app-server-daemon/current/bin/codex');
-  const observed = join(dirname(config), 'qualification/observed-app-server.json');
-  return `const q=await import(${JSON.stringify(module)}), {realpath,utimes}=await import('node:fs/promises');
+  const observed = kind => JSON.stringify(join(dirname(config), `qualification/observed-${kind}.json`));
+  return `const q=await import(${JSON.stringify(module)}), {realpath,stat,utimes}=await import('node:fs/promises');
     const config=${JSON.stringify(config)}, hosts=[await q.resolveCLI(process.env)];
+    // A damaged record of a check stops saving too, but it is no sign that Codex changed.
+    await q.repairVerdicts?.(config).catch(()=>{});
     try {
       const binaryPath=await realpath(${JSON.stringify(server)});
       hosts.push({binaryPath,identity:await q.binaryIdentity(binaryPath),kind:'app-server'});
@@ -185,8 +199,9 @@ async function codexQualificationScript(module, config, env) {
       verdict=await q.qualifyBinary(config,host);
     }
     if(hosts[1]) {
-      const last=new Date(Date.now()+1);
-      await utimes(${JSON.stringify(observed)},last,last).catch(()=>{});
+      const cli=await stat(${observed('cli')}).then(info=>Math.ceil(info.mtimeMs),()=>0);
+      const last=new Date(Math.max(Date.now(),cli)+1);
+      await utimes(${observed('app-server')},last,last).catch(()=>{});
     }`;
 }
 async function qualification(root, receipt, context) {
@@ -195,13 +210,16 @@ async function qualification(root, receipt, context) {
     console.log(JSON.stringify({status:verdict?.status??'pending'}));`;
   return engineChild(receipt.node, ['--input-type=module', '-e', script], { ...context, timeout: 90000 });
 }
-// The current engine's hooks accept only verdicts made with their own list.
+async function setupVerdict(config) {
+  const { observedVerdict } = await cutoverImport('codexVerdicts');
+  return observedVerdict(config);
+}
+
 export async function activeCodexQualification(node, config, context) {
   const script = await codexQualificationScript(CODEX_FORMATS, config, context.env) + `
-    console.log(JSON.stringify(verdict?.status==='qualified'?{status:'qualified',reason:'qualified'}:
-      verdict?.status==='changed'?{status:'failed',reason:verdict.reason??'format_changed'}:
-      {status:'pending',reason:verdict?'qualification_pending':'qualification_required'}));`;
-  return engineChild(node, ['--input-type=module', '-e', script], { ...context, timeout: 90000 });
+    console.log(JSON.stringify({status:verdict?.status??'pending'}));`;
+  await engineChild(node, ['--input-type=module', '-e', script], { ...context, timeout: 90000 });
+  return setupVerdict(config);
 }
 // An upgrade also ends the previous engine's verdicts. Check Codex again, and
 // report it only when Codex conversations cannot be saved.
@@ -234,6 +252,22 @@ export async function noteUnsavedConversations(root, context) {
   if (unsaved.length) {
     context.write(context.t('local_capture_unsaved', { clients: unsaved.length > 1 ? context.t('shared_clients') : unsaved[0] }));
   }
+}
+// The engine reports the last Codex program that setup or a hook met, and an
+// engine of this release whether saving goes on with it. An older engine has no
+// report, and its status stays as it was.
+export async function currentCodexCheck({ executable, supportPath }, node, context, directory) {
+  const module = join(dirname(executable), 'capture-codex-check.mjs');
+  if (!await exists(module)) return;
+  const beside = name => JSON.stringify(pathToFileURL(join(dirname(executable), name)).href);
+  const script = `const {codexCheckStatus}=await import(${JSON.stringify(pathToFileURL(module).href)});
+    let result = await codexCheckStatus(${JSON.stringify(supportPath)});
+    const {observedVerdict} = await import(${beside('capture-codex-qualification.mjs')});
+    if (observedVerdict && result.reason !== 'unsafe_binary') result = await observedVerdict(${JSON.stringify(supportPath)});
+    const {codexDiagnostics} = await import(${beside('capture-state.mjs')});
+    if (codexDiagnostics && ${!!directory}) result.diagnostics = await codexDiagnostics(${JSON.stringify(directory)});
+    console.log(JSON.stringify(result));`;
+  return engineChild(node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
 }
 async function requestFor(root, descriptor, client, receipt, context) {
   const nativeHome = await clientConfigDirectory(client, context.env, { create: true });
@@ -597,7 +631,7 @@ export function showCapture(client, outcome, { write, t, requireActiveCapture, a
   // rather than infer a qualified host or inspect its private cache ourselves.
   const verdict = client === 'codex' ? outcome.qualification ??
     (['active', 'prepared'].includes(outcome.status) ? { status: 'pending', reason: 'qualification_required' } : undefined) : undefined;
-  const waiting = verdict && verdict.status !== 'qualified';
+  const waiting = verdict && !['qualified','unchecked'].includes(verdict.status);
   const state = outcome.status === 'active' && !waiting ? 'on' : outcome.status === 'disabled' ? 'off' : 'blocked';
   const allowedReasons = new Set(['not_installed','prepared','rearm_required','recovery_required','configuration_conflict','configuration_changed',
     'invalid_input','declined','source_refused','event_refused','unsafe_path','store_invalid','authority_bound','authority_changed','qualification_required','runtime_unavailable','busy','cancelled','child_unavailable','unexpected_failure']);
@@ -608,7 +642,10 @@ export function showCapture(client, outcome, { write, t, requireActiveCapture, a
     const advise = advice ? line => advice.push(line) : write;
     if (!requireActiveCapture && macCodex) advise(t('local_capture_codex_macos'));
     if (!requireActiveCapture || state === 'on') advise(t('local_capture_codex_approval'));
-    if (verdict) {
+    if (verdict?.status === 'unchecked' || verdict?.status === 'changed') {
+      // Saving can be off for another reason, which the line above names.
+      if (verdict.status === 'changed' || state === 'on') write(t('local_capture_codex_' + verdict.status));
+    } else if (verdict) {
       const status = ['qualified', 'pending', 'failed'].includes(verdict.status) ? verdict.status : 'pending';
       const reason = /^[a-z_]{1,64}$/.test(verdict.reason ?? '') ? verdict.reason : 'qualification_required';
       write(t('local_capture_qualification_status', { state: status, reason }));

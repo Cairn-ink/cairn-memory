@@ -195,9 +195,11 @@ async function qualify(t, simulated) {
         assert.equal(f.run(candidate, daemon(action)), 'daemon_platform\n');
       }
       await withSession(vector, f, observer.args, async first => {
-        assert.deepEqual(first.init, baselineInit);
+        // Each engine has its own instructions. The rest of the answer stays the same.
+        const init = { ...baselineInit, instructions: golden.exchanges.initialize.response.result.instructions };
+        assert.deepEqual(first.init, init);
         await withSession(vector, f, observer.args, async second => {
-          assert.deepEqual(second.init, baselineInit);
+          assert.deepEqual(second.init, init);
           assert.ok(JSON.stringify(await readContext(second.tool, 'lapis')).includes(legacyText));
           const { memory } = await first.tool('remember_memory', { content: explicitText });
           assert.ok(JSON.stringify(await readContext(second.tool, 'argillite')).includes(explicitText));

@@ -1,10 +1,11 @@
 import { parseOptions, selectEndpoint, validEndpoint } from './options.mjs';
 export { validEndpoint } from './options.mjs';
 import { detectLanguage, translator } from './messages.mjs';
-import { dispatchClient, parseClient } from './codex.mjs';
+import { dispatchClient, parseClient, spawnClient } from './codex.mjs';
 import { terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
 import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { routeLocalMode, localStatus, writeLocalResume } from './local-mode.mjs';
+import { boundedJSON } from './local-descriptor.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
 import { setupDetected } from './clients.mjs';
 import { spawn } from 'node:child_process';
@@ -13,6 +14,7 @@ import { createInterface } from 'node:readline/promises';
 import { Writable } from 'node:stream';
 import { release } from 'node:os';
 import { performance } from 'node:perf_hooks';
+import { fileURLToPath } from 'node:url';
 import { SetupError, AuthError } from './errors.mjs';
 import { browserAuthorize, credentialCheck, collectToken, recordInstallation } from './auth.mjs';
 
@@ -29,7 +31,7 @@ const recoveryByKind = {
 const recoveryByKey = {
   authorization_credential_unavailable: 'recovery_reauthorize', credential_endpoint_unset: 'recovery_reauthorize',
   codex_lock: 'lock_retry', authorization_endpoint_conflict: 'conflict_retry', identity_conflict: 'conflict_retry',
-  tty_required: 'retry_setup', tty_confirmation_required: 'confirmation_retry',
+  tty_required: 'retry_setup', tty_confirmation_required: 'confirmation_retry', node_windows: 'retry_setup',
 };
 
 const installerVersion = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -72,9 +74,9 @@ export async function ask(question, { secret = false, input = process.stdin, out
   }
 }
 
-function execute(command, args, { input, timeout = 120000, discard = false, signal, env } = {}) {
+function execute(command, args, { input, timeout = 120000, discard = false, signal, env, start = spawn } = {}) {
   return new Promise(resolve => {
-    const child = spawn(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
+    const child = start(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
     let stdout = '', stderr = '', error;
     const terminate = () => { child.kill(); setTimeout(() => child.kill('SIGKILL'), 1000).unref(); };
     const abort = () => { error = new AuthError('interrupted'); terminate(); };
@@ -104,7 +106,7 @@ export const localClaudeRunner = (run, env) => (args, input) => run(args, input,
 function runClaude(args, input, options) {
   // Never forward child output: MCP details, configure errors and even plugin
   // lists can contain credentials. Never put a token in argv or the environment.
-  return execute('claude', args, { input, ...options });
+  return execute('claude', args, { input, start: spawnClient, ...options });
 }
 
 function checked(result, args) {
@@ -257,12 +259,19 @@ export async function main(argv, {
       if (!coordinated && ['setup', 'status'].includes(selection.argv[0]))
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
+    // Can Cairn save with this Node? Opening any file tells: one that every Windows has, and one of setup's own.
+    if (process.platform === 'win32' && ['setup', 'status'].includes(selection.argv[0])) {
+      for (const path of [`${process.env.SystemRoot}\\System32\\cmd.exe`, fileURLToPath(new URL('../package.json', import.meta.url))]) {
+        try { await boundedJSON(path, 4 * 1024 * 1024); }
+        catch (error) { if (error.key === 'node_windows') throw error; }
+      }
+    }
     let desktopOnly = false;
     if (!coordinated && !disableLocalMode) {
       const runLocalClaude = localClaudeRunner(run, env);
       const routed = await routeLocalMode(options, selection, { write, prompt, interactive, env, t, verbose,
         agreeCardEmbeddings: options.agreeCardEmbeddings,
-        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, localFreshRoute, platform, progress, beforeRouting, inspection });
+        runClaude: runLocalClaude, nodeVersion, supportedNode, installerVersion: localInstallerVersion, localFreshRoute, platform, progress, beforeRouting, inspection, signal });
       localDetection = routed.detection; localStatusCode = routed.statusCode ?? 0;
       if (routed.handled) return routed.code;
       desktopOnly = routed.handoffDesktop === true;
@@ -322,15 +331,15 @@ export async function main(argv, {
     if (!coordinated && !selection.client && ['setup', 'status'].includes(selection.argv[0])) {
       return await finishCloud(Math.max(localStatusCode, await setupDetected(selection.argv, { write, prompt, interactive, browse, nodeVersion,
         authOptions, env, locale, t, endpointOverride, dailyCap:options.dailyCap, captureExec:options.captureExec, verbose, progress,
-        signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection, clientEnvironment,
+        signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection, clientEnvironment, platform,
         inspectClaude: async () => (await installed(run)).length ? configuration(run) : undefined,
         runClient: (args, overrides) => main(args, { write, prompt, interactive, browse, nodeVersion,
-          authOptions, env, locale, progress, inspection, coordinated: true, clientEnvironment, ...overrides }) })));
+          authOptions, env, locale, progress, inspection, coordinated: true, clientEnvironment, platform, ...overrides }) })));
     }
     const dispatch = await dispatchClient(options.argv, { write, prompt, interactive, browse: launchBrowser,
       nodeVersion, supportedNode, SetupError, validEndpoint, t, endpointOverride, dailyCap:options.dailyCap,
       captureExec:options.captureExec, verbose, authOptions, signal, pairingConsent,
-      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment });
+      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform });
     if (dispatch.handled) return await finishCloud(Math.max(localStatusCode, dispatch.code));
     argv = dispatch.argv;
     const [action, ...flags] = argv;
@@ -538,13 +547,19 @@ export async function main(argv, {
       if (error.key === 'local_cutover_pending') write.literal('npx @cairn-ink/memory local-cutover --confirm');
       if (error.key === 'local_cutover_interrupted') write.literal('npx @cairn-ink/memory setup --local');
       if (['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) write.literal('npx @cairn-ink/memory local-cutover --abort');
-      const recoveryOnly = ['local_capture_use_setup', 'local_capture_legacy_off', 'local_capture_after_upgrade',
+      const recoveryOnly = ['local_saving_busy', 'local_capture_use_setup', 'local_capture_legacy_off', 'local_capture_after_upgrade',
         'local_lock_stale', 'lock_retry', 'codex_lock', 'codex_lock_stale', 'codex_lock_empty', 'local_legacy_recovery_required', 'local_operation_pending', 'local_cutover_pending', 'local_cutover_interrupted', 'local_root_invalid', 'local_option_invalid', 'local_sqlite_upgrade_foreign_fence', 'local_sqlite_upgrade_store_newer'];
       // The pending cutover messages already give the recovery commands.
       if (progress.localAction === 'uninstall' && !['local_cutover_pending', 'local_cutover_interrupted'].includes(error.key)) {
         if (!progress.localCutover) write(t('local_data_kept'));
         write.literal(progress.localUninstallCommand);
-      } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) writeLocalResume(write, t);
+      } else if (error.code === 130 && progress.localAction === 'repair') {
+        // A shorter command could connect another tool or turn its saving on.
+        write(t('local_setup_repeat'));
+      } else if (/mcp_/u.test(error.key ?? '') || (progress.localOperation && !recoveryOnly.includes(error.key))) {
+        if (argv.includes('--no-capture')) write(t('local_setup_repeat'));
+        else writeLocalResume(write, t);
+      }
       if (verbose && /^local_engine_/u.test(error.key ?? '')) {
         write(t('phase_details', { phase: 'local engine', code: params.exitCode ?? params.spawnError ?? 'unknown' }));
         for (const stream of ['stdout', 'stderr']) if (params[stream]) write.literal(params[stream].trimEnd());

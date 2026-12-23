@@ -136,12 +136,13 @@ export function createRawLineage(storeKey, hashSession, migratedRaw) {
   return {
     proofs, messageTagFor, anchorRows, receiptRootReader,
 
-    /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly CaptureMessage[]} messages */
+    /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly CaptureMessage[]} messages
+     * @returns {string[]} the IDs of the messages that got a new anchor */
     record(db, scope, session, messages) {
       const insert = db.prepare(`INSERT INTO cairn_raw_anchors
         (owner_id, client_key, message_tag, namespace_key, session_tag, session_hash, proof)
         VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`);
-      for (const row of anchorRows(scope, session, messages)) insert.run(...row);
+      return anchorRows(scope, session, messages).flatMap((row, i) => insert.run(...row).changes ? [messages[i].id] : []);
     },
 
     /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly Proof[]} candidates

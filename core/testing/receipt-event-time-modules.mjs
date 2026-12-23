@@ -21,11 +21,12 @@ const frozenExceptions = JSON.parse(readFileSync(new URL('../test/fixtures/recei
 const exceptions = frozenExceptions.map(entry => {
   // The format registry gains one native digest, moving the existing
   // package-metadata resolution expression down one line. The expression and
-  // its namespace use are unchanged.
+  // its namespace use are unchanged. The rule of what we read stands
+  // below it.
   if (entry.file === 'integrations/codex/qualification.mjs') {
     assert.equal(entry.sha256, '9c37710cfffa802fbc42286c6e9bf8c3bf8bdf3d4c34a0c163d672868714cdac',
       'frozen host metadata loader pin');
-    return { ...entry, line: 84, sha256: '09780178396bda8140f2ef56399e110e9d7fb1f708a62ba6534643d00f4ea56c' };
+    return { ...entry, line: 91, sha256: 'bea51abe9b00ffc6cc38e123940d17dac2b9d29ca5e476298f28f9b092191ac7' };
   }
   // The wait policy scopes the opening check and repeats it after timeout
   // configuration. These changes add no loader and no feature consumer.

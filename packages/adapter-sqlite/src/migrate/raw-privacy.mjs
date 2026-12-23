@@ -1,4 +1,5 @@
 import { createHmac } from "node:crypto";
+import { placeholderReceipt } from "@cairn-ink/core";
 import { visibilityStatement } from "../port-scope.mjs";
 import { decodeJson } from "../memory-rows.mjs";
 import { rawSessionKey, rawSessionWhere } from "../raw-rows.mjs";
@@ -134,6 +135,13 @@ export function createMigratedRawPolicy(key, hashSession, localPrivacy, eraseWit
         WHERE owner_id=? AND namespace_key=? AND client_key=? AND kind='span' AND selector=? AND json_extract(body, '$[0]')=?`)
         .get(...scopeKey(scope), JSON.stringify(client), hashSession(scope, client, sessionId), id));
     },
+    /** Whether the session has a recorded time, or a message without one.
+     * @param {Connection} db @param {Scope} scope @param {Session} session */
+    hasRange(db, scope, session) {
+      const { min, unknown } = range(db, scope, session, []);
+      return unknown || min !== Infinity || db.prepare(`SELECT 1 FROM cairn_raw_messages WHERE ${rawSessionWhere} LIMIT 1`)
+        .get(...rawSessionKey(scope, storageSession(db, scope, session))) !== undefined;
+    },
     /** @param {Connection} db @param {Scope} scope @param {Session} session @param {readonly Position[]} positions */
     recordRange(db, scope, session, positions) {
       if (!localPrivacy || !positions.length) return;
@@ -207,6 +215,16 @@ export function createMigratedRawPolicy(key, hashSession, localPrivacy, eraseWit
     blocks(db, scope, session, positions, includeWindows = true) {
       return blocksSession(db, scope, session, positions, includeWindows) ||
         positions.some(({ id }) => blocksUuid(db, scope, session, id));
+    },
+    /** What a tool of the local server saves comes from no conversation and has no time, so a window cannot be
+     * about it. Raw archived under its session is still checked in full.
+     * @param {Connection} db @param {Scope} scope @param {Session & {messageId: string, occurredAtMs: number | null}} receipt
+     * @param {boolean} [includeWindows] */
+    blocksReceipt(db, scope, receipt, includeWindows = true) {
+      const { client, messageId: id, occurredAtMs } = receipt;
+      const byTool = client === "cairn-local-mcp" && placeholderReceipt(receipt);
+      return blocksSession(db, scope, receipt, byTool ? [] : [{ id, occurredAtMs }], includeWindows) ||
+        blocksUuid(db, scope, receipt, id);
     },
   };
 }

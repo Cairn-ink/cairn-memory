@@ -11,7 +11,7 @@ import { verifyHeader, parseLine, FORMAT } from '../parser.mjs';
 import { formatFixture } from './format-fixtures.mjs';
 
 const fixtureURL=new URL('./fixtures/',import.meta.url);
-const evidence=await formatFixture('0.160.1');
+const evidence=await formatFixture('0.160.1'),later=await formatFixture('0.178.0');
 async function fixture(t) {
   const ws=createTestWorkspace(t,{prefix:'cx5-format-'});
   const configPath=join(ws.path,'installation.json');
@@ -48,10 +48,10 @@ for(const version of ['0.161.0','0.162.0'])test(`native ${version} frozen schema
 
 test('unknown identical format is accepted and cached by binary identity, never by version alone',async t=>{
   const f=await fixture(t);let calls=0;
-  const collect=async()=>{calls++;return result('0.999.0');};
+  const collect=async()=>{calls++;return result('0.999.0',later);};
   const verdict=await qualifyBinary(f.configPath,f.host,{collect});
   assert.equal(verdict.status,'qualified');assert.equal(calls,1);
-  assert.equal((await qualifyBinary(f.configPath,f.host,{cache:false,collect:async()=>result('0.999.0-dev.1')})).status,'qualified');
+  assert.equal((await qualifyBinary(f.configPath,f.host,{cache:false,collect:async()=>result('0.999.0-dev.1',later)})).status,'qualified');
   assert.deepEqual(await cachedQualification(f.configPath,f.host),verdict);
   assert.equal((await qualifyBinary(f.configPath,f.host,{collect})).status,'qualified');assert.equal(calls,1);
   const header={type:'session_meta',payload:{cli_version:'0.999.0',history_mode:'paginated',id:'s',source:'cli'}};
@@ -67,7 +67,7 @@ test('unknown identical format is accepted and cached by binary identity, never 
 });
 
 test('changed schema, including a transitive delivery/context reference, is refused with a plain status line',async t=>{
-  const f=await fixture(t),changed=structuredClone(evidence);
+  const f=await fixture(t),changed=structuredClone(later);
   changed.hooks['user-prompt-submit.command.output'].definitions.UserPromptSubmitHookSpecificOutputWire.properties.additionalContext.type='array';
   const verdict=await qualifyBinary(f.configPath,f.host,{collect:async()=>result('0.999.0',changed)});
   assert.equal(verdict.status,'changed');
@@ -94,12 +94,12 @@ test('pending qualification returns promptly, schedules once, and never waits fo
 test('unsafe verdict, failed probe and changing binary fail closed; failed probe can be retried',async t=>{
   const f=await fixture(t);
   assert.equal((await qualifyBinary(f.configPath,f.host,{collect:async()=>{throw new Error('failed');}})).status,'unavailable');
-  assert.equal((await qualifyBinary(f.configPath,f.host,{collect:async()=>result('0.998.0')})).status,'qualified');
+  assert.equal((await qualifyBinary(f.configPath,f.host,{collect:async()=>result('0.998.0',later)})).status,'qualified');
   const cache=join(f.ws.path,'qualification',f.host.identity+'.json');
   await chmod(cache,0o644);assert.equal((await cachedQualification(f.configPath,f.host)).status,'pending');
   await chmod(cache,0o600);
   assert.equal((await qualifyBinary(f.configPath,f.host,{cache:false,collect:async()=>{
-    await writeFile(f.host.binaryPath,'changed while generating');return result('0.999.0');
+    await writeFile(f.host.binaryPath,'changed while generating');return result('0.999.0',later);
   }})).status,'pending');
 });
 
@@ -217,13 +217,13 @@ test('creator proof accepts any qualified cached binary but rejects stale policy
 test('version-only refusal leaves the cursor retryable; later creator evidence captures the unchanged history',async t=>{
   const {fixture:captureFixture,header,item}=await import('./helpers.mjs');
   const {runWorker}=await import('../worker.mjs');
-  const q=await fixture(t),f=await captureFixture(t,{text:header({cli_version:'0.168.0'})+item('Version retry.')});
+  const q=await fixture(t),f=await captureFixture(t,{text:header({cli_version:'0.999.0'})+item('Version retry.')});
   const options={guard:f.guard,transport:f.transport,qualifiedCreatorVersion:'0.164.0',
     qualifyCreator:version=>hasQualifiedCreator(q.configPath,version)};
   const observed=await f.cursor();
   assert.equal((await runWorker(f.binding,options)).status,'creator_unqualified');
   assert.deepEqual(await f.cursor(),observed);assert.equal(f.calls.length,0);
-  await qualifyBinary(q.configPath,q.host,{collect:async()=>result('0.168.0')});
+  await qualifyBinary(q.configPath,q.host,{collect:async()=>result('0.999.0',later)});
   await runWorker(f.binding,options);await runWorker(f.binding,options);
   assert.deepEqual(f.calls.flatMap(row=>row.messages.map(m=>m.content)),['Version retry.']);
 });
@@ -253,13 +253,13 @@ test('trusted creator qualification never admits an unknown record phase',async 
   await qualifyBinary(q.configPath,q.host,{collect:async()=>result('0.163.0')});
   const options={guard:f.guard,transport:f.transport,qualifiedCreatorVersion:'0.164.0',
     qualifyCreator:version=>hasQualifiedCreator(q.configPath,version)};
-  assert.equal((await runWorker(f.binding,options)).status,'unsupported_format');
-  assert.equal((await runWorker(f.binding,options)).status,'unsupported_format');
+  assert.equal((await runWorker(f.binding,options)).status,'excluded');
+  assert.equal((await runWorker(f.binding,options)).status,'excluded');
   assert.equal(f.calls.length,0);
 });
 
 for(const [name,bad] of [
-  ['unknown phase',itemForLatch => itemForLatch('Bad phase.',1,'assistant',{phase:'future_answer'})],
+  ['malformed phase',itemForLatch => itemForLatch('Bad phase.',1,'assistant',{phase:{name:'final_answer'}})],
   ['malformed item',itemForLatch => itemForLatch('Bad item.',1,'assistant',{content:'not an array'})],
 ]) test(`genuine ${name} latch survives pause, resume, SessionStart and repeated Stop without source reads`,async t=>{
   const {fixture:captureFixture,header,item}=await import('./helpers.mjs');

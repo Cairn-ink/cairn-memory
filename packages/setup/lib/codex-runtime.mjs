@@ -10,7 +10,7 @@ import { chooseIdentity, assertIdentityUnchanged, backupIdentity, restoreIdentit
 import { confirmStopped } from './hosts.mjs';
 import { selectEndpoint } from './options.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
-import { privateRead, privateWrite, privateDirectory, checkedPath } from '../runtime/integrations/client/private-state.mjs';
+import { privateList, privateRead, privateWrite, privateDirectory, checkedPath } from '../runtime/integrations/client/private-state.mjs';
 import { resolveClient, detectClients, initializePairing, completePairing } from '../runtime/integrations/client/pairing.mjs';
 import { readControlState, setPaused } from '../runtime/integrations/client/control-state.mjs';
 import { inspectAutomaticPolicy, automaticGuard, policyPath, rotateAutomaticBoundary } from '../runtime/integrations/client/automatic-policy.mjs';
@@ -19,9 +19,11 @@ import { validateUsage } from '../runtime/integrations/client/runtime-usage.mjs'
 import { conforms } from '../runtime/integrations/client/hosted-contract.mjs';
 import { stateLock } from '../runtime/integrations/client/state-lock.mjs';
 import { hostedPauseStatus } from '../runtime/integrations/client/hosted-pause.mjs';
-import { readLastCapture, readInstallation, validateInstallation, readCredential, writeCredential, clientOptions,
+import { readCursor } from '../runtime/integrations/codex/cursor.mjs';
+import { PARSER_REVISION } from '../runtime/integrations/codex/parser.mjs';
+import { unreadCount, readLastCapture, readInstallation, validateInstallation, readCredential, writeCredential, clientOptions,
   promptRecallEnabled, writePromptRecall } from '../runtime/integrations/codex/installed-state.mjs';
-import { observedHosts, qualifyBinary, refreshObservedHost, qualificationStatus, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
+import { observedHosts, qualifyBinary, refreshObservedHost, repairVerdicts, savingAllowed, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 
 const version = JSON.parse(readFileSync(new URL('../package.json',import.meta.url))).version;
 const events = ['SessionStart','UserPromptSubmit','Stop','PreCompact'];
@@ -231,24 +233,94 @@ async function rotateBoundary(root) {
   await rotateAutomaticBoundary(root);
 }
 
-export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false}) {
+async function stoppedCounts(root) {
+  const counts = {current:0,refused:0,older:0};
+  const directory = join(root,'codex-cursors'), now = Date.now();
+  const names = await privateList(directory,{missing:true}).catch(() => []);
+  for (const name of names ?? []) {
+    if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+    try {
+      const path = join(directory,name), {mtimeMs} = await checkedPath(path);
+      if (mtimeMs > now || now - mtimeMs > 30 * 86400000) continue;
+      const cursor = await readCursor(path);
+      if (cursor?.status !== 'unsupported_format') continue;
+      if (cursor.hookRefused) counts.refused++;
+      else if (!cursor.parserRevision) counts.older++;
+      else if (cursor.parserRevision === PARSER_REVISION) counts.current++;
+    } catch { /* A damaged cursor affects only that conversation. */ }
+  }
+  return counts;
+}
+
+function registeredHooks(text,config,path) {
+  const hooks = JSON.parse(text || '{}').hooks;
+  return events.every(event => hooks?.[event]?.some(group =>
+    group.hooks?.some(hook => hook.command === hookCommand(config,path,event))));
+}
+
+// Hooks of an earlier Cairn wait until a program passed its check. They are absent when
+// their folder is gone.
+const savesUnchecked = config => readRuntime(join(config.runtime,'integrations/codex/qualification.mjs'))
+  .then(text => text?.includes('export async function savingAllowed(') === true,() => false);
+// What the website said last. Another state costs a request, so nobody asks for it here.
+async function lastHostedPause(config) {
+  const bytes = await privateRead(join(config.root,'hosted-pause',hostedTargetId(config)+'.json'),{missing:true});
+  const state = bytes === undefined ? null : JSON.parse(bytes);
+  return conforms('pause-state',state) && state.enforced ? state.paused ? 'paused' : 'active' : 'unknown';
+}
+
+// Whether the hooks are set up to save, or what is missing.
+async function hookState(path,snapshot) {
+  const config = await readInstallation(path);
+  const registered = registeredHooks((await snapshot(join(dirname(dirname(path)),'hooks.json'))).text,config,path);
+  const credential = await readCredential(path,config.endpoint).then(() => true,() => false);
+  const {policy,state} = await inspectAutomaticPolicy(config.root,config.endpoint);
+  return {config,credential,state:!config.enabled?'disabled':!registered?'registration_incomplete':!credential?'credential_missing':
+    state==='invalid'?'policy_invalid_or_unreadable':
+    !policy || policy.dailyCap!==config.dailyCap?'policy_missing_or_conflicting':'registered'};
+}
+
+const hooksWork = found => found.then(async ({config,state}) => state==='registered' && await savesUnchecked(config) &&
+  !(await readControlState(config.root)).paused && await lastHostedPause(config)!=='paused').catch(() => false);
+// Whether the hooks save with this program. They also do before it was checked.
+export const savesNow = async (path,snapshot,verdict) =>
+  await hooksWork(hookState(path,snapshot)) && savingAllowed(path,verdict);
+
+export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose=false,platform=process.platform,dryRun=false}) {
+  if (platform==='darwin') {
+    // The hooks find the running Codex through /proc, so on macOS they save and recall nothing.
+    write(`Codex ${hostVersion}`);write(t('codex_macos'));
+    // Claude Code does save there, and it shares the pause switch and the memory ID.
+    const config=await readInstallation(join(home,'cairn','installation.json')).catch(()=>undefined);
+    if(!config?.usesClaude)return;
+    if((await readControlState(config.root).catch(()=>undefined))?.paused){write(t('pause_done'));write(t('pause_shared'));}
+    const detected=await detectClients({home:config.home,setup:true,standardClaudeOrigin:true}).catch(()=>undefined);
+    if(detected?.keys.some(root=>root!==config.root))write(t('identity_reappeared'));
+    return;
+  }
   const path = join(home,'cairn','installation.json');
   const installed=await readInstallation(path).then(()=>true,()=>false);
+  // A damaged record of a check blocks saving too, but it is no sign that Codex changed.
+  if(installed && !dryRun)await repairVerdicts(path).catch(()=>{});
   const verdicts=[{host:cliHost,verdict:hostVerdict??{status:'pending'},version:hostVersion}];
   for(let host of await observedHosts(path)) {
     if(host.identity===cliHost?.identity && host.kind===cliHost?.kind)continue;
     let verdict={status:'pending'};
     try {
       host=await refreshObservedHost(host);
-      verdict=installed?await qualifyBinary(path,host):await cachedQualification(path,host);
-    } catch {/* unavailable host is reported as pending, never on */}
+      verdict=await cachedQualification(path,host);
+      if(installed && !['qualified','changed'].includes(verdict.status))verdict=await qualifyBinary(path,host,{cache:!dryRun});
+    } catch { continue; }
     if(host.identity!==cliHost?.identity || host.kind!==cliHost?.kind)verdicts.push({host,verdict,version:verdict.version,observed:true});
   }
   write(`Codex ${hostVersion}`);
+  const found=hookState(path,snapshot);
+  const works=await hooksWork(found);
   for(const item of verdicts) {
     const values={version:item.version??t('unknown')};
+    item.saving = await savingAllowed(path,item.verdict);
     if (item.verdict.status !== 'qualified') {
-      const format = ['changed', 'unavailable'].includes(item.verdict.status) ? item.verdict.status : 'pending';
+      const format = !item.saving ? 'changed' : works ? 'unchecked' : item.verdict.status;
       write(t('codex_format_' + format, values));
     }
     if (verbose && item.verdict.status === 'qualified') {
@@ -259,17 +331,8 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
   const formatQualified=verdicts.every(item=>item.verdict.status==='qualified');
   const anyQualified=verdicts.some(item=>item.verdict.status==='qualified');
   try {
-    const config = await readInstallation(path);
-    const hooks = JSON.parse((await snapshot(join(home,'hooks.json'))).text || '{}');
-    const registered = events.every(event => hooks.hooks?.[event]?.some(group =>
-      group.hooks?.some(hook => hook.command === hookCommand(config,path,event))));
-    const credential = await readCredential(path,config.endpoint).then(() => true,() => false);
-    const inspectedPolicy = await inspectAutomaticPolicy(config.root,config.endpoint);
-    const policy = inspectedPolicy.policy;
-    const state=!anyQualified?'unsupported_host':!config.enabled?'disabled':
-      !registered?'registration_incomplete':!credential?'credential_missing':
-      inspectedPolicy.state==='invalid'?'policy_invalid_or_unreadable':
-      !policy || policy.dailyCap!==config.dailyCap?'policy_missing_or_conflicting':'registered';
+    const {config,credential,state:hooks} = await found;
+    const state=!verdicts.some(item=>item.saving)?'unsupported_host':hooks;
     write(t('codex_hooks_status',{state:t(state,{host:new URL(config.endpoint).host})}));
     if(credential)write(t('signin_saved'));
     if(verbose)write(t('codex_runtime_version',{version,host:hostVersion}));
@@ -295,16 +358,18 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     write(t('codex_prompt_recall_status', { state: t(recallOn ? (formatQualified ? 'on' : 'recall_per_host') : 'off') }));
     if (recallOn) write(t('prompt_recall_off_hint'));
     if(config.captureExec===true)write('  '+t('codex_exec_enabled'));
+    if (await unreadCount(config.root) >= 3) write(t('codex_format_unread'));
+    for (const [kind,count] of Object.entries(await stoppedCounts(config.root)))
+      // The text about the older ones promises that new conversations are saved.
+      if (count && (kind!=='older' || works && verdicts.some(item=>item.saving))) write(t('codex_stopped_' + kind,{count}));
     const lastCapture = await readLastCapture(config.root);
     const localCaptureDate = lastCapture ? new Date(lastCapture.at) : null;
     const pad = value => String(value).padStart(2,'0');
     const captureDate = localCaptureDate ? `${localCaptureDate.getFullYear()}-${pad(localCaptureDate.getMonth()+1)}-${pad(localCaptureDate.getDate())} ${pad(localCaptureDate.getHours())}:${pad(localCaptureDate.getMinutes())}` : null;
     write(t(captureDate ? 'codex_last_capture' : 'codex_last_capture_none', {date:captureDate}));
     write(t('codex_hooks_trust'));
-    const hostedBytes = await privateRead(join(config.root,'hosted-pause',target+'.json'),{missing:true});
-    const hosted = hostedBytes===undefined ? null : JSON.parse(hostedBytes);
-    if (verbose || (conforms('pause-state',hosted) && hosted.enforced && hosted.paused))
-      write(t('codex_hosted_pause_status',{state:conforms('pause-state',hosted)&&hosted.enforced?t(hosted.paused?'paused':'active'):t('unknown')}));
+    const hosted = await lastHostedPause(config);
+    if (verbose || hosted==='paused') write(t('codex_hosted_pause_status',{state:t(hosted)}));
     if(verbose){
       const availability = await hostedPauseStatus(config);
       write(t('codex_shared_pause_availability',{state:t('pause_availability_'+availability.state.replaceAll(' ','_'))}));
@@ -313,7 +378,7 @@ export async function installedStatus({home,hostVersion,write,t,snapshot,cliHost
     const detected = await detectClients({home:config.home,setup:true,standardClaudeOrigin:true});
     if(config.usesClaude && detected.keys.some(root=>root!==config.root))write(t('identity_reappeared'));
   } catch(error) { write(t(error.code==='ENOENT'?'not_installed':'status_unsafe')); }
-
+  return works && verdicts[0].saving;
 }
 
 // Remove only Codex's binding. Keep the Claude root, key, pause and immutable
@@ -368,7 +433,8 @@ async function restoreClaude(config, neutral) {
 const unpairReceipt = (userHome, installation) => join(userHome,'.cairn-memory-clients',
   'codex-uninstall-'+createHash('sha256').update(installation).digest('hex')+'.json');
 
-export async function controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress={}}) {
+export async function controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress={},platform=process.platform}) {
+  const macos = platform === 'darwin';
   const directory = join(home,'cairn');
   const path = join(directory,'installation.json');
   let config;
@@ -414,7 +480,7 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
     const enabled = action==='prompt-recall-on';
     await writePromptRecall(path,enabled);
     if (await promptRecallEnabled(path)!==enabled) throw new Error('prompt_recall_unverified');
-    write(t('codex_prompt_recall_status',{state:t(enabled?'on':'off')}));return 0;
+    write(macos && enabled ? t('codex_macos_setting') : t('codex_prompt_recall_status',{state:t(enabled?'on':'off')}));return 0;
   }
   if (action==='resume') {
     const {policy} = await inspectAutomaticPolicy(config.root,config.endpoint);
@@ -424,7 +490,8 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
     // Resuming an active control would only delete Codex's marker tripwire, which
     // starts every Codex session again at its next hook.
     if ((await readControlState(config.root)).paused) await setPaused(config.root, false);
-    write(t('resume_done', { clients: config.usesClaude ? t('shared_clients') : 'Codex' }));
+    write(macos && !config.usesClaude ? t('codex_macos_setting') :
+      t('resume_done', { clients: !config.usesClaude ? 'Codex' : macos ? 'Claude Code' : t('shared_clients') }));
     if(['quota_reached','busy','repaired'].includes(quota.status))write(t('resume_'+quota.status));return 0;
   }
   const lockPath = join(home,'.cairn-setup.lock');
@@ -452,7 +519,7 @@ export async function controlCodex({action,home,write,t,snapshot,unchanged,neutr
         throw new SetupError('cap_policy_conflict',2);
       await privateWrite(path,JSON.stringify({...config,dailyCap:nextCap,...(captureExec===undefined?{}:{captureExec})}));
       if(dailyCap!==undefined)write(t('cap_configured',{cap:dailyCap}));
-      if(captureExec!==undefined)write(t(captureExec?'codex_exec_enabled':'codex_exec_skipped'));return 0;
+      if(captureExec!==undefined)write(t(macos?'codex_macos_setting':captureExec?'codex_exec_enabled':'codex_exec_skipped'));return 0;
     }
     // Revoke launch and every frozen generation before detaching handlers.
     await privateWrite(path,JSON.stringify({...config,enabled:false}));
@@ -498,7 +565,7 @@ export async function setupInstalledCodex(context) {
   const {action,flags,home,hostVersion,write,t,snapshot,unchanged,before,configPath,existing,usable,
     interactive,prompt,endpointOverride,neutral,get,SetupError,signal,authOptions,browse,progress={}} = context;
   if (action==='status' || flags.includes('--dry-run')) {
-    await installedStatus(context);
+    await installedStatus({...context,dryRun:flags.includes('--dry-run')});
     if (flags.includes('--dry-run')) write(t('codex_hooks_dry'));
     return 0;
   }
@@ -506,7 +573,7 @@ export async function setupInstalledCodex(context) {
   if (!interactive) throw new SetupError('tty_required',2);
   if (existing && (!usable || !existing.enabled)) throw new SetupError('codex_repair');
   // All consent/identity questions precede runtime copies and authorization.
-  if(!context.coordinated)write(t('privacy_codex',{privacy:PRIVACY_URL}));
+  if(!context.coordinated)write(t(context.platform==='darwin'?'codex_macos_privacy':'privacy_codex',{privacy:PRIVACY_URL}));
   let identityPlan=context.identityPlan;
   if(!context.hostsStopped && context.pairingConsent!=='standalone' && await compatibleClaude(neutral)){
     await confirmStopped({write,prompt,t});context.hostsStopped=true;
@@ -553,6 +620,8 @@ export async function setupInstalledCodex(context) {
       const save = async values => {
         let token = values.api_token;values.api_token=undefined;
         try {
+          // The new sign-in can be another account. What still waits belongs to the old one.
+          if (previous) await rotateBoundary(previous.root);
           await writeCredential(path,endpoint,token);progress.credential=true;
           if (await readCredential(path,endpoint)!==token) throw new Error('credential_save_failed');
         } finally {token=undefined;}
@@ -620,8 +689,22 @@ export async function setupInstalledCodex(context) {
     // Authorization and candidate validation succeeded. Keep the last successful
     // installation until here. Persist disabled binding before external Claude
     // delivery; finish identity readiness before fallible policy/hook publication.
-    if (previous) await rotateBoundary(previous.root);
-    await privateWrite(path,JSON.stringify(config));progress.install=true;
+    // A runtime-only update keeps the active binding until the final switch.
+    // An earlier try may already have published the new hooks. Older versions wrote no
+    // captureExec, which means off.
+    const update = previous?.enabled && currentCredential && !flags.includes('--reauthorize') &&
+      !identity.complete && ['root','home','usesClaude','pairingRecord','endpoint','dailyCap']
+        .every(key => previous[key] === config[key]) && (previous.captureExec === true) === config.captureExec &&
+      (await inspectAutomaticPolicy(config.root,endpoint)).policy?.dailyCap === dailyCap &&
+      [previous,config].some(entry => registeredHooks(hooksBefore.text,entry,path));
+    if (!update) {
+      // Positions can also be left when the record of the installation is gone, and this
+      // sign-in can be another account.
+      const left = await privateList(join(config.root,'codex-cursors'),{missing:true}).catch(() => ['unreadable']);
+      for (const root of new Set([...(previous?[previous.root]:[]),...(left?.length?[config.root]:[])])) await rotateBoundary(root);
+      await privateWrite(path,JSON.stringify(config));
+      progress.install=true;
+    }
     if (identity.complete) {
       const delivered = await readInstallation(path);
       if (delivered.root!==identity.root || delivered.pairingRecord!==identity.pairingRecord) throw new Error('codex_pairing_unavailable');
@@ -639,14 +722,23 @@ export async function setupInstalledCodex(context) {
     phase = 'activation';
     if (!unchanged({text:hooksText,stat:(await snapshot(hooksPath)).stat},await snapshot(hooksPath))) throw new Error('hooks_changed');
     await privateWrite(path,JSON.stringify({...config,enabled:true}));
+    progress.install=true;
     if (reportClient || (progress.wantsHandoff && currentCredential && !flags.includes('--reauthorize') &&
         (await credentialCheck(endpoint,currentCredential,{...authOptions,signal}).catch(()=>null))?.installation)) {
       await recordInstallation(endpoint,await readCredential(path,endpoint),'codex',{...authOptions,signal,progress,t,write});
     }
-    write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
-    write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));reportBackups(identityPlan,write,t);
-    if(!context.coordinated){write(t('next_codex'));write(t('optional_mcp'));}
-    if(context.verbose)write(t('codex_startup_gate'));return 0;
+    await repairVerdicts(path).catch(() => {});
+    const macos=context.platform==='darwin';
+    if(macos)write(t('codex_macos'));
+    else {
+      write(t(previous?'codex_hooks_updated':'codex_hooks_ready'));
+      write(t(config.captureExec?'codex_exec_enabled':'codex_exec_skipped'));
+    }
+    reportBackups(identityPlan,write,t);
+    // Any other header, for example Accept, is no sign-in, and with one no token was asked for.
+    progress.codexToolsSignedIn=Boolean(context.credential || existing?.transport.http_headers_helper || (!hasMCPAuth && flags.includes('--manual-token')));
+    if(!context.coordinated){if(macos)write(t(progress.codexToolsSignedIn?'codex_restart':'codex_macos_next'));else {write(t('next_codex'));write(t('optional_mcp'));}}
+    if(context.verbose && !macos)write(t('codex_startup_gate'));return 0;
   } catch(error) {
     if(identityPlan?.backups.length){
       try{await restoreIdentity(identityPlan);write(t('identity_restored'));}

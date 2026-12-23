@@ -7,7 +7,7 @@ export const withSourceReadObserver=(observer,work)=>readObservers.run(observer,
 
 // The caller supplies the one authorized source on every invocation. No enumeration.
 // Linux fd-relative traversal prevents a swapped parent from redirecting the read.
-export async function openSource(path) {
+export async function openSource(path, onStat) {
   if (process.platform !== 'linux') throw new Error('source_platform_unverified');
   if (typeof path !== 'string' || !isAbsolute(path) || normalize(path) !== path ||
       path.length > 8192 || path.includes('\0')) throw new Error('invalid_source_path');
@@ -24,6 +24,7 @@ export async function openSource(path) {
     const stat = await parent.stat();
     if (!stat.isFile() || (typeof process.getuid === 'function' && stat.uid !== process.getuid()) ||
         !Number.isSafeInteger(stat.size)) throw new Error('invalid_source_file');
+    onStat?.(stat);
     return parent;
   } catch (error) { await parent.close(); throw error; }
 }

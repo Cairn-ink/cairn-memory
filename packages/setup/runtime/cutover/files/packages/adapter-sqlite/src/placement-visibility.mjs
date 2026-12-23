@@ -59,8 +59,7 @@ export function createPlacementVisibility(hashSession, receiptReadSafety, migrat
           const { client, sessionId, messageId, role, occurredAtMs, receiptKey } = stored;
           const legacyKey = typeof legacy_receipt_key === "string" ? legacy_receipt_key : undefined;
           const receipt = { client, sessionId, messageId, role, occurredAtMs, excerpt: typeof excerpt === "string" ? excerpt : undefined };
-          const position = { id: messageId, occurredAtMs };
-          if (migratedRaw?.blocks(db, scope, receipt, [position]) || migratedRaw?.blocksSpan(db, scope, receipt, messageId)) return true;
+          if (migratedRaw?.blocksReceipt(db, scope, receipt) || migratedRaw?.blocksSpan(db, scope, receipt, messageId)) return true;
           const key = receiptKey ?? legacyKey;
           if (!allowCorrectedReceipts || !entry) {
             return !receiptReadSafety(db, scope, policy, receipt, key, legacyKey, stored, id, undefined, undefined, undefined, collect, regroupText);

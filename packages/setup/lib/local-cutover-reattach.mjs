@@ -90,7 +90,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   const consent = intent || pendingUpgrade ? 0 : await chooseProviderConsent(root, descriptor, context, requestModel);
   if (!consent && !intent) showProviderDisclosure(context, false);
   progress.localOperation = true;
-  progress.localAction = 'setup';
+  progress.localAction = 'repair';
   const result = await withLocalLock(root, async onChild => {
     const current = await readCurrent();
     const { migration, database } = current;
@@ -193,7 +193,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
     }
     if (manual) return 1;
     const capture = await repairActiveCapture(root, maintenance, current, installed.engineId, selected, selected,
-      { ...options, reattach: true }, { ...context, onChild }, previousCapture);
+      { ...options, reattach: true, pending: true }, { ...context, onChild }, previousCapture);
     if (capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     if (await activeCutoverTarget(root, current) !== target) throw recovery();
     await assertTombstone(database.path);

@@ -11,7 +11,7 @@ Requires Node ≥22.16 and the selected CLI on PATH. The installer itself has no
 runtime dependencies.
 Known issue: on Node.js 24.22.3, whose built-in SQLite is 3.54, some searches run slower, so recall can return fewer results when you have a lot of saved memory. Your saved data isn't affected. Node.js 22, or Node.js 24 up to 24.22.2, works as before. Setup uses the Node.js that ran it, so run setup again after you switch versions.
 
-This README describes **installer 0.7.7** (2026-12-20); what changed in each release is in the [changelog](../../CHANGELOG.md). Claude Code can
+This README describes **installer 0.8.0** (2026-12-26); what changed in each release is in the [changelog](../../CHANGELOG.md). Claude Code can
 recover a session if its start hook is cancelled or times out during a
 permission check. The bundled local engine records interrupted starts
 separately and preserves completed start records during recovery. When this
@@ -23,9 +23,10 @@ within about 10 seconds, and Claude Code runs started by scripts or the Agent SD
 are no longer saved. Claude Code automatic saving works
 on macOS. Codex automatic saving on macOS isn't supported yet; the memory tools
 work. To set up only Claude Code, run
-`npx @cairn-ink/memory@latest setup --local --client claude`. Codex CLI 0.167.0 and 0.167.2 are qualified
-for automatic capture; if you already use Codex with Cairn, in local or cloud
-mode, rerun setup to pick up the new qualification.
+`npx @cairn-ink/memory@latest setup --local --client claude`. Automatic saving works
+with Codex 0.167.0 and later, as long as Codex keeps what Cairn reads. If you
+already use Codex with Cairn, in local or cloud mode, run setup again once: from
+then on, a new Codex version no longer stops saving just because it is new.
 
 `setup --local` now installs automatic Raw capture by default for each selected
 tool. It saves conversation text from that tool's sessions on this computer as
@@ -53,17 +54,17 @@ engine, you cannot turn it back on. Each tool shows the notice once per installa
 
 When setup turns saving on, it edits the tool's settings file (`settings.json` for Claude Code, `hooks.json` for Codex) and keeps a private copy in `~/.cairn-memory`, readable only by you. The copy includes any keys stored in that file. It stays after `uninstall --local`. `uninstall --local --purge-config` removes it.
 
-Codex users must approve new hooks in `/hooks`. With hooks installed, capture
-waits for format verification and can resume after a Codex update when background
-verification passes. Rerun setup if verification stays pending or fails.
+Codex users must approve new hooks in `/hooks`. After a Codex update, saving goes
+on while Cairn checks the new version. It stops only if Codex changed something
+that Cairn reads; `status` says so, and running setup again updates Cairn.
 If you first opted out and Codex is still awaiting verification when you opt in,
 setup prepares capture without publishing hooks. Run `setup --local` again
 and follow the upgrade instructions. Saving still requires a supported format.
 
-Forgetting or correcting a memory hides whole conversations with messages within
-30 minutes before or after its save time. This can include unrelated conversations
-and miss other conversations about the same subject. To remove a conversation,
-use the commands below. A fork or resume of a hidden conversation stays hidden.
+Forgetting or correcting a memory hides the messages recorded within 30 minutes
+before or after its save time, and in some cases the whole conversation. This can
+include unrelated text and miss other conversations about the same subject. To remove a
+conversation, use the commands below. A fork or resume of a hidden conversation stays hidden.
 Codex forks aren't saved locally. New Claude Code sessions are captured from
 their first turn, including when the transcript appears after session start.
 Turning capture back on preserves those hiding fences.
@@ -132,8 +133,11 @@ Known limits in this release:
 - From 0.6.8, Claude Code runs started by scripts or the Agent SDK (for example `claude -p`) are not saved. Interactive sessions keep being saved as before. In 0.6.6 and 0.6.7, these runs are still saved; to keep them out of the store on those versions, run `npx @cairn-ink/memory config --local-capture off --client claude`. This also stops saving interactive Claude Code sessions until you run `npx @cairn-ink/memory config --local-capture on --client claude`.
 - Deleting a conversation or forgetting a memory removes that text from Cairn's database at once, and it is never shown again; conversations a forget only hides stay saved until you delete them. Search never returns deleted text, but local search index files can keep word lists (and, with semantic search, vectors) from deleted items until background cleanup removes them. Cleanup runs only while Cairn is running, can take a while on a large store, and never covers index files for a search setup you no longer use. As with most databases, deleted text can also remain in unused file space until it is overwritten.
 - Recall that asks for sources or reasons can be refused (`source_unavailable`) after you forget or correct a memory, until the other memories that came from a conversation it hid are corrected or forgotten. This needs a model key and is unchanged from 0.6.7; ordinary recall keeps working.
+- The next two points are about the previous engine.
 - After you forget something, the conversation it came from and any resumed or forked copy of it (for example `claude --resume`) are not saved from then on. Any conversation that tries to save a message dated within 30 minutes of the forgotten message is not saved from then on either, including one you start right after the forget. To resume saving, start a new conversation more than 30 minutes after the forgotten message was written.
 - After any local forget, correct, conversation delete or Episode forget, conversations whose message times are unknown are hidden from Raw search, and a conversation that saves a message without a time is not saved from then on, including new conversations. Memories are kept. Claude Code and Codex normally record message times, so this only affects messages whose transcript entry has no timestamp.
+- On the current engine, the conversation keeps being saved after you forget or correct a memory. The turn in which your assistant calls Cairn to do it is left out: your message, the answer, and everything in between. Cairn does not notice when you forget with a command in a terminal or when a subagent makes the call; such a turn is saved. What was saved before the call stays, for example when another hook made your assistant go on after its answer. An earlier turn that named the memory stays saved, for example the one in which your assistant first asked whether it should forget it, so a search of earlier conversations can still find it there. To remove it, delete that conversation. Messages recorded within 30 minutes of when that memory was saved stay hidden, and new messages in those 30 minutes are not saved. Messages without a recorded time are not hidden.
+- On the current engine, turns that a script adds to one of your conversations (`claude -p --resume`, `codex exec resume`) are not saved. Older versions of Codex do not record who started a turn, so there they still are. If a turn of either kind was half saved when you upgraded from the previous engine, the rest of it is still saved.
 - When capture resumes after being turned off, Cairn reads up to the last 4 KiB of the conversation file, and for Codex up to the first 4 KiB to find its session header; some of those bytes may have been written while capture was off. They are used only to identify the session and check the file wasn't replaced, never saved or sent.
 
 Going back to 0.6.5: an **attested base-33 store with card lineage revision 1**
@@ -150,11 +154,11 @@ stop them.
 
 已知問題：Node.js 24.22.3 內建的 SQLite 是 3.54，部分搜尋會變慢，記憶很多時，回想可能找到比較少的結果。已存的資料不受影響。Node.js 22，或 Node.js 24 的 24.22.2 以前版本，都跟以前一樣。安裝程式會用執行它的那個 Node.js，所以換版本後要重新跑一次安裝。
 
-本說明對應**安裝器 0.7.7**（2026-12-20），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
+本說明對應**安裝器 0.8.0**（2026-12-26），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
 Agent SDK 啟動的 Claude Code 執行也不再被保存。Claude Code 也能在 macOS 自動保存對話。
 Codex 在 macOS 還不支援自動保存，但記憶工具可以正常使用。若只要設定
 Claude Code，請執行 `npx @cairn-ink/memory@latest setup --local --client claude`。
-Codex CLI 0.167.0 與 0.167.2 已通過格式驗證，可以自動擷取；已經在 Cairn 使用
+Codex CLI 0.167.0–0.180.0 已通過格式驗證，可以自動擷取；已經在 Cairn 使用
 Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的驗證。
 
 `setup --local` 現在預設替所選工具安裝自動 Raw 擷取，把這台電腦上該工具的
@@ -182,8 +186,8 @@ Codex 請到 `/hooks` 核准新增的 hooks。裝好 hooks 後，擷取會等到
 安裝程式只會準備擷取，不會寫入 hooks。請重跑 `setup --local` 並依照提示升級。
 儲存對話仍需要支援的格式。
 
-忘記或更正記憶時，也會隱藏在記憶保存時間前後 30 分鐘內有訊息的整段對話。
-這可能包含無關對話，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
+忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話。
+這可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
 隱藏對話的分支或續接仍會保持隱藏。Codex 分支對話不會存進本機。
 Claude Code 新對話從第一輪開始保存，包含逐字稿在 session start 之後才建立的情況。
 重新開啟擷取會保留這些隱藏規則。Claude Code 中一直開著的對話，要重開才會
@@ -244,8 +248,11 @@ Codex 的 hooks 核准提示。升級前，執行 `--no-capture` 或
 - 從 0.6.8 起，由腳本或 Agent SDK 啟動的 Claude Code 執行（例如 `claude -p`）不會被保存，互動對話仍照常保存。0.6.6 與 0.6.7 仍會保存這些執行；使用這兩個版本時，可以執行 `npx @cairn-ink/memory config --local-capture off --client claude`，避免它們存進來。這也會停止保存互動式 Claude Code 對話，直到你執行 `npx @cairn-ink/memory config --local-capture on --client claude`。
 - 刪除對話或忘記記憶時，那段文字會立刻從 Cairn 的資料庫移除，之後不會再出現；只是因「忘記」而隱藏的對話仍然保存著，要刪除才會移除。搜尋不會回傳被刪除的文字，但本機搜尋索引檔可能還留著被刪內容的詞彙清單（開啟語意搜尋時還有向量），要等背景清理移除。清理只在 Cairn 執行時進行，資料多時可能要一段時間，而不再使用的搜尋設定留下的索引檔不會被清理。和多數資料庫一樣，刪掉的文字也可能留在檔案未使用的空間，直到被覆寫。
 - 忘記或更正記憶之後，要求附上來源或理由的回想可能被拒絕（`source_unavailable`），直到被隱藏對話所產生的其他記憶都被更正或忘記為止。這需要設定模型金鑰，行為和 0.6.7 相同；一般回想照常可用。
+- 下面兩點說的是前一版引擎。
 - 忘記某些內容之後，它原本所在的對話，以及這個對話被接續或分支出的副本（例如 `claude --resume`），從那之後都不會被保存。任何對話只要有訊息的時間落在被忘記訊息前後 30 分鐘內，從那之後也不會被保存，包括忘記之後馬上開的新對話。要恢復保存，請在被忘記的那則訊息寫下 30 分鐘之後再開新對話。
 - 在本機忘記、更正、刪除對話或忘記 Episode 之後，訊息時間不明的對話會從 Raw 搜尋中隱藏，而且從那之後，只要對話裡有沒有時間的訊息，整段對話就不會被保存，新對話也一樣。記憶會保留。Claude Code 和 Codex 平常都會記錄訊息時間，所以這只影響逐字稿裡沒有時間戳記的訊息。
+- 在新版引擎上，你忘記或更正一則記憶以後，那段對話還是會繼續保存。AI 呼叫 Cairn 來做這件事的那一輪不會存：你說的話、AI 的回答和中間的過程都不存。你在終端機用指令忘記，或是由子代理去呼叫，Cairn 認不出來，那一輪還是會存。呼叫之前就已經存下的會留著，例如 AI 回答完了，又被別的 hook 要求繼續做。更早的一輪如果提到那則記憶，還是存著，例如 AI 先反問你要不要忘掉的那一輪，所以查以前的對話時，還是可能在那裡找到。要移除，請刪掉那段對話。那則記憶存下來的前後 30 分鐘內說過的話會隱藏起來，這段時間裡新說的話不會保存。沒有記錄時間的訊息不會被隱藏。
+- 在新版引擎上，程式在你的對話裡加的那幾輪（例如 `claude -p --resume`、`codex exec resume`）不會存。舊版 Codex 沒有記錄是誰開始那一輪，所以在舊版還是會存。從前一版引擎升級的那一刻，如果這兩種的其中一輪剛好存到一半，剩下的部分還是會存。
 - 從關閉狀態恢復擷取時，Cairn 會讀取對話檔最後至多 4 KiB，Codex 還會讀取開頭至多 4 KiB 來找出 session 標頭；其中一部分可能是關閉期間寫入的。這些位元組只用來辨識 session、確認檔案沒有被替換，不會保存或送出。
 
 降回 0.6.5 時，若 0.6.6 已在開啟 Raw 的情況下開過
@@ -635,6 +642,11 @@ press Enter to open it, or use `--no-browser` to open it on another device.
 沿用安裝器保存的登入；先裝 Claude、後加 Codex，需要用同一帳號登入一次。
 Claude 原有登入會保留。安裝器不讀取 Claude 原生秘密檔案。
 
+Codex automatic memory (saving and recall) runs on Linux and WSL. It isn't
+supported on macOS yet; the memory tools are.
+
+Codex 的自動記憶（保存和提問回想）支援 Linux 和 WSL。macOS 還不支援，只支援記憶工具。
+
 To stop prompt recall while keeping automatic capture, run
 `npx @cairn-ink/memory prompt-recall-off --client codex`.
 Use `prompt-recall-on --client codex` to enable it again. This does not change MCP.
@@ -715,7 +727,8 @@ Codex 預設每天自動保存 200 次，既有安裝保留原上限。可用上
 
 `--verbose` shows technical diagnostics without tokens. `status` reads local
 state; it does not verify remote service or hooks. Review the four Cairn hooks
-in Codex `/hooks` after setup. Unqualified formats do not enable automatic memory;
+in Codex `/hooks` after setup. If Codex changed something that Cairn reads, there is
+no automatic memory until Cairn is updated;
 Codex-only setup can offer manual MCP tools. `--manual-token` is a single-client
 MCP/Claude fallback; shared automatic hooks require browser authorization.
 Legacy Claude MCP removal asks explicitly before writes.

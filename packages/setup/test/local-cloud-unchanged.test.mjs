@@ -2,7 +2,7 @@ import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile, readdir, cp, rm, mkdtemp, mkdir, realpath, symlink } from 'node:fs/promises';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -127,12 +127,20 @@ const durabilityRuntimeChanges = new Map([
     // Acknowledged-capture diagnostics plus capture windows, root replay and frozen-generation dispatch.
     previousGateContention: 'b26a5823e39aaabb21e9224794801be7d80ede84a9c29122bc60e33745b825c6',
     // Recovery uses the worker cap; hosted transport receives the existing request deadline.
-    current: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
+    previousCallerDeadline: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
+    // A launched worker goes on window by window to the end that the last hook saw.
+    previousLongTurn: 'c6f4f4e173f52800196ae39fc685143b924ea923673ad66c50685b565b165512',
+    // A worker can release the text for a hook that could not write in time.
+    previousWorkerRelease: '9f6e87b87b52e6166c17bb6652bdaf1f07864df9426db97485aac10890671e8e',
+    // A record that cannot be read is left out; it no longer stops the conversation.
+    current: 'ad1067d0abf90803aa15d974f9e9d5de989e54b028dc37d605d699b44ec5e3fa',
   }],
   ['integrations/codex/entry.mjs', {
     historical: '558a2f9f5cbed3c4e08146626708ba5ab4374e6938fa9c2e1cdc935d50580952',
     before: '0182cc90faddafeea34b8ba11a4c96805f74140117c1ee4b4ad118ca47b0d331',
-    current: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
+    previousWaitsForDisk: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
+    // A capture hook hands over to its worker after 500 ms.
+    current: 'b79c4bfb9e0c9b96d052e97220084ec9f73db0cf4db5d2ea5bce3b451991b851',
   }],
   // Final admission needs synchronous owner-checked reads of pause metadata.
   ['integrations/client/private-state.mjs', {
@@ -179,7 +187,12 @@ const durabilityRuntimeChanges = new Map([
     // Capture-stop notices plus pause-gated context delivery and deferred host publication.
     previousGateContention: 'a054b5da392fc2b4dce7bc7b0e2c9e161ba1bc7beb5a3518247b1c8575f9997b',
     // Initial hosted observations and worker recovery share the installed process budget.
-    current: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
+    previousCallerDeadline: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
+    // A capture hook that cannot write in time hands the same facts to its worker, and the
+    // first turn of a program that is being checked has its boundary.
+    previousSlowDisk: '2b06978c23e6367709d02b2f207e4c001a9b365b958593238a17672aa4772085',
+    // Saving goes on while a program has not been checked yet; recall waits for the check.
+    current: 'bfc476e80b0dc475094b0f4298c6525767aef59eecbb66883ecd879ee5ded458',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',
@@ -189,7 +202,27 @@ const durabilityRuntimeChanges = new Map([
     // Recall retains its full deadline and cancellation after the final switch withholds output.
     previousGateContention: '513a735b9f14899f824374b7fe27fcbf0c06ce81d025588cd6c84c0e415be44a',
     // Capture and recall pass their existing deadlines through every publication and request/output gate.
-    current: '1333467801e667d2bad98080d57a2d01761a5b679a28badcea8fdb84a9d96b58',
+    previousDeadlines: '1333467801e667d2bad98080d57a2d01761a5b679a28badcea8fdb84a9d96b58',
+    // Every request asks again whether saving is still allowed.
+    current: '517e0a9ec041a94d5f70f0920900238ec130b0e7180ebfd0e553e26a1152b05b',
+  }],
+  // The position remembers which reader stopped, and whether Codex asked not to keep the conversation.
+  ['integrations/codex/cursor.mjs', {
+    historical: 'd7f19621809e89c1b0a1420c08a358f19f4c1471e3cbeadf8b2789cd672c3e8b',
+    before: 'd7f19621809e89c1b0a1420c08a358f19f4c1471e3cbeadf8b2789cd672c3e8b',
+    current: '7833e9d9feb1fdb1950f0867d54bc80246f603231dcaeb249d41317a3c6b64c0',
+  }],
+  // A header that cannot be read is reported, so that the conversation is stopped until an update.
+  ['integrations/codex/session-source.mjs', {
+    historical: '1341cc42eebf5a996be305f471393a717bfdd5eddd19fc3fd556fe8483fdfbc3',
+    before: '1341cc42eebf5a996be305f471393a717bfdd5eddd19fc3fd556fe8483fdfbc3',
+    current: '67d45be3cd8887201bddb14ddff65e1316d7e3ee1dba2a678e51755f7b378af9',
+  }],
+  // A test can count the reads of a transcript.
+  ['integrations/codex/source.mjs', {
+    historical: '6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580',
+    before: '6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580',
+    current: '125e187180869b1f79b6d0e92a6ca1bec45969f8c667b9165ed8e9c2d864944a',
   }],
 ]);
 // Capture metadata changes the contract/schema and worker, and extracts a pure
@@ -275,7 +308,8 @@ function oracleCanonical(value) {
 const oracleHash = value => createHash('sha256').update(oracleCanonical(value)).digest('hex');
 assert.equal(oracleHash(historicalFormats), historicalPolicy);
 const mappedFingerprints = new Map(), derivedFormats = new Set();
-for (const version of ['0.160.1', '0.161.0', '0.162.0', '0.163.0', '0.164.0', '0.165.0', '0.166.0', '0.167.0', '0.167.2']) {
+for (const version of ['0.160.1', '0.161.0', '0.162.0', '0.163.0', '0.164.0', '0.165.0', '0.166.0', '0.167.0', '0.167.2',
+  '0.169.0', '0.170.0', '0.171.0', '0.174.0', '0.176.0', '0.178.0', '0.180.0-alpha.28', '0.180.0-alpha.5']) {
   const original = JSON.parse(await readFile(new URL(`../../../integrations/codex/test/fixtures/binary-${version}/format.json`, import.meta.url)));
   const refreshed = oracleHash({ ...original, serdeMarkers: markerProfile });
   derivedFormats.add(refreshed);
@@ -287,8 +321,10 @@ for (const version of ['0.160.1', '0.161.0', '0.162.0', '0.163.0', '0.164.0', '0
   }
 }
 assert.deepEqual([...mappedFingerprints.keys()], historicalFormats);
-assert.deepEqual(KNOWN_FORMATS, [...derivedFormats]);
-const expectedPolicy = oracleHash([...derivedFormats]);
+// The last entry is no measured format. It is the digest of the rule that says which fields are read.
+const READ_RULE = '20762e4170dde4b3a07fb17890102fd4642f1334898f460e8cb1cf3aa2da4e90';
+assert.deepEqual(KNOWN_FORMATS, [...derivedFormats, READ_RULE]);
+const expectedPolicy = oracleHash([...derivedFormats, READ_RULE]);
 const qualificationVerdictPath = /^\.codex\/cairn\/qualification\/[a-f0-9]{64}\.json$/u;
 
 // Walk JSON token positions so only exact field paths change, retaining every
@@ -524,14 +560,14 @@ test('L06 version normalization preserves unrelated bytes and complete runtime g
     normalized('Cairn.ink Memory setup 0.5.3\nunrelated 0.5.3', home));
 });
 test('L06 hosted runtime exceptions require packaged bytes and preserve all other comparisons', async () => {
-  // Eight unpinned modules + recall (1) + durability (7) + capture (4),
-  // less the shared worker (1): nineteen unique runtime exceptions. Merging
+  // Eight unpinned modules + recall (1) + durability (10) + capture (4),
+  // less the shared worker (1): twenty-two unique runtime exceptions. Merging
   // synchronous metadata reads and pending replay changes pins, not membership.
-  assert.equal(hostedRuntimeExceptions.length, 19);
+  assert.equal(hostedRuntimeExceptions.length, 22);
   // Atomic output moved entry to whole-file pins; root replay and cancellable
   // admission add worker/state-lock. Immutable historical/before pins remain.
   assert.equal(recallRuntimeChanges.size, 1);
-  assert.equal(durabilityRuntimeChanges.size, 7);
+  assert.equal(durabilityRuntimeChanges.size, 10);
   // The worker belongs to both behaviors but shares one exact pin object.
   assert.equal(captureRuntimeChanges.size, 4);
   // Capture-stop diagnostics add installed-state; worker is already pinned.
@@ -760,6 +796,21 @@ const cells = [
   ...scenarios.slice(0, 4).flatMap(scenario => [['setup'], ['setup', '--client', 'claude'], ['setup', '--cloud'],
     ['setup', '--dry-run'], ['status'], ['pause']].map(args => ({ scenario, args, label: 'L33/L24' }))),
 ];
+// Where the current version means to differ from 0.5.3, and in nothing else:
+// 0.5.3 began a new pause generation with every setup, so text that a conversation still had to
+// save was left out. A setup that only updates the program keeps the generation that was there.
+const keepsGeneration = new Set([
+  ...['Claude disabled', 'Claude no endpoint', 'Codex qualified', 'both configured'].flatMap(scenario =>
+    ['setup', 'setup --client codex'].map(args => `L06 hosted baseline: ${scenario}; ${args}`)),
+  ...['Codex qualified', 'both configured'].flatMap(scenario =>
+    ['setup', 'setup --cloud'].map(args => `L33/L24 hosted baseline: ${scenario}; ${args}`)),
+]);
+// 0.5.3 compared the whole format and called this stand-in for Codex changed. Now Cairn looks for
+// what it reads, and a program that does not show it could not be checked.
+const couldNotCheck = new Set(['L06 hosted baseline: Codex fallback; setup --client codex',
+  'L06 hosted baseline: Codex fallback; setup --dry-run', 'L33/L24 hosted baseline: Codex fallback; setup --dry-run']);
+const historicalFormatText = 'Codex 0.160.1 changed its transcript format. Automatic memory is paused\nuntil Cairn is updated.\n';
+const currentFormatText = 'Automatic memory is paused: Codex 0.160.1 could not be verified.\n  Recheck:\nnpx @cairn-ink/memory status --client codex\n';
 for (const { scenario, args, label } of cells) test(`${label} hosted baseline: ${scenario}; ${args.join(' ')}`, async t => {
   const historical = label === 'L33/L24' ? acceptBaseline(t, await historicalInstaller(), true) : await baselineForTest(t);
   if (!historical) return;
@@ -809,10 +860,28 @@ for (const { scenario, args, label } of cells) test(`${label} hosted baseline: $
     assert.deepEqual(await inventory(f.home), before);
     assert.deepEqual((await f.orderedCalls()).slice(calls).filter(callsThatMutate), []);
   }
-  const beforeCalls = await f.calls(), beforeOrdered = (await f.orderedCalls()).length;
+  const beforeCalls = await f.calls(), beforeOrdered = (await f.orderedCalls()).length, beforeFiles = await inventory(f.home, true);
   // --cloud selects the pre-existing hosted setup; 0.5.3 had no mode flag.
   const baseline = await f.run({ tmpdir: f.neutralParent, args: args.filter(arg => arg !== '--cloud'), choices, fixedNow, disableLocalMode: true, module: historical.module });
   const baselineFiles = await inventory(f.home, true, { historical: true }), baselineCalls = await f.calls();
+  let baselineOutput = normalized(baseline.stdout, f.codexHome);
+  if (keepsGeneration.has(t.name)) {
+    const { root } = JSON.parse(await readFile(join(f.codexHome, 'cairn/installation.json')));
+    const control = relative(f.home, root) + '/control.json';
+    assert.ok(Object.hasOwn(baselineFiles, control), control);
+    assert.notEqual(baselineFiles[control], beforeFiles[control]);
+    if (Object.hasOwn(beforeFiles, control)) baselineFiles[control] = beforeFiles[control];
+    else delete baselineFiles[control];
+  }
+  if (couldNotCheck.has(t.name)) {
+    const parts = baselineOutput.split(historicalFormatText);
+    assert.equal(parts.length, 2);
+    baselineOutput = parts.join(currentFormatText);
+    // It kept that answer. A check that could not be made leaves none, so the next run checks again.
+    const answers = Object.keys(baselineFiles).filter(name => qualificationVerdictPath.test(name));
+    assert.equal(answers.length, args.includes('--dry-run') ? 0 : 1);
+    for (const name of answers) delete baselineFiles[name];
+  }
   const mutating = (all, start) => Object.fromEntries(['claude', 'codex'].map(client => [client,
     all[client].slice(start[client].length).filter(callsThatMutate).map(call => ({ args: call.args.map(arg => normalizeRuntime(arg, f.codexHome)), keys: call.keys, endpoint: call.endpoint, pairingRecord: call.pairingRecord }))]));
   const mutations = mutating(baselineCalls, beforeCalls);
@@ -825,7 +894,7 @@ for (const { scenario, args, label } of cells) test(`${label} hosted baseline: $
     await restore(); const start = await f.calls(), orderedStart = (await f.orderedCalls()).length;
     const disabled = await run({ args, choices, fixedNow, disableLocalMode: true });
     assert.equal(disabled.code, baseline.code, disabled.stdout);
-    assert.equal(normalized(currentHostedOutput(disabled.stdout), f.codexHome), normalized(baseline.stdout, f.codexHome));
+    assert.equal(normalized(currentHostedOutput(disabled.stdout), f.codexHome), baselineOutput);
     assert.deepEqual(disabled.prompts, baseline.prompts);
     const disabledCalls = await f.calls();
     assert.deepEqual(mutating(disabledCalls, start), mutations);
@@ -838,7 +907,7 @@ for (const { scenario, args, label } of cells) test(`${label} hosted baseline: $
   const beforeRouted = await f.calls(), routedOrdered = (await f.orderedCalls()).length;
   const routed = await run({ args, choices, fixedNow, disableLocalMode: false });
   assert.equal(routed.code, baseline.code, routed.stdout);
-  assert.equal(normalized(currentHostedOutput(routed.stdout), f.codexHome), normalized(baseline.stdout, f.codexHome));
+  assert.equal(normalized(currentHostedOutput(routed.stdout), f.codexHome), baselineOutput);
   assert.deepEqual(routed.prompts, baseline.prompts);
   assert.deepEqual(mutating(await f.calls(), beforeRouted), mutations);
   assert.deepEqual((await f.orderedCalls()).slice(routedOrdered).filter(callsThatMutate).map(call => normalizedCall(call, f.codexHome)), orderedMutations);

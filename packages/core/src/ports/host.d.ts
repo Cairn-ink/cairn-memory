@@ -656,11 +656,16 @@ export interface ContextReadStore extends ReadIdentityPort {
    * content hash, with the query's dimension count; any other stored vector is ignored.
    * Rows carry the card's qualified ref at its current revision and body revision, ordered
    * by distance ascending, then updatedAtUs descending, then id descending by UTF-8 bytes,
-   * at most `depth` rows. `complete` is `embedded === eligible`; Core uses the rows only
-   * when it is true.
+   * then in the order of the read set's namespaces as Core sends them (null, then a project),
+   * at most `depth` rows. `complete` is true only when every eligible card has a usable vector
+   * and the lookup was not stopped. Core uses the rows only then.
+   * `rankFirst` is a hint to rank the cards before checking their visibility. A lookup that is
+   * not stopped gives the same `complete` with and without it, and the same rows in the same
+   * order when `complete` is true. With the hint, an adapter may return no rows for an
+   * incomplete result, and its counts may cover only the cards it looked at.
    */
   cardVector?(tx: Tx, readSet: ContextReadSet, query: Float32Array, model: string, depth: number,
-    options: CallOptions): Promise<{
+    options: CallOptions & { rankFirst?: boolean }): Promise<{
       rows: readonly { ref: ContextCardRef; distance: number }[];
       coverage: { eligible: number; embedded: number; complete: boolean };
     }>;

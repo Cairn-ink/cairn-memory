@@ -1,6 +1,7 @@
 import { CoreError, isErrorCode } from "@cairn-ink/core";
 import { finishCapture, validateFinishItems } from "./capture-finish.mjs";
 import { addressReceipt } from "./context-raw-read.mjs";
+import { citations, keepCardVectorCheck, recheckCardVectors, recheckReceipts, vectorCheckFence } from "./document-card-rows.mjs";
 import { decodeJson } from "./memory-rows.mjs";
 import { readPause } from "./pause.mjs";
 import { receiptSourceDenier } from "./raw-purge.mjs";
@@ -253,11 +254,10 @@ export function restoreDenials(token, key, batch, facts) {
  * @param {MigratedRawPolicy} [migratedRaw]
  * @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./uow.mjs").openAdapterUnitOfWork>["preserveArrivalRefusal"]} [preserveArrivalRefusal]
- * @param {((db: Connection, owner: string) => void)} [eraseWithheldSourceVectors]
  * @returns {Required<CaptureClaim> & Required<CaptureFinish> & import("../../core/src/ports/capture.d.ts").SourceFilter}
  */
 export function createCapturePorts(port, hashSession, index, lineage, receiptReadSafety, keys, now = Date.now,
-  migratedRaw, controls, preserveArrivalRefusal, eraseWithheldSourceVectors) {
+  migratedRaw, controls, preserveArrivalRefusal) {
   const time = () => writeTime(now()).updatedAtMs;
   /** @type {WeakMap<Tx, Map<string, Set<number>>>} */
   const selections = new WeakMap();
@@ -314,17 +314,20 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
     const blocked = (!marker || verified) && unkeyed() ? restoreDenials(token, key, marker?.copies ?? batch, forget) : undefined;
     const hides = captureFilter(key, session, forget);
     const deny = receiptSourceDenier(db, scope, true);
-    let changed = false;
+    const checked = vectorCheckFence(db, scope.owner);
+    /** @type {string[]} */
+    const denied = [];
     for (const [position, message] of batch.entries()) {
       const marked = (verified ? marker?.marked : marker?.eligible)?.has(position);
       if (!message.content && !marked) continue;
       const winner = readRawRow(db, scope, session, message.id);
       // Archive winners are selected and classified in the writer snapshot.
       const hidden = winner ? hides(winner.message) : blocked?.has(position) ?? hides(marked && marker ? marker.copies[position] : message);
-      if (hidden) changed = deny(session, message.id) || changed;
+      if (hidden && deny(session, message.id)) denied.push(message.id);
     }
-    if (changed) {
-      eraseWithheldSourceVectors?.(db, scope.owner);
+    if (denied.length) {
+      keepCardVectorCheck(db, scope.owner, checked);
+      recheckCardVectors(db, scope.owner, () => citations(db, scope.owner, denied));
       index.advanceDerived(db, tx);
     }
   }
@@ -561,6 +564,7 @@ export function createCapturePorts(port, hashSession, index, lineage, receiptRea
           ON CONFLICT (${identityColumns}) DO UPDATE SET result = excluded.result`)
           .run(...identity, JSON.stringify(result));
         db.prepare(`UPDATE cairn_capture_claims SET status = 'done', ${clearLease} WHERE ${identityWhere}`).run(...identity);
+        recheckReceipts(db, tx.owner, batch.flatMap(({ receipts }) => receipts));
         return index.project(tx, identity, result);
       });
     },

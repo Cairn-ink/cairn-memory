@@ -4,7 +4,9 @@ import { hostedTargetId } from '../client/transport-hosted.mjs';
 import { conforms } from '../client/hosted-contract.mjs';
 import { validateUsage } from '../client/runtime-usage.mjs';
 import { join, isAbsolute, dirname } from 'node:path';
-import { privateRead, privateWrite, checkedPath } from '../client/private-state.mjs';
+import { PARSER_REVISION } from './parser.mjs';
+import { stateLock } from '../client/state-lock.mjs';
+import { privateRemove, privateRead, privateWrite, checkedPath } from '../client/private-state.mjs';
 import { normalizeEndpoint } from '../client/config.mjs';
 import { validVersion } from './qualification.mjs';
 
@@ -111,16 +113,48 @@ async function pruneNoticeClaims(directory, today) {
     }
   } catch { /* Pruning is bounded best effort, including already-claimed days. */ }
 }
+export const formatChanged = {
+  zh: 'Codex 換了格式，Cairn 正在等更新，這段時間先不存。更新後，之前存過的對話會補存這段；停著時新開的對話，從更新後開始存。更新：npx @cairn-ink/memory setup',
+  en: 'Codex changed its format. Saving is paused until Cairn is updated. After the update, conversations that were saved before catch up on this time; conversations started during the pause are saved from the update on. Update: npx @cairn-ink/memory setup',
+};
+export const formatUnread = {
+  zh: 'Codex 改了格式，最近有些內容沒有存到。更新 Cairn 後就會恢復正常：npx @cairn-ink/memory setup',
+  en: 'Codex changed its format, and some recent content was not saved. Update Cairn to fix this: npx @cairn-ink/memory setup',
+};
+const unreadPath = root => join(root,'codex-unread.json');
+export async function unreadCount(root, now = Date.now()) {
+  try {
+    const value = JSON.parse(await privateRead(unreadPath(root), {missing:true}) ?? 'null');
+    if (exact(value,['version','parserRevision','count','at']) && value.version === 1 &&
+        value.parserRevision === PARSER_REVISION && validTime(value.at) && value.at <= now &&
+        now - value.at < 7 * 86400000 && Number.isSafeInteger(value.count) && value.count > 0)
+      return value.count;
+  } catch { /* Ignore unreadable diagnostics. */ }
+  return 0;
+}
+export async function recordUnread(root, { unread, messages }, at) {
+  if (!unread && !messages) return;
+  try {
+    if (!unread && !await checkedPath(unreadPath(root),{missing:true})) return;
+    await stateLock(join(root,'codex-unread.lock'), async () => {
+      if (!unread) return privateRemove(unreadPath(root));
+      const count = await unreadCount(root, at) + 1;
+      await privateWrite(unreadPath(root), JSON.stringify({version:1,parserRevision:PARSER_REVISION,count,at}));
+    });
+  } catch { /* Saving never depends on diagnostics. */ }
+}
+
 export async function captureStopNotice(configPath, config, input, qualification,
   { now = Date.now, env = process.env, signal } = {}) {
   try {
     if (!config.enabled || signal?.aborted || input?.hook_event_name !== 'SessionStart' ||
         input.agent_id != null || input.agent_type != null) return '';
-    const format = ['changed','unavailable','pending'].includes(qualification.status);
+    const format = qualification.status === 'changed';
     let missing = false;
     if (!format) {
       try { await readCredential(configPath, config.endpoint); } catch { missing = true; }
-      if (!missing) return '';
+      if (missing && qualification.status !== 'qualified') return '';
+      if (!missing && await unreadCount(config.root, now()) < 3) return '';
     }
     if ((await readControlState(config.root)).paused) return '';
     const target = hostedTargetId(config);
@@ -135,17 +169,13 @@ export async function captureStopNotice(configPath, config, input, qualification
       const usage = validateUsage(JSON.parse(usageBytes));
       if (usage.day === date.toISOString().slice(0,10) && usage.used >= usage.cap) return '';
     }
-    if (qualification.status === 'pending' && qualification.pendingNotice !== true) return '';
     await checkedPath(dirname(configPath), {directory:true});
     const day = [date.getFullYear(),String(date.getMonth()+1).padStart(2,'0'),
       String(date.getDate()).padStart(2,'0')].join('-');
     const name = `capture-stop-notice-${day}.claim`;
     const zh = (env.LC_ALL || env.LC_MESSAGES || env.LANG || '').startsWith('zh');
-    const version = validVersion(qualification.version) ? qualification.version : 'unknown';
-    // SessionStart diagnostics use fixed systemMessage templates, never memory/server text.
-    const text = format ? (zh
-      ? `Cairn 自動記憶暫停中：還不支援 Codex ${version}。檢查：npx @cairn-ink/memory status --client codex`
-      : `Cairn automatic memory is paused: Codex ${version} is not supported yet. Check: npx @cairn-ink/memory status --client codex`)
+    const language = zh ? 'zh' : 'en';
+    const text = format ? formatChanged[language] : !missing ? formatUnread[language]
       : (zh ? 'Cairn 自動記憶沒有在記：還沒登入。修正：npx @cairn-ink/memory setup'
       : 'Cairn automatic memory is off: not signed in. Fix: npx @cairn-ink/memory setup');
     if (signal?.aborted) return '';

@@ -35,28 +35,45 @@ async function run(args) {
 const version=await run(['--version']);
 const hostVersion=/^codex-cli (\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?)$/.exec(version.text.trim())?.[1];
 if(version.code!==0 || !hostVersion || hostVersion.length>100)throw new Error('unqualified_host');
+let appServer;
 try {
 const schemaDir=join(out,'schema');await mkdir(schemaDir,{mode:0o700});
 const generated=await run(['app-server','generate-json-schema','--out',schemaDir]);
 if(generated.code!==0)throw new Error('schema_generation_failed');
 const schemaBytes=await readFile(join(schemaDir,'codex_app_server_protocol.schemas.json'));
-const schema=JSON.parse(schemaBytes).definitions.v2;
-if(!schema || typeof schema!=='object')throw new Error('schema_missing');
+const schema=JSON.parse(schemaBytes)?.definitions?.v2;
+if(!schema || typeof schema!=='object' || Array.isArray(schema))throw new Error('evidence_unavailable');
 const selected={};
 for(const name of ['HookEventName','HookMetadata','HookTrustStatus','HooksListParams','ThreadHistoryMode','ThreadItem','UserInput','AgentMessageInputContent']) {
-  if(!schema[name])throw new Error('schema_missing');selected[name]=schema[name];
+  if(Object.hasOwn(schema,name))selected[name]=schema[name];
 }
 await save('app-server-selected.json',selected);
+if(!schema.ThreadItem || !schema.UserInput || !schema.ThreadHistoryMode)throw new Error('schema_missing');
+// Follow all referenced protocol definitions: delivery/trust/content types cannot
+// drift behind an unchanged $ref. Preserve descriptions as evidence too.
+const refs=new Set();
+const visit=value=>{if(!value || typeof value!=='object')return;
+  if(typeof value.$ref==='string')refs.add(value.$ref);
+  for(const child of Object.values(value))visit(child);};
+visit(selected);
+for(const ref of refs) {
+  const name=ref.replace(/^#\/definitions\/v2\//u,'');
+  if(name===ref || !Object.hasOwn(schema,name))continue;
+  if(!selected[name]){selected[name]=schema[name];visit(schema[name]);}
+}
+appServer=selected;
 const bytes=await readFile(binary);
 const markers={};
 for(const marker of SERDE_MARKERS) {
   const offset=bytes.indexOf(Buffer.from(marker));
-  if(offset<0)throw new Error('serde_marker_missing');
+  if(offset<0)continue;
   markers[marker]={offset,excerpt:bytes.subarray(Math.max(0,offset-100),offset+500).toString('utf8')};
 }
 await save('serde-markers.json',markers);
 const wanted=new Set(['session-start','user-prompt-submit','stop','pre-compact'].flatMap(event=>
   ['input','output'].map(direction=>event+'.command.'+direction)));
+const optional=new Set(['stop.command.output','pre-compact.command.output']);
+const conflicts=new Set();
 const schemas={};let offset=0;
 const start=Buffer.from('{\n  "$schema"');
 while((offset=bytes.indexOf(start,offset))!==-1) {
@@ -69,29 +86,24 @@ while((offset=bytes.indexOf(start,offset))!==-1) {
   let value;try{value=JSON.parse(bytes.subarray(begin,offset+1));}catch{/* unrelated binary string */}
   offset++;
   if(wanted.has(value?.title)) {
-    if(schemas[value.title] && JSON.stringify(schemas[value.title])!==JSON.stringify(value))throw new Error('embedded_schema_conflict');
+    if(conflicts.has(value.title))continue;
+    if(schemas[value.title] && JSON.stringify(schemas[value.title])!==JSON.stringify(value)) {
+      if(!optional.has(value.title))throw new Error('embedded_schema_conflict');
+      conflicts.add(value.title);
+      delete schemas[value.title];
+      continue;
+    }
     schemas[value.title]=value;
   }
 }
-if(Object.keys(schemas).length!==wanted.size)throw new Error('embedded_schema_missing');
+if(!Object.keys(schemas).length && !conflicts.size)throw new Error('evidence_unavailable');
+if([...wanted].some(title=>!optional.has(title) && !schemas[title]))throw new Error('embedded_schema_missing');
 for(const [title,value]of Object.entries(schemas))await save(title+'.json',value);
 await save('qualification.json',{version:hostVersion,binarySha256:sha(bytes),generatedSchemaSha256:sha(schemaBytes),
   versionExitCode:version.code,schemaExitCode:generated.code,embeddedHooks:Object.keys(schemas).sort(),network:false,
   note:'Type/schema evidence only; transcript serialization and native context placement need separate synthetic host evidence.'});
 const evidence={hooks:schemas,appServer:selected,serdeMarkers:Object.keys(markers).sort()};
-// Follow all referenced protocol definitions: delivery/trust/content types cannot
-// drift behind an unchanged $ref. Preserve descriptions as evidence too.
-const refs=new Set();
-const visit=value=>{if(!value || typeof value!=='object')return;
-  if(typeof value.$ref==='string')refs.add(value.$ref);
-  for(const child of Object.values(value))visit(child);};
-visit(selected);
-for(const ref of refs) {
-  const name=ref.replace(/^#\/definitions\/v2\//u,'');
-  if(name===ref || !schema[name])throw new Error('schema_ref_missing');
-  if(!selected[name]){selected[name]=schema[name];visit(schema[name]);}
-}
 await save('format.json',evidence);
 return {version:hostVersion,evidence,binarySha256:sha(bytes),generatedSchemaSha256:sha(schemaBytes),versionExitCode:version.code,schemaExitCode:generated.code};
-} catch(error) {error.version=hostVersion;throw error;}
+} catch(error) {error.version=hostVersion;if(appServer)error.appServer=appServer;throw error;}
 }

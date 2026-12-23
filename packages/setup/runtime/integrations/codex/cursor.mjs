@@ -83,6 +83,10 @@ export function validateCursor(s) {
       "anchor",
       "quotaRefusal",
       "arm",
+      ...(s?.status === "unsupported_format" && s.hookRefused === true &&
+        !Object.hasOwn(s, "parserRevision") ? ["hookRefused"] : []),
+      ...(s?.suppressReplies === true ? ["suppressReplies"] : []),
+      ...(s?.status === "unsupported_format" && digest(s.parserRevision) ? ["parserRevision"] : []),
     ]) ||
     s.version !== 2 ||
     s.format !== FORMAT ||

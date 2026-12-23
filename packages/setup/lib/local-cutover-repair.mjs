@@ -25,7 +25,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
   const selected = await activeSetupClients(options, selection, detection, context);
   if (!selected.length) return 2;
   progress.localOperation = true;
-  progress.localAction = 'setup';
+  progress.localAction = 'repair';
   let repair = await readLocalRepair(root, descriptor);
   async function withCurrent(expected, work) {
     return withLocalLock(root, async onChild => {
@@ -106,6 +106,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
       if (!activeDaemonStopped(await runActiveDaemon('stop', root, current))) throw recovery();
     }
     const expected = { ...desired, node: current.node, engineId: intent?.from ?? old };
+    let published = !switchGeneration;
     async function register(client) {
       const receipt = current.clients[client];
       // A detached client has no previous entry that setup may replace.
@@ -119,7 +120,11 @@ export async function repairActiveLocal(options, selection, detection, context, 
         ? await registerClaude({ root, home: checkpoint.destination, checkpoint, run: runClaude, write, t, allowCoreLocal: true })
         : await registerCodex({ root, checkpoint, env, inspection, write, t, allowCoreLocal: true });
       if (state !== 'done') return false;
-      if (!receipt) current.clients[client] = clientReceipt(client, checkpoint.destination, desired);
+      if (!receipt) {
+        current.clients[client] = clientReceipt(client, checkpoint.destination, desired);
+        // Recorded at once: a later tool, or the repair of its hooks, may stop this setup.
+        if (published) await writeDescriptor(root, current);
+      }
       progress['local_' + client] = true;
       write(t('local_registered', { client: label(client) }));
       return true;
@@ -128,8 +133,9 @@ export async function repairActiveLocal(options, selection, detection, context, 
     for (const client of repairing) if (await register(client)) registered.push(client);
     const manual = registered.length !== repairing.length;
     if (!registered.length || (switchGeneration && manual)) return 1;
-    const repairCapture = group => repairActiveCapture(root, maintenance, current, next, group, selected, options, { ...context, onChild });
-    const capture = await repairCapture(registered);
+    const repairCapture = (group, pending = false) => repairActiveCapture(root, maintenance, current, next, group, selected,
+      { ...options, pending }, { ...context, onChild });
+    const capture = await repairCapture(registered, switchGeneration);
     if ((switchGeneration || consent === 2) && capture.some(outcome => outcome.failed)) return finishCaptureSetup(capture, context);
     // Active installations from older installers still record the legacy engine.
     if (switchGeneration || current.engine.id !== next) {
@@ -143,6 +149,7 @@ export async function repairActiveLocal(options, selection, detection, context, 
     if (switchGeneration) {
       await privateRemove(intentPath);
       await syncDirectory(maintenance);
+      published = true;
     }
     // A refused addition must leave the published generation available to its siblings.
     if (additions.length) {

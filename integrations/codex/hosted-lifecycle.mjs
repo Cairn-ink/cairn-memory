@@ -7,7 +7,8 @@ import { renderContext } from './context.mjs';
 export { observeHostedPause } from '../client/hosted-pause.mjs';
 import { observeHostedPause, deferHostedPauseStatus, withHostedPauseGate } from '../client/hosted-pause.mjs';
 
-export function installedTransport(config, token, expectedRemoteGeneration) {
+// `allowed` is asked again before every request. When it says no, the piece stays for later.
+export function installedTransport(config, token, expectedRemoteGeneration, { allowed = async () => true } = {}) {
   const targetId = hostedTargetId(config);
   const post = createJsonPoster({ ...config, token, targetId, client: 'codex' });
   let inFlight = 0;
@@ -24,7 +25,7 @@ export function installedTransport(config, token, expectedRemoteGeneration) {
         const dispatch = async start => {
           // Quota-lock waits must not bypass the local pause/generation barrier.
           const current = await observeHostedPause(config, token, signal, { deadlineMs });
-          if (current.paused || current.generation !== expectedRemoteGeneration) throw new Error('dispatch_not_started');
+          if (current.paused || current.generation !== expectedRemoteGeneration || !await allowed()) throw new Error('dispatch_not_started');
           const active = await withHostedPauseGate(config, expectedRemoteGeneration,
             // A repaired root generation cannot authorize an older frozen body.
             guard => startIfActive(config.root, generation ?? local.generation, start, { signal, guard }),

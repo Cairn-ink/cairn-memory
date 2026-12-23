@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { appendFileSync, copyFileSync, readFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { buildCoreLocalCandidate } from '../../packaging/build-core-local.mjs';
 import { createLegacyBackup } from '../../packages/adapter-sqlite/src/legacy/backup.mjs';
@@ -63,6 +63,11 @@ async function upgradeClient(fixture, binary, { baseline, candidate, testClients
   assert.equal(JSON.parse(ok(child(node, [...flags, cli, 'init', '--database', databasePath], undefined, root, env))).status, 'initialized');
   const namespace = { ownerId: descriptor.ownerId, scope: 'project', projectId: descriptor.projectId };
   const { clients, forkPath } = await prepareBaseline(installed, binary, databasePath, { captureRoot: f.root, namespace, captureClient });
+  // The hooks above come from the engine's own command, after setup without saving.
+  // An upgrade keeps a recorded "off", so the record has to say what was turned on.
+  const choices = join(f.root, 'capture-settings.json'), settings = read(choices);
+  writeFileSync(choices, JSON.stringify({ ...settings, clients: { ...settings.clients,
+    [captureClient]: { ...settings.clients[captureClient], enabled: true } } }), { mode: 0o600 });
 
   // Keep a synthetic, empty-of-transcript source for the existing isolated
   // scoped-disable probe. The exercised installation retires its source.
@@ -119,6 +124,14 @@ export async function runCandidate(fixture, prepare = binary => migrateFixture(f
     instrumentation, calls, node, env } = fixture;
   const binary = fakeCodex(), preload = instrumentation();
   const { installed, candidateRoot, source, expectedStoreId, database, executable, clients, forkPath, publishedHooks, detach } = await prepare(binary);
+  // An upgrade checks the real Codex program again. The stand-in cannot pass
+  // that check, so its result is renewed with the list of the upgraded engine.
+  const { canonical, KNOWN_FORMATS } = await moduleAt(candidateRoot, 'integrations/codex/qualification.mjs');
+  const { qualificationConfigPath } = clients.codex.request.installation;
+  const [verdict, ...others] = readdirSync(join(dirname(qualificationConfigPath), 'qualification')).filter(name => /^[a-f0-9]{64}\.json$/u.test(name));
+  assert.deepEqual(others, []);
+  const renewed = join(dirname(qualificationConfigPath), 'qualification', verdict);
+  writeFileSync(renewed, JSON.stringify({ ...read(renewed), policy: sha(canonical(KNOWN_FORMATS)) }), { mode: 0o600 });
   const { openStorage } = await moduleAt(candidateRoot, 'packaging/core-local/adapter-slot.mjs');
   const { SQLITE_PHYSICAL_VERSION } = await moduleAt(candidateRoot, 'packages/adapter-sqlite/src/schema/layout.mjs');
   assert.equal(sql(database, db => db.prepare('PRAGMA user_version').get().user_version), SQLITE_PHYSICAL_VERSION);
@@ -147,6 +160,9 @@ export async function runCandidate(fixture, prepare = binary => migrateFixture(f
   const entries = cases();
   assert.equal(entries.length, golden.exchanges.length);
   let deleteChecks = 0;
+  // The published engine saved a running turn before a compaction. The candidate waits until the turn
+  // ends, because the turn may still forget a memory. Its end must then lead to the published result.
+  const waitsForItsEnd = new Set(['claude complete', 'codex precompact']);
   const matched = { claude: 0, codex: 0 };
   for (const [index, step] of entries.entries()) {
     const expected = golden.exchanges[index], client = clients[step.client];
@@ -202,6 +218,15 @@ export async function runCandidate(fixture, prepare = binary => migrateFixture(f
     const cardsBefore = cardIds(target);
     const actual = step.client === 'codex' ? child(binary, ['hook-fixture', ...argv], input) : child(argv[0], argv.slice(1), input);
     assert.deepEqual(actual, { exit: expected.exit, stdout: expected.stdout, stderr: expected.stderr }, step.label);
+    if (waitsForItsEnd.has(step.label)) {
+      const earlier = golden.exchanges[index - 1];
+      assert.deepEqual(cursor(client.request.installationDirectory), earlier.cursor, step.label + ' cursor before the turn ends');
+      assert.deepEqual(canonicalArchive(archived()), canonicalArchive(earlier.archived), step.label + ' Raw archive before the turn ends');
+      const stop = [...argv.slice(0, -1), 'Stop'], ended = JSON.stringify({ ...JSON.parse(input), hook_event_name: 'Stop' });
+      assert.equal(argv.at(-1), 'PreCompact');
+      assert.deepEqual(step.client === 'codex' ? child(binary, ['hook-fixture', ...stop], ended) : child(stop[0], stop.slice(1), ended),
+        { exit: expected.exit, stdout: expected.stdout, stderr: expected.stderr }, step.label + ' end of the turn');
+    }
     const observations = calls().slice(before);
     const outcome = observations.find(row => row.kind === 'hook')?.outcome ?? null;
     assert.equal(observations.filter(row => row.kind === 'model').length, 0);

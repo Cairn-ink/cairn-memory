@@ -234,7 +234,7 @@ async function confirm(root, descriptor, maintenance, env, manifest, context, re
     const { clients } = await captureSettings(root);
     for (const [client, entry] of Object.entries(clients)) {
       if (!entry.enabled && descriptor.clients[client]) {
-        await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, stopping: true });
+        await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, stopping: true, context });
       }
     }
     return result;

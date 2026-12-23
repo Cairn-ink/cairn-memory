@@ -239,7 +239,9 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
       }
     }
   } catch (error) {
-    const code = error.code === 'invalid_text' ? 'invalid_input' : error.code ?? 'memory_operation_failed';
+    // A sentence that was forgotten or replaced before an upgrade gets the same answer as one from after it.
+    const suppressed = error.code === 'ineligible' && (name === 'remember_memory' || name === 'correct_memory');
+    const code = error.code === 'invalid_text' ? 'invalid_input' : suppressed ? 'memory_suppressed' : error.code ?? 'memory_operation_failed';
     const assembly = name === 'read_memory_context';
     const details = error.diagnostics;
     return response(name, fail(code, error.retryable === true, assembly ? undefined : details),

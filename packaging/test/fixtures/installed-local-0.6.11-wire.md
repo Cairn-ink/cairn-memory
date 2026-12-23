@@ -4,6 +4,8 @@ The JSON fixture records the installer package's bundled engine, installed with 
 
 The source registration order comes from `adapters/mcp/server.mjs:401–404` and `adapters/mcp/context-read-tools.mjs:42,48,75`, followed by the unconditional registrations in `adapters/mcp/server.mjs:513,632,644,655,659`. The JSON stores the eight corresponding `tools/list` entries in live wire order. The default vector leaves capture qualification, standalone source snapshots, recovery, episodes and Cards disabled. There are no separate Raw discovery or import tools in this profile. Context Read still carries the installed Raw-aware contract.
 
+`toolsList` and the `response` of `initialize` hold the texts of the engine that this repository builds now. The texts of the 0.6.11 engine itself are in `legacyToolsList` and `legacyResponse`, and that engine is compared with them.
+
 The transcript includes initialization, ping, eight schema errors, JSON-RPC method and tool errors, and tool calls on empty, populated, corrected and forgotten data. Each tool has a successful call or its installed keyless outcome. Valid legacy `recall_memory` requests return `model_not_configured`. The successful keyless recall path uses `find_memory_candidates` and `read_memory_context`. Semantic opt-in errors, foreign evidence refs, stale snapshots and stale write revisions are recorded explicitly. The schema errors carry SDK text, while domain failures carry a JSON error envelope in the text block. Context assembly can also return diagnostics in MCP metadata.
 
 ## Normalization

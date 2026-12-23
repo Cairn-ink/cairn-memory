@@ -1,0 +1,89 @@
+{
+  "transcript": "{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"session_id\":\"11111111-1111-4111-8111-111111111111\",\"id\":\"11111111-1111-4111-8111-111111111111\",\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"cwd\":\"/synthetic/CWD_CANARY\",\"originator\":\"codex_cli_rs\",\"cli_version\":\"0.157.1\",\"source\":\"exec\",\"model_provider\":\"synthetic\",\"base_instructions\":{\"text\":\"INSTRUCTIONS_CANARY\"},\"history_mode\":\"paginated\"}}\n{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"11111111-1111-4111-8111-111111111111\",\"turn_id\":\"synthetic-turn\",\"started_at_ms\":0,\"completed_at_ms\":1,\"item\":{\"type\":\"UserMessage\",\"id\":\"item-1\",\"content\":[{\"type\":\"text\",\"text\":\"First question.\",\"text_elements\":[]}]}}}\n{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"11111111-1111-4111-8111-111111111111\",\"turn_id\":\"synthetic-turn\",\"started_at_ms\":0,\"completed_at_ms\":1,\"item\":{\"type\":\"AgentMessage\",\"id\":\"item-2\",\"content\":[{\"type\":\"Text\",\"text\":\"First answer.\"}],\"delivery\":\"sync\"}}}\n{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"11111111-1111-4111-8111-111111111111\",\"turn_id\":\"synthetic-turn\",\"started_at_ms\":0,\"completed_at_ms\":1,\"item\":{\"type\":\"UserMessage\",\"id\":\"item-3\",\"content\":[{\"type\":\"text\",\"text\":\"Rich question.\",\"text_elements\":[{}]},{\"type\":\"future\"}]}}}\n{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"11111111-1111-4111-8111-111111111111\",\"turn_id\":\"synthetic-turn\",\"started_at_ms\":0,\"completed_at_ms\":1,\"item\":{\"type\":\"AgentMessage\",\"id\":\"item-4\",\"content\":[{\"type\":\"Text\",\"text\":\"Second answer.\"}]}}}\n{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"thread_id\":\"11111111-1111-4111-8111-111111111111\",\"turn_id\":\"synthetic-turn\",\"started_at_ms\":0,\"completed_at_ms\":1,\"item\":{\"type\":\"UserMessage\",\"id\":\"item-5\",\"content\":[{\"type\":\"text\",\"text\":\"Copied question.\",\"text_elements\":[]}]}}}\n{\"timestamp\":\"2026-09-30T00:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"item_completed\",\"thread_id\":\"11111111-1111-4111-8111-111111111111\",\"turn_id\":\"synthetic-turn\",\"started_at_ms\":0,\"completed_at_ms\":1,\"item\":{\"type\":\"AgentMessage\",\"id\":\"item-6\",\"content\":[{\"type\":\"Text\",\"text\":\"Third answer.\"}]}}}\n",
+  "cursor": {
+    "version": 2,
+    "format": "codex-0.157.1-paginated-v1",
+    "profile": "normalized-conversation-v1",
+    "epoch": 0,
+    "offset": 0,
+    "discard": false,
+    "discardReason": null,
+    "accepted": 0,
+    "skipped": {
+      "non_conversation": 0,
+      "malformed": 0,
+      "oversized": 0,
+      "rich_input": 0,
+      "invalid_text": 0,
+      "pause_boundary": 0,
+      "source_changed": 0,
+      "state_reset": 0,
+      "binding_changed": 0,
+      "digest_migrated": 0,
+      "digest_key_reset": 0
+    },
+    "truncated": 0,
+    "normalizedUnits": 0,
+    "submittedUnits": 0,
+    "quotaRefusal": null,
+    "pending": {
+      "start": 0,
+      "end": 2361,
+      "digest": "6deee32c054de4ce3a812ece0cead105e45b50d13bf9c3e9bce0a329529e0aa7",
+      "batches": [
+        {
+          "end": 2361,
+          "eventId": "46db819e9af7485815a50c85e5bb0a0a69bada44815f31248a49a3bbef34945c"
+        }
+      ],
+      "next": 0,
+      "discard": false,
+      "discardReason": null
+    },
+    "observedEnd": 2361,
+    "unconfirmedTail": true,
+    "status": "pending",
+    "notBefore": 0,
+    "anchor": null
+  },
+  "sent": [
+    {
+      "project_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "session_id": "9d6258f3ebf61ad2a98149c1f95ecc0780bb1667a7091e3bf0f532bb57a8bc34",
+      "client": "codex",
+      "event_id": "46db819e9af7485815a50c85e5bb0a0a69bada44815f31248a49a3bbef34945c",
+      "messages": [
+        {
+          "id": "8469dee090197e857510581e72d1df3965fa8cebfdfa40868b5d6317738a2b86",
+          "role": "user",
+          "content": "First question.",
+          "occurred_at": "2026-09-30T00:00:00.000Z"
+        },
+        {
+          "id": "5f204aed40f22163bbec5916236d7838ccb6305b990878a09b49285c5805ea45",
+          "role": "assistant",
+          "content": "First answer.",
+          "occurred_at": "2026-09-30T00:00:00.000Z"
+        },
+        {
+          "id": "e447f8919bd9f88aae15fec3094be20bcd048bd45449eae73cc2ab3ee7e07d62",
+          "role": "assistant",
+          "content": "Second answer.",
+          "occurred_at": "2026-09-30T00:00:00.000Z"
+        },
+        {
+          "id": "438f1d52136c3dfe4c043fa1f75560dd2306a3883ef5dc6ff5d624e88825ba77",
+          "role": "assistant",
+          "content": "Third answer.",
+          "occurred_at": "2026-09-30T00:00:00.000Z"
+        }
+      ],
+      "window": {
+        "id": "031c7a1809c74f79020be3478fec5a73dd8756835381ac41a8fc5e2b6d2b09bf",
+        "slice": 1,
+        "slices": 1,
+        "initial": false
+      }
+    }
+  ]
+}

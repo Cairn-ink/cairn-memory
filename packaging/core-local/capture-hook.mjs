@@ -1,19 +1,35 @@
-import { lstat, realpath, stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { lstat, realpath } from 'node:fs/promises';
+import { dirname, join, relative } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { performance } from 'node:perf_hooks';
 import { captureLock } from './capture-lock.mjs';
 import { privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
-import { detectRunningHost, cachedQualification, boundBinary, hasQualifiedCreator } from './capture-codex-qualification.mjs';
+import { detectRunningHost, boundBinary, savingVerdict, readableCreator } from './capture-codex-qualification.mjs';
+import { checkCodexHost, statusIsCurrent } from './capture-codex-check.mjs';
+import { tellingInput } from '../../integrations/codex/parser.mjs';
 import { sessionSourceMetadata } from '../../integrations/codex/session-source.mjs';
 import { openLocalSource } from '../../integrations/client/raw/local-source-open.mjs';
 import { withCaptureBinding } from './capture-binding.mjs';
 import { dispatchCapture } from './capture-dispatch.mjs';
 import { fault, hookSelection } from './capture-input.mjs';
-import { loadIdentity, bindRoot, readSession, initializeSession } from './capture-state.mjs';
+import { loadIdentity, bindRoot, readSession, initializeSession, refuseCapture, refusedBefore, noteRefusal } from './capture-state.mjs';
 import { markSessionStart, readSessionStart, zeroStartSources } from './capture-start.mjs';
 import { sourceBudget, openWorkerSource, qualifySource, sourceSize, completeBoundary, cursorSource, verifyCursorSource } from './capture-source.mjs';
 import { advanceCapture } from './capture-progress.mjs';
+
+// Conversations of one tool take turns. Nothing repeats an event that gives up:
+// a Claude Code conversation without its start is never saved, and a Codex
+// conversation loses its first message. Saving can include a model call.
+const TURN_MS = 30000, NO_TURN_MS = 250;
+
+// Codex can say in the event itself that a conversation is not to be kept, even
+// before it has a transcript.
+function hookContext(payload, event, client) {
+  const context = hookSelection(payload, event, client, { noSource: client === 'codex' });
+  const refuse = client === 'codex' && tellingInput(payload);
+  if (!refuse && context.sourcePath === null) fault('event_refused');
+  return { ...context, refuse };
+}
 
 async function openBoundAdapter(binding, operation) {
   const { captureAdapter } = await import('./capture-slot.mjs');
@@ -43,18 +59,39 @@ async function sourcePresent(binding, path, allowMissing) {
 async function codexFormat(configPath, context, signal) {
   const host = await detectRunningHost();
   if (!host || host.execSession === true) fault('capture_refused');
-  const path = await boundBinary(host);
-  if (!path) fault('capture_refused');
-  const executable = await stat(path);
-  if (!executable.isFile() || executable.uid !== process.getuid() || executable.mode & 0o022) fault('capture_refused');
-  const qualification = await cachedQualification(configPath, host);
-  if (qualification.status !== 'qualified') fault('capture_refused');
+  const checked = await checkCodexHost(configPath, host);
+  if (checked.status === 'unavailable' && !checked.identity) fault('capture_refused');
+  const qualification = await savingVerdict(configPath, host);
+  if (qualification.status === 'changed') fault('capture_refused');
+  context.host = host;
   const selection = await sessionSourceMetadata(context.sourcePath, context.sessionId, {
-    signal, qualifiedCreatorVersion: qualification.version,
-    qualifyCreator: version => hasQualifiedCreator(configPath, version, { signal }), openSource: openLocalSource,
+    onFormatProblem: () => { context.formatProblem = true; },
+    signal,
+    qualifyCreator: readableCreator, openSource: openLocalSource,
   });
+  if (context.formatProblem) return null;
   if (!selection?.interactive || !await boundBinary(host)) fault('capture_refused');
   return selection.formatAuthority;
+}
+
+// Nobody should wait for another conversation when there is nothing to save: in
+// a headless Claude Code run, in codex exec, and for a prompt in a conversation
+// that already has a position. This look takes no lock. It decides only how
+// long the event waits.
+async function savesNothing({ directory, event, payload, headless }) {
+  try {
+    const { authority, supportPath } = JSON.parse(await privateRead(join(directory, 'binding.json'))), legacy = dirname(directory);
+    if (authority.client === 'claude-code') return headless === true;
+    const context = hookContext(payload, event, authority.client), host = await detectRunningHost();
+    if (context.refuse) return false;
+    if (host?.execSession === true) return context.source !== 'fork';
+    // Another program needs its check, also when the conversation has a position.
+    if (event !== 'UserPromptSubmit' || !await statusIsCurrent(supportPath, host)) return false;
+    const identity = await loadIdentity({ authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') },
+      context, { check() {} });
+    identity.key.fill(0);
+    return await privateRead(identity.cursorPath, { missing: true }) !== undefined;
+  } catch { return false; }
 }
 
 async function markUsed(directory) {
@@ -78,12 +115,13 @@ async function savingAllowed(legacy, client) {
 async function capture(binding, legacy, input, operation, allowed) {
   const { client } = binding.authority;
   if (client === 'claude-code' && input.headless) return { status: 'ready', reason: 'headless_skipped' };
-  const context = hookSelection(input.payload, input.event, client);
-  const initialize = ['SessionStart', 'UserPromptSubmit'].includes(input.event);
+  const context = hookContext(input.payload, input.event, client);
   const claudeStart = client === 'claude-code' && input.event === 'SessionStart';
-  const options = { authority: binding.authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') };
+  const options = { config: binding.supportPath, directory: input.directory, authority: binding.authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') };
   const identity = await loadIdentity(options, context, operation);
   try {
+    if (client === 'codex') context.refuse ||= await refusedBefore(identity);
+    const initialize = context.refuse || ['SessionStart', 'UserPromptSubmit'].includes(input.event);
     // A start that can never read from byte 0 records that before any check
     // that could fail, so an earlier zero-start for this key cannot survive it.
     if (claudeStart && !zeroStartSources.includes(context.source)) await markSessionStart(identity, context, { sessionStart: true });
@@ -106,9 +144,10 @@ async function capture(binding, legacy, input, operation, allowed) {
       return { status: 'blocked', reason: 'capture_refused' };
     }
     operation.check();
-    const present = await sourcePresent(binding, context.sourcePath, client === 'claude-code');
+    const present = context.sourcePath !== null &&
+      await sourcePresent(binding, context.sourcePath, client === 'claude-code' || context.refuse);
     context.pluginRoot = client === 'claude-code' ? binding.supportPath : null;
-    context.formatAuthority = client === 'codex' ? await codexFormat(binding.supportPath, context, operation.signal) : null;
+    context.formatAuthority = client === 'codex' && !context.refuse ? await codexFormat(binding.supportPath, context, operation.signal) : null;
     await bindRoot(options, identity, initialize, operation);
     return await captureLock(identity.lockPath, async () => {
       runtime.check(identity.wireSessionId);
@@ -118,6 +157,12 @@ async function capture(binding, legacy, input, operation, allowed) {
         return { status: 'blocked', reason: 'ENOENT' };
       }
       let cursor = await readSession(identity, client);
+      if (cursor && context.refuse) return refuseCapture(identity, cursor);
+      // Keep this before anything can fail. The position follows once the transcript can be read.
+      if (context.refuse) await noteRefusal(identity);
+      if (client === 'codex' && cursor?.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
+      if (cursor && context.formatProblem) return refuseCapture(identity, cursor, 'source_unavailable');
+      if (!present && context.refuse) return { status: 'blocked', reason: 'capture_refused' };
       if (!present) {
         if (!cursor) await markSessionStart(identity, context, { sessionStart: claudeStart, zero: claudeStart });
         return { status: 'ready' };
@@ -131,7 +176,7 @@ async function capture(binding, legacy, input, operation, allowed) {
       }
       const bytes = sourceBudget(operation), opened = await openWorkerSource(context, operation, bytes);
       try {
-        await qualifySource(options, context, opened, operation);
+        if (!context.refuse && !context.formatProblem) await qualifySource(options, context, opened, operation);
         if (cursor) await verifyCursorSource(identity, opened, cursor);
         else {
           const size = await sourceSize(opened);
@@ -146,10 +191,16 @@ async function capture(binding, legacy, input, operation, allowed) {
             selection: client === 'claude-code' ? { ownSkillTurn: !fromStart, awaitingUserBoundary: !fromStart } : {},
             pending: null, blockedReason: null };
           operation.check();
+          if (context.refuse) return refuseCapture(identity, cursor, 'capture_refused', true);
+          if (context.formatProblem) return refuseCapture(identity, cursor, 'source_unavailable', true);
           await initializeSession(identity, cursor);
         }
         if (initialize) return cursor.blockedReason ? { status: 'blocked', reason: cursor.blockedReason } : { status: 'ready' };
-        return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes, allowed,
+        // Another check of this Codex can end while the conversation is still being saved.
+        const goesOn = client !== 'codex' ? allowed : async () => await allowed() &&
+          (await savingVerdict(binding.supportPath, context.host)).status !== 'changed';
+        return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes, allowed, goesOn,
+          endedTurn: input.event === 'Stop' ? context.turn : null,
           dispatch: (selection, message, recovering) => runtime.run(selection.sessionId, async ({ service, scope }) => {
             await markUsed(input.directory);
             const result = await dispatchCapture(service, scope, selection, message, operation.signal, recovering);
@@ -184,12 +235,13 @@ export async function runBoundCapture(input, signal) {
     delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
+    const turn = await savesNothing(input) ? NO_TURN_MS : TURN_MS;
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
       async (binding, legacy) => {
         const allowed = () => savingAllowed(legacy, binding.authority.client);
         if (!await allowed()) return { status: 'disabled' };
         return capture(binding, legacy, input, operation, allowed);
-      });
+      }, turn);
   } catch (error) {
     return { status: 'blocked', reason: error.reason ?? error.code ?? 'authority_changed' };
   } finally {
