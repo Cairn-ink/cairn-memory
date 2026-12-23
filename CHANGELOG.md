@@ -14,7 +14,7 @@
 - **Turns that one account could not save are not sent to another account, now on Linux and macOS too.** When you restart Claude Code under another account, an open conversation is saved from the next turn on. On Linux and macOS, a conversation that an earlier version began to save belongs to the account that uses it first after the update. A new token counts as another account, for example after you signed out of Claude Code and ran `npx @cairn-ink/memory setup` again: turns that were not saved before stay unsaved. On Windows the next turn is now saved as well; before, it was skipped.
 - Claude Code on the web no longer shows the notice about a missing token, because setup cannot run there.
 - Fixed: on Windows 11 24H2 and Windows Server 2025 with Node.js 22.12 to 22.16, 23.11, 24.0 or 24.1, automatic memory did nothing at all.
-- Fixed: the plugin told Claude that a card other people can read is never deleted when you ask it to forget one. A shared team card is deleted for the whole team if you wrote it or own the team, so Claude now says so and asks you first.
+- Fixed: the plugin told Claude that a card other people can read is never deleted when you ask it to forget one. A shared team card is deleted for the whole team if you wrote it or own the team. The plugin now asks Claude to say first what will be deleted, what goes with it and for whom, and to wait for your answer.
 - Known limits: menus and plans are saved only with Claude Code versions that record who answered them (seen from 2.1.307). What you type after a slash command, and the reason you type when you refuse an ordinary action, are not saved yet.
 
 ## 0.3.14 — 2026-12-23: Windows saves the first turn, and saving no longer stops without a word
