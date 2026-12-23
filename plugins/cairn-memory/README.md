@@ -9,14 +9,18 @@ In Claude Code you can also turn on **automatic memory**, which a new install le
 
 ## What's included
 
-- **Cairn connector** (`https://cairn.ink/api/mcp`), in claude.ai, Cowork and Claude Code. Its four
-  tools run only when you ask:
+- **Cairn connector** (`https://cairn.ink/api/mcp`), in claude.ai, Cowork and Claude Code. Saving
+  and forgetting are for when you ask. Claude searches when you ask, and may also search when your
+  question depends on something you saved. The four memory tools:
   - `save_to_cairn`: saves the text Claude sends as a private memory, or as a card when it has a
     title or is long. It saves only that text, never the chat history.
   - `find_in_cairn`: searches your memories and your collections' cards.
   - `read_from_cairn`: opens one item in full.
-  - `forget_in_cairn`: forgets a memory, or deletes a card in your own private collection. A team
-    card can be removed only by its author or the team owner.
+  - `forget_in_cairn`: forgets a memory or deletes a card, with no undo. The longer text or saved
+    conversation it came from, the cards made from that text, the memories linked to a card, and any
+    team card you wrote that says nearly the same thing go with it. Your own card is deleted even
+    when it is in a public collection of yours. A team card is removed for the whole team, and only
+    its author or the team owner can remove it.
 - **Cairn skill**: tells Claude which tool fits a request such as "remember this" or "what did I
   save about…".
 - **Automatic memory hooks** (Claude Code, off by default): see below.
