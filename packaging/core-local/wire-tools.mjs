@@ -164,10 +164,6 @@ export function missingAuthority(name) {
   return response(name, fail('authority_required'));
 }
 
-// The core stops a read after one second. A slow computer needs longer to bring the linked cards along,
-// and a search in another conversation may have to wait for such a read.
-const READ_LIMIT_MS = 3000;
-
 export async function callTool(service, scope, handles, name, args, checkpointForget, recall, linkedCards = false) {
   const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
   const reply = value => response(name, ok(value));
@@ -209,11 +205,11 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
       case 'inspect_memory':
         return reply(inspectResult(await service.inspect(scope, args)));
       case 'find_memory_candidates': {
-        const { cursor: handle, deadlineMs = READ_LIMIT_MS, ...query } = args;
+        const { cursor: handle, ...query } = args;
         const cursor = handle === undefined ? undefined : handles.get('cursor', handle);
         if (handle !== undefined && !cursor) return refuse('cursor_stale');
         const { version, items, channels, coverage, trace, nextCursor } =
-          await service.findCandidates(readSet, { ...query, deadlineMs, ...(cursor && { cursor }) });
+          await service.findCandidates(readSet, { ...query, ...(cursor && { cursor }) });
         return reply({ version, items: items.map(item => ({ ...item, ref: legacyRef(item.ref, true) })),
           channels, coverage, trace, nextCursor: handles.issue('cursor', nextCursor) });
       }
@@ -225,14 +221,14 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
         return reply({ items: items.map(legacyEvidence), snapshot: handles.issue('snapshot', snapshot) });
       }
       case 'read_memory_context': {
-        const { maxTokens, maxItems, deadlineMs = READ_LIMIT_MS, ...query } = args;
+        const { maxTokens, maxItems, ...query } = args;
         const currentDefault = query.representation === undefined && query.intent === 'current';
         const mixed = currentDefault && linkedCards && query.types.includes('memory') && query.types.includes('card');
         const compact = mixed || (currentDefault && query.types.length === 1 && query.types[0] === 'memory');
         const budget = compact ? { maxTokens: maxTokens ?? 3_000, maxItems: maxItems ?? COMPACT_MEMORY_MAX_ITEMS }
           : { ...(maxTokens !== undefined && { maxTokens }), ...(maxItems !== undefined && { maxItems }) };
         const { assembly, diagnostics, snapshot } = await service.readContext(readSet, {
-          ...query, deadlineMs, ...(compact && { representation: mixed ? 'context-compact-v2' : 'memory-compact-v1', raw: false }),
+          ...query, ...(compact && { representation: mixed ? 'context-compact-v2' : 'memory-compact-v1', raw: false }),
           ...(mixed && { includeCardFetchRefs: true }), budget,
         });
         const items = diagnostics.items.map(item => ({ ...item, ref: legacyRef(item.ref) }));
