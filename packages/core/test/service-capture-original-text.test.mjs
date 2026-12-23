@@ -83,23 +83,29 @@ test("the model reads the converted text, and the archive receives both", async 
   assert.equal(JSON.stringify(item).includes("²"), false, "a memory and its excerpt keep the converted text");
 });
 
+const title = "倉庫保養（20 m²）";
+const steps = Array(14).fill("- 每天早上８點開門，檢查 ① 號閥門。");
+function cards(fake) {
+  const puts = [];
+  fake.storage.capabilities.documentCards = true;
+  fake.storage.documentCards = {
+    async get() { return null; },
+    async put(_tx, _scope, card) { puts.push(card); return { status: "inserted" }; },
+    async visibilityInputs(_tx, _scope, refs, { newCard } = {}) {
+      return refs.map(() => ({ ...newCard, requestedScope: scope, memoryStates: new Map(), sourceWithheld: false }));
+    },
+  };
+  fake.deps.config = { documentCards: { enabled: true } };
+  fake.hooks.model = () => ({ items: [] });
+  return puts;
+}
+
 test("a card is written with both texts", async () => {
-  const title = "倉庫保養（20 m²）";
-  const body = [title, "", ...Array(14).fill("- 每天早上８點開門，檢查 ① 號閥門。")].join("\n");
+  const body = [title, "", ...steps].join("\n");
   // A queued event can meet a store that declares the capability only at one of its two ends.
   for (const [admitted, run] of [[true, true], [true, false], [false, true], [false, false]]) {
     const fake = setup({ originalText: admitted });
-    const puts = [];
-    fake.storage.capabilities.documentCards = true;
-    fake.storage.documentCards = {
-      async get() { return null; },
-      async put(_tx, _scope, card) { puts.push(card); return { status: "inserted" }; },
-      async visibilityInputs(_tx, _scope, refs, { newCard } = {}) {
-        return refs.map(() => ({ ...newCard, requestedScope: scope, memoryStates: new Map(), sourceWithheld: false }));
-      },
-    };
-    fake.deps.config = { documentCards: { enabled: true } };
-    fake.hooks.model = () => ({ items: [] });
+    const puts = cards(fake);
     const service = createMemoryService(fake.deps);
     assert.deepEqual(await service.enqueueCapture(scope, { ...selection, messages: [user("plan", body)] }), { status: "accepted" });
     fake.storage.capabilities.originalText = run;
@@ -111,6 +117,19 @@ test("a card is written with both texts", async () => {
     assert.notEqual(embedded.length, 0);
     assert.deepEqual(embedded, embedded.map(text => text.normalize("NFKC")));
   }
+});
+
+test("a receipt excerpt comes from the converted text", async () => {
+  const fake = setup(), excerpts = [];
+  const puts = cards(fake);
+  fake.storage.suppressions.receiptWithheld = async (_tx, _scope, { excerpt }) => { excerpts.push(excerpt); return false; };
+  // An excerpt of this length keeps the space at its end only when the text is already converted.
+  const body = [title, ...steps].join(" ").padEnd(798, "人") + " ";
+  const service = createMemoryService(fake.deps);
+  await service.enqueueCapture(scope, { ...selection, messages: [user("plan", body)] });
+  assert.equal((await service.runCapture(scope, selection)).status, "done");
+  assert.equal(puts.length, 1);
+  assert.deepEqual([...new Set(excerpts)], [body.normalize("NFKC")]);
 });
 
 test("an import hands over both texts", async () => {

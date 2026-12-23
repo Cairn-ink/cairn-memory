@@ -2062,15 +2062,17 @@ above it explains why counts still add exactly (`packaging/core-local/wire-tools
 
 Core stores captured text in its NFKC form, so `20 m²` becomes `20 m2` and
 `，` becomes `,`. An adapter that declares `originalText: true` also receives
-`CaptureMessage.original`, the text as it was written. As in `content`, NUL is
-removed and U+FFFD replaces a lone surrogate. The flag is optional like the
-write-parity flags and stays outside the `Capability` union. Without it, core
-passes the same messages and cards as before.
+`CaptureMessage.original`, the text as it was written. NUL is removed from it
+as from `content`. A lone surrogate becomes U+FFFD in an import, and a capture
+still refuses it. The flag is optional like the write-parity flags and stays
+outside the `Capability` union. Like the other flags, core reads it when the
+service is created, so an adapter declares it once and does not change it.
+Without it, core passes the same new messages and cards as before.
 
 Core sets `original` in `enqueueCapture` and `importRawMessages` only when the
-conversion alone changed the text and neither form holds a secret. Callers
-cannot pass it. A message withheld at admission has an empty `content` and no
-`original`.
+conversion alone changed the text and neither form holds a secret. A caller
+cannot set it: `enqueueCapture` refuses the key and an import ignores it. A
+message withheld at admission has an empty `content` and no `original`.
 
 `original` is only for showing text to a person. Digests, comparisons with
 forgotten text, search, embeddings, models and receipts use `content`. The raw
@@ -2084,6 +2086,8 @@ capture receives the loaded messages. A read returns it only while
 `original.normalize("NFKC") === content`.
 
 A document card built from a message with `original` carries
-`original: { title?, body }`. Each of the two fields follows these rules by
-itself. Sentence offsets index into the converted `body`. A purge erases both
-forms.
+`original: { title?, body }` when its body still differs from the converted
+one. Line ends and spaces at the end of a line are cleaned in both. `title` is
+set only together with `body`, and only if it differs too. Each of the two
+fields follows the rules above by itself. Sentence offsets index into the
+converted `body`. A purge erases both forms.

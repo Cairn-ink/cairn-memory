@@ -41,7 +41,8 @@ export interface DocumentCardRecord {
   readonly origin?: "router" | "import" | "manual";
   title: string;
   body: string;
-  /** The title and the body as they were written, each under the rules of `CaptureMessage.original`. `sentences` index into `body` above. */
+  /** The title and the body as they were written, except for line ends and spaces at the end of a line. Set when the body differs from
+   * the one above, with the title if that differs too. Each follows the rules of `CaptureMessage.original`. `sentences` index into `body` above. */
   original?: { title?: string; body: string };
   contentHash: string;
   /** Source message time in milliseconds since the epoch, or null when unknown. */
