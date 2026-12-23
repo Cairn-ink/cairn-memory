@@ -2065,9 +2065,10 @@ Core stores captured text in its NFKC form, so `20 m²` becomes `20 m2` and
 `CaptureMessage.original`, the text as it was written. NUL is removed from it
 as from `content`. A lone surrogate becomes U+FFFD in an import, and a capture
 still refuses it. The flag is optional like the write-parity flags and stays
-outside the `Capability` union. Like the other flags, core reads it when the
-service is created, so an adapter declares it once and does not change it.
-Without it, core passes the same new messages and cards as before.
+outside the `Capability` union. An adapter keeps it the same for the lifetime
+of a service, because core checks it on the objects that it got when the
+service was created. Without it, core passes the same new messages and cards
+as before.
 
 Core sets `original` in `enqueueCapture` and `importRawMessages` only when the
 conversion alone changed the text and neither form holds a secret. A caller
@@ -2087,7 +2088,9 @@ capture receives the loaded messages. A read returns it only while
 
 A document card built from a message with `original` carries
 `original: { title?, body }` when its body still differs from the converted
-one. Line ends and spaces at the end of a line are cleaned in both. `title` is
-set only together with `body`, and only if it differs too. Each of the two
-fields follows the rules above by itself. Sentence offsets index into the
-converted `body`. A purge erases both forms.
+one. Line ends and spaces at the end of a line are cleaned in both, and core
+checks both bodies for secrets. `title` is set only together with `body`, when
+the first line, or the part of it that was kept, differs from the converted
+title and converts exactly to it. A title that was cut is not checked for
+secrets again. Sentence offsets index into the converted `body`. A purge erases
+both forms.
