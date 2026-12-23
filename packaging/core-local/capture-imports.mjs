@@ -230,7 +230,7 @@ export const captureImports = {
     "builtins": {
       "child_process": "spawn",
       "buffer": "Buffer",
-      "fs/promises": "lstat lutimes stat",
+      "fs/promises": "lutimes",
       "path": "dirname join",
       "perf_hooks": "performance",
       "timers": "clearTimeout setTimeout",
@@ -241,7 +241,6 @@ export const captureImports = {
       "argv",
       "execPath",
       "exitCode",
-      "getuid",
       "stdin"
     ]
   },

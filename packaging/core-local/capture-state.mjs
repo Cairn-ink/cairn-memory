@@ -1,9 +1,10 @@
+import { PARSER_REVISION } from '../../integrations/codex/parser.mjs';
 import { Buffer } from 'node:buffer';
 // Pinned cursor and claim format. Both native generations share its identity.
 import { createHmac } from 'node:crypto';
 import { join } from 'node:path';
 import { opendir } from 'node:fs/promises';
-import { checkedPath, privateDirectory, privateRead, privateWrite } from '../../integrations/client/private-state.mjs';
+import { checkedPath, privateDirectory, privateRead, privateRemove, privateWrite } from '../../integrations/client/private-state.mjs';
 import { captureLock } from './capture-lock.mjs';
 import { fault, exact, integer, digest, reasons } from './capture-input.mjs';
 import { ownData } from '../../core/local-authority-input.mjs';
@@ -22,7 +23,7 @@ export async function loadIdentity(options, context, operation) {
     const wireSessionId = 'localv2_' + keyed(key,'wire-session',binding).digest('hex');
     const authorityCommitment = keyed(key,'authority',authority).digest('hex');
     const directory = join(options.stateRoot,'sessions');
-    return { key,keyCommitment,sessionKey,wireSessionId,authorityCommitment,directory,stateRoot:options.stateRoot,
+    return { client: authority.client,key,keyCommitment,sessionKey,wireSessionId,authorityCommitment,directory,stateRoot:options.stateRoot,
       claimPath: join(directory,sessionKey+'.claim.json'), cursorPath: join(directory,sessionKey+'.json'), lockPath: join(directory,sessionKey+'.lock') };
   } catch (error) { if (error?.reason === 'cancelled' || error?.reason === 'work_limit') throw error; fault('key_invalid'); }
 }
@@ -70,8 +71,10 @@ function validProjection(value, cursor) {
 }
 export function validateCursor(value, identity, client) {
   const fields = ['version','sessionKey','wireSessionId','authorityCommitment','epoch','offset','issuedOrdinal','source','selection','pending','blockedReason'];
-  const data = ownData(value,[...fields,'rearmRevision']);
-  const cursor = exact(data,[...fields,...(Object.hasOwn(data,'rearmRevision') ? ['rearmRevision']:[])]);
+  const optional = client === 'codex' ? ['rearmRevision','suppressReplies'] : ['rearmRevision'];
+  const data = ownData(value,[...fields,...optional]);
+  const cursor = exact(data,[...fields,...optional.filter(key => Object.hasOwn(data,key))]);
+  if (Object.hasOwn(cursor,'suppressReplies') && cursor.suppressReplies !== true) fault('state_invalid');
   if (Object.hasOwn(cursor,'rearmRevision') && !integer(cursor.rearmRevision,1)) fault('state_invalid');
   const source = exact(cursor.source,['identity','anchor']), anchor = exact(source.anchor,['start','end','commitment']);
   if (cursor.version !== 'local-raw-cursor-v1' || cursor.sessionKey !== identity.sessionKey || cursor.wireSessionId !== identity.wireSessionId ||
@@ -112,11 +115,21 @@ const clearOnceBlocks = new Map([
 export const clearsOnce = reason => clearOnceBlocks.has(reason);
 const blockMarkerPath = (identity, reason) => join(identity.directory, identity.sessionKey + clearOnceBlocks.get(reason).suffix);
 const blockPosition = (identity, cursor, reason) => keyed(identity.key, clearOnceBlocks.get(reason).label,
-  [cursor.source.identity, cursor.source.anchor.commitment, cursor.offset, cursor.rearmRevision ?? 0]).digest('hex');
+  [cursor.source.identity, cursor.source.anchor.commitment, cursor.offset, cursor.rearmRevision ?? 0,
+    ...(reason === 'source_unavailable' && identity.client !== 'claude-code' ? [PARSER_REVISION] : [])]).digest('hex');
 
 export async function markClearOnceBlock(identity, cursor, reason) {
   // Publish this before the block so future readers know this worker checked it.
   await privateWrite(blockMarkerPath(identity, reason), blockPosition(identity, cursor, reason));
+}
+
+// Whether this worker still has to look at a block again. Undefined: it never does.
+// Old workers store any attempted dispatch as a blocked pending entry.
+// A prepared entry has no recorded dispatch to reconcile.
+async function triesAgain(identity, cursor) {
+  const reason = cursor.blockedReason;
+  if (!clearsOnce(reason) || cursor.pending && cursor.pending.state !== 'prepared') return undefined;
+  return await privateRead(blockMarkerPath(identity, reason), { missing: true }) !== blockPosition(identity, cursor, reason);
 }
 
 export async function readSession(identity, client, rearming = false) {
@@ -130,11 +143,7 @@ export async function readSession(identity, client, rearming = false) {
     const cursor = validateCursor(JSON.parse(cursorText),identity,client);
     if (!rearming) {
       await assertSessionRearm(identity,cursor);
-      // Old workers store any attempted dispatch as a blocked pending entry.
-      // A prepared entry has no recorded dispatch to reconcile.
-      const reason = cursor.blockedReason;
-      if (clearsOnce(reason) && (!cursor.pending || cursor.pending.state === 'prepared') &&
-          await privateRead(blockMarkerPath(identity, reason), { missing: true }) !== blockPosition(identity, cursor, reason)) {
+      if (await triesAgain(identity, cursor)) {
         cursor.blockedReason = null;
         await writeCursor(identity,cursor);
       }
@@ -165,6 +174,22 @@ export async function noteRecordLimitSkip(identity, cursor, end) {
   // uncommitted increment on replay instead of counting the record twice.
   await privateWrite(path, JSON.stringify({ skippedOverLimitRecords: count + 1, throughOffset: end, sourceIdentity, rearmRevision }) + '\n');
 }
+export async function refuseCapture(identity, cursor, reason = 'capture_refused', initial = false) {
+  if (clearsOnce(reason)) await markClearOnceBlock(identity, cursor, reason);
+  await noteBlockCause(identity, cursor, reason);
+  cursor.blockedReason = reason;
+  if (cursor.pending) cursor.pending.state = cursor.pending.attempts ? 'blocked' : 'prepared';
+  if (initial) await initializeSession(identity, cursor);
+  else await writeCursor(identity, cursor);
+  return { status: 'blocked', reason: cursor.blockedReason };
+}
+// A conversation that was refused before it had a transcript has no cursor yet.
+const refusalPath = identity => join(identity.directory, identity.sessionKey + '.refused');
+export const refusedBefore = async identity => await privateRead(refusalPath(identity), { missing: true }) !== undefined;
+export async function noteRefusal(identity) {
+  if (!await refusedBefore(identity)) await privateWrite(refusalPath(identity), '1');
+  return { status: 'blocked', reason: 'capture_refused' };
+}
 export async function initializeSession(identity, cursor) {
   await privateWrite(identity.claimPath,JSON.stringify({ version:'local-raw-claim-v1',sessionKey:identity.sessionKey,
     wireSessionId:identity.wireSessionId,keyCommitment:identity.keyCommitment }),{ exclusive:true });
@@ -172,4 +197,58 @@ export async function initializeSession(identity, cursor) {
   if (claim.version !== 'local-raw-claim-v1' || claim.sessionKey !== identity.sessionKey ||
       claim.wireSessionId !== identity.wireSessionId || claim.keyCommitment !== identity.keyCommitment) fault('state_invalid');
   await writeCursor(identity,cursor);
+}
+
+const day = 86400000;
+const formatPath = directory => join(directory, 'format-skips.json');
+async function formatCount(directory) {
+  const value = JSON.parse(await privateRead(formatPath(directory)));
+  const age = Date.now() - value.at;
+  return value.version === 1 && value.revision === PARSER_REVISION && integer(value.count, 1) &&
+    integer(value.at) && age >= 0 && age < 7 * day ? value.count : 0;
+}
+export async function noteFormat(directory, unread) {
+  if (!unread) return privateRemove(formatPath(directory));
+  const count = await formatCount(directory).catch(() => 0) + 1;
+  await privateWrite(formatPath(directory), JSON.stringify({ version: 1, revision: PARSER_REVISION, count, at: Date.now() }));
+}
+
+// Dispatch and I/O failures can share the same reasons as hook and parser refusals.
+const causePath = identity => join(identity.directory, identity.sessionKey + '.block-cause');
+// A format that this version could not read says nothing about a later version.
+const cause = (identity, cursor, reason) => keyed(identity.key, 'block-cause',
+  [reason, cursor.source.identity, cursor.offset, cursor.rearmRevision ?? 0,
+    ...(reason === 'source_unavailable' ? [PARSER_REVISION] : [])]).digest('hex');
+export async function noteBlockCause(identity, cursor, reason) {
+  await privateWrite(causePath(identity), cause(identity, cursor, reason)).catch(() => {});
+}
+
+export async function codexDiagnostics(directory) {
+  const counts = { skips: await formatCount(directory).catch(() => 0), format: 0, refused: 0, stopped: 0 };
+  const root = join(directory, '..'), state = join(root, 'state'), sessions = join(state, 'sessions');
+  let key;
+  try {
+    for (const path of [root, state, sessions]) await checkedPath(path, { directory: true });
+    key = Buffer.from((await privateRead(join(root, 'identity.key'))).trim(), 'hex');
+    if (key.length !== 32) return counts;
+    for await (const { name } of await opendir(sessions)) {
+      if (!/^[a-f0-9]{64}\.json$/u.test(name)) continue;
+      try {
+        const path = join(sessions, name), age = Date.now() - (await checkedPath(path)).mtimeMs;
+        if (age < 0 || age > 30 * day) continue;
+        const cursor = JSON.parse(await privateRead(path)), reason = cursor.blockedReason;
+        if (!reason || cursor.sessionKey !== name.slice(0, -5)) continue;
+        const identity = { directory: sessions, key, sessionKey: cursor.sessionKey, client: 'codex' };
+        const clears = await triesAgain(identity, cursor);
+        // The next hook tries this one again.
+        if (clears === true) continue;
+        const known = await privateRead(causePath(identity), { missing: true }) === cause(identity, cursor, reason);
+        if (known && reason === 'capture_refused') counts.refused++;
+        else if (known && reason === 'source_unavailable' && clears === false) counts.format++;
+        else counts.stopped++;
+      } catch { /* Skip unreadable sessions. */ }
+    }
+  } catch { /* Status is best effort. */ }
+  finally { key?.fill(0); }
+  return counts;
 }

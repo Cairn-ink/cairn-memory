@@ -5,7 +5,7 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { currentCodexCheck, currentSavingStatus, currentVerdict, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -356,13 +356,19 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
       continue;
     }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    // An armed hook still refuses a Codex program that has not passed its check.
     const check = client === 'codex' && (context.platform ?? process.platform) === 'linux' ?
-      await currentCodexCheck(binding, descriptor.node, context) : undefined;
+      await currentCodexCheck(binding, descriptor.node, context, join(root, 'capture', client, 'core-' + journal.generation)) : undefined;
     if (check && check.status !== 'qualified') {
       showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
+    }
+    if (check?.diagnostics) {
+      if (check.diagnostics.skips >= 3) write(context.t('local_capture_codex_skips'));
+      for (const kind of ['format', 'refused', 'stopped']) {
+        const count = check.diagnostics[kind];
+        if (count > 0) write(context.t('local_capture_codex_' + kind, { count }));
+      }
     }
     const failure = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'last-model-failure.json'));
     if (/^[a-z_]{1,64}$/u.test(failure?.code ?? '')) {
@@ -385,8 +391,10 @@ export async function runFreshCutover(fresh, context, requestModel) {
   const run = action => runInstalledCutover(action, { ...context, freshPrivacyShown: true },
     { fresh, requestModel: action === 'prepare-activation' && requestModel });
   if (await run('prepare-activation') === 0 && await run('confirm-activation') === 0) {
-    if (fresh.optIn) for (const { client, qualification } of fresh.capture) {
-      showCapture(client, { status: 'active', qualification }, context);
+    // The check can have ended in between, so ask once more.
+    for (const { client, goesOn, qualification } of fresh.capture) if (fresh.optIn || goesOn) {
+      showCapture(client, { status: 'active', qualification: client === 'codex' ?
+        await currentVerdict(fresh.root, { qualification: qualification ?? {} }) : qualification }, context);
     }
     write(t('local_fresh_active'));
     return 0;
@@ -394,6 +402,7 @@ export async function runFreshCutover(fresh, context, requestModel) {
   const code = await run('abort');
   if (code) return code;
   write(t('local_fresh_kept_legacy'));
+  for (const { show } of fresh.capture) show?.();
   if (fresh.optIn) {
     for (const { client } of fresh.capture) showCapture(client, { status: 'disabled' }, context);
     const prepared = await captureReady(fresh.root, fresh.capture, context, { handoffOnly: true });

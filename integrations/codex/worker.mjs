@@ -1,5 +1,5 @@
-import { recordLastCapture } from "./installed-state.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { recordLastCapture, recordUnread } from "./installed-state.mjs";
 import { randomBytes } from "node:crypto";
 import { completeHostedPauseRotation } from '../client/hosted-pause.mjs';
 import { transcriptDigest } from "./digest.mjs";
@@ -7,11 +7,14 @@ import { checkedPath } from "../client/private-state.mjs";
 import { stateLock } from "../client/state-lock.mjs";
 import { hash, planBatches } from "../client/common-profile.mjs";
 import { cursorPath, readCursor, publishCursor, initialCursor } from "./cursor.mjs";
-import { MAX_LINE, MAX_READ, verifyHeader, parseLine } from "./parser.mjs";
+import { MAX_LINE, MAX_READ, PARSER_REVISION, verifyHeader, parseLine } from "./parser.mjs";
 import { openSource, readBytes } from "./source.mjs";
 import { codexControl, startIfArmed } from "./tripwire.mjs";
 
 // Stubs only in CX-3. Installed transport enablement belongs to CX-4/LAC/CX-5.
+// The hook may consume an unread prefix before it freezes a worker range.
+const hookScan = new AsyncLocalStorage();
+export const withHookScan = (summary, work) => hookScan.run(summary, work);
 const WINDOW = MAX_READ - MAX_LINE - 1024; // header + anchor + boundary tail checks fit read budget
 const terminal = new Set(["complete", "duplicate", "empty"]);
 const closed = (x, allowed) =>
@@ -19,7 +22,7 @@ const closed = (x, allowed) =>
   typeof x === "object" &&
   !Array.isArray(x) &&
   Object.keys(x).every((k) => allowed.includes(k));
-const fileId = (stat, path) => hash(path, stat.dev, stat.ino);
+export const fileId = (stat, path) => hash(path, stat.dev, stat.ino);
 // What a hook sees of its file: no content.
 export async function seenSource(path) {
   const source = await openSource(path);
@@ -30,25 +33,17 @@ export async function seenSource(path) {
     await source.close();
   }
 }
-// Codex can run a program that Cairn is still checking. A boundary of that time carries this
-// token in place of the tripwire's. It holds for that program alone, once it has passed. To
-// every other program it is a broken tripwire, so nothing written before the next observation
-// is sent.
-export const armWhileChecked = (token, program) =>
-  hash("checking", token, program).slice(0, 32);
-// The program that a hook or worker serves. It has passed its first check.
-export const servedProgram = new AsyncLocalStorage();
-function passed(cursor, control) {
-  const program = servedProgram.getStore();
-  if (cursor && program && cursor.arm === armWhileChecked(control.arm, program))
-    cursor.arm = control.arm;
-}
 const wireBinding = (b) => ({
   projectId: b.projectId,
   sessionId: hash("wire-session-v1", "codex", b.sessionId),
 });
+export const bindingId = binding => hash(binding.targetId, binding.projectId, wireBinding(binding).sessionId);
 function account(s, records, start, end) {
   for (const r of records.filter((r) => r.start >= start && r.end <= end)) {
+    if (r.user) {
+      if (r.unread) s.suppressReplies = true;
+      else delete s.suppressReplies;
+    }
     if (r.message) {
       s.accepted += r.end - r.start;
       s.truncated += Number(r.truncated);
@@ -58,7 +53,12 @@ function account(s, records, start, end) {
   }
   s.offset = end;
 }
-function scan(bytes, start, binding, epoch, discard, discardReason) {
+export const stopped = cursor => cursor?.status === "unsupported_format" &&
+  (!cursor.parserRevision || cursor.parserRevision === PARSER_REVISION);
+
+// `frozen`: these bytes are a range that is being sent, perhaps begun by an earlier version.
+function scan(bytes, start, binding, { epoch, discard, discardReason, suppressReplies: suppress = false }, frozen = false) {
+  let messages = false, directEnd = start;
   const records = [];
   let at = 0;
   while (at < bytes.length) {
@@ -78,19 +78,37 @@ function scan(bytes, start, binding, epoch, discard, discardReason) {
       records.push({ start: start + at, end: start + end, reason: "oversized" });
       discard = nl < 0;
       discardReason = discard ? "oversized" : null;
-    } else
-      records.push(
-        parseLine(bytes.subarray(at, nl), {
+    } else {
+      let record, user = false;
+      try {
+        record = parseLine(bytes.subarray(at, nl), {
           sessionId: binding.sessionId,
           wireSessionId: wireBinding(binding).sessionId,
-          epoch,
-          start: start + at,
-          end: start + end,
-        }),
-      );
+          epoch, frozen, start: start + at, end: start + end,
+          onUser: unread => { user = true; suppress = unread; },
+        });
+      } catch (error) {
+        // Keep an already excluded prefix excluded across a parser update.
+        if (directEnd > start && error.message === "unsupported_format")
+          return { records, directEnd, stopped: true };
+        throw error;
+      }
+      // A later parser may understand this record. Keep it out of any
+      // replayable manifest, even when no message preceded it.
+      if (user) {
+        record.user = true;
+        if (suppress) record.unread = true;
+      }
+      if (record.unread && messages) break;
+      if (suppress && record.message) {
+        records.push({ start: record.start, end: record.end, reason: "non_conversation" });
+      } else records.push(record);
+      if (record.unread || suppress) directEnd = record.end;
+      if (records.at(-1).message) messages = true;
+    }
     at = end;
   }
-  return { records, end: start + at, discard, discardReason };
+  return { records, end: start + at, discard, discardReason, directEnd };
 }
 
 async function prepared(binding, options, action) {
@@ -120,15 +138,25 @@ async function prepared(binding, options, action) {
       const { launched } = options;
       if (launched) launched.entered = true;
       let s = await readCursor(cp, { recover: options.reset });
-      const control = await codexControl(root);
-      passed(s, control);
       let prior = s ? structuredClone(s) : null;
       const save = async () => {
         if (s.version === 1) return;
         await publishCursor(cp, s, prior);
         prior = structuredClone(s);
       };
-      const opaque = hash(targetId, projectId, wireBinding(binding).sessionId);
+      const stop = async () => {
+        s.status = "unsupported_format";
+        s.parserRevision = PARSER_REVISION;
+        await save();
+        return { status: s.status, state: s };
+      };
+      if (stopped(s) && (!options.reset || s.hookRefused)) return { status: s.status, state: s };
+      if (s?.parserRevision) {
+        delete s.parserRevision;
+        s.status = s.pending ? "pending" : "idle";
+      }
+      const control = await codexControl(root);
+      const opaque = bindingId(binding);
       if (
         options.byteEnd !== undefined &&
         (!Number.isSafeInteger(options.byteEnd) || options.byteEnd < 0)
@@ -143,7 +171,7 @@ async function prepared(binding, options, action) {
         return { status: "superseded", state: s };
       if (
         !options.reset &&
-        (["invalid_reply", "unsupported_format"].includes(s?.status) || (s?.status === "digest_key_reset" && !s.anchor))
+        (s?.status === "invalid_reply" || (s?.status === "digest_key_reset" && !s.anchor))
       )
         return { status: s.status, state: s };
       if (!options.reset && (control.paused || !control.valid))
@@ -179,6 +207,7 @@ async function prepared(binding, options, action) {
           const quotaRefusal = s.quotaRefusal;
           if (newEpoch) {
             s = initialCursor(opaque, id, control.generation, control.arm);
+            if (prior?.suppressReplies) s.suppressReplies = true;
             s.epoch = (prior?.epoch ?? randomBytes(6).readUIntBE(0, 6)) + 1;
           }
           s.skipped[reason] += size - s.offset;
@@ -250,8 +279,8 @@ async function prepared(binding, options, action) {
         const header = await readBytes(file, 0, Math.min(size, MAX_LINE));
         const nl = header.indexOf(10);
         if (nl < 0) {
-          if(size > MAX_LINE) { s.status = "unsupported_format"; await save(); }
-          return { status: size > MAX_LINE ? "unsupported_format" : "partial_tail", state: s };
+          if (size > MAX_LINE) return await stop();
+          return { status: "partial_tail", state: s };
         }
         try {
           verifyHeader(header.subarray(0, nl), sessionId, options);
@@ -261,11 +290,10 @@ async function prepared(binding, options, action) {
               return { status: "creator_unqualified", state: s };
             verifyHeader(header.subarray(0, nl), sessionId, { qualifiedCreatorVersion: error.version });
           } else {
-            if (s) {
-              s.status = "unsupported_format";
-              await save();
-            }
-            return { status: "unsupported_format", state: s };
+            if (error.formatProblem) return await stop();
+            s.status = "unsupported_format";
+            await save();
+            return { status: s.status, state: s };
           }
         }
 
@@ -289,7 +317,7 @@ async function prepared(binding, options, action) {
         if (s.pending) {
           bytes = await readBytes(file, s.pending.start, s.pending.end);
           if (digest(bytes) !== s.pending.digest) return await boundary("source_changed", true);
-          scanned = scan(bytes, s.pending.start, binding, s.epoch, s.discard, s.discardReason);
+          scanned = scan(bytes, s.pending.start, binding, s, true);
           // discard applies only at the pending start; acknowledgement stores its final value on
           // completion.
           batches = planBatches(
@@ -307,14 +335,36 @@ async function prepared(binding, options, action) {
           // Keep the end that this hook saw; its worker goes on from the frozen range.
           if (!action) await save();
         } else {
-          const start = s.offset;
+          let start = s.offset;
           bytes = await readBytes(file, start, Math.min(end, start + WINDOW));
           try {
-            scanned = scan(bytes, start, binding, s.epoch, s.discard, s.discardReason);
+            scanned = scan(bytes, start, binding, s);
           } catch {
-            s.status = "unsupported_format";
-            await save();
-            return { status: s.status, state: s };
+            return await stop();
+          }
+          if (scanned.directEnd > start) {
+            const through = scanned.directEnd;
+            const summary = options.summary ?? hookScan.getStore();
+            if (summary && scanned.records.some(r => r.unread && r.end <= through)) summary.unread = true;
+            account(s, scanned.records, start, through);
+            const anchorStart = Math.max(start, through - 256);
+            s.anchor = { start: anchorStart, end: through,
+              digest: digest(bytes.subarray(anchorStart - start, through - start)) };
+            s.discard = false;
+            s.discardReason = null;
+            s.status = "excluded";
+            if (scanned.stopped) return await stop();
+            scanned.records = scanned.records.filter(record => record.start >= through);
+            bytes = bytes.subarray(through - start);
+            start = through;
+            if (!scanned.records.length) {
+              await save();
+              // The hook only hands off pending.end. No range is frozen on
+              // disk when the next window begins exactly at this position.
+              if (!action && (summary?.unread || (start < end && bytes.length + through < end)))
+                return { status: "pending", state: { ...s, pending: { end: through } } };
+              return { status: s.status, state: s };
+            }
           }
           batches = planBatches(scanned.records, wireBinding(binding), s.epoch, start, scanned.end);
           if (!batches.length) {
@@ -359,9 +409,44 @@ async function prepared(binding, options, action) {
   );
 }
 
+// Hook privacy signals override even an existing, retryable format stop.
+// Never parse the transcript to establish this refusal.
+export async function stopCapture(binding, permanent) {
+  const { root, targetId, sessionId, projectId, path } = binding;
+  const cp = cursorPath(root, targetId, sessionId);
+  await checkedPath(root, { directory: true });
+  return stateLock(cp.replace(/\.json$/, ".lock"), async () => {
+    const previous = await readCursor(cp);
+    if (stopped(previous) && (!permanent || previous.hookRefused)) return;
+    let cursor = previous && { ...previous, version: 2 };
+    if (!cursor) {
+      const control = await codexControl(root);
+      const begin = file => initialCursor(bindingId(binding), file, control.generation, control.arm);
+      let file;
+      try { file = path ? await openSource(path) : undefined; }
+      catch (error) { if (error.code !== "ENOENT") throw error; }
+      if (!file) {
+        // The refusal also holds for a transcript that comes later.
+        if (!permanent) return;
+        cursor = begin(hash("no-transcript"));
+      } else try {
+        const stat = await file.stat();
+        cursor = begin(fileId(stat, path));
+        cursor.skipped.pause_boundary = cursor.offset = cursor.observedEnd = stat.size;
+        cursor.discard = stat.size > 0 && (await readBytes(file, stat.size - 1, stat.size))[0] !== 10;
+        cursor.discardReason = cursor.discard ? "pause_boundary" : null;
+      } finally { await file.close(); }
+    }
+    cursor.status = "unsupported_format";
+    if (permanent) { delete cursor.parserRevision; cursor.hookRefused = true; }
+    else cursor.parserRevision = PARSER_REVISION;
+    await publishCursor(cp, cursor, previous);
+  });
+}
+
 export const prepareCapture = (binding, options = {}) => prepared(binding, options);
 // SessionStart needs a pause boundary, not a transcript parse/history upload.
-export async function establishPauseBoundary(binding, { checking, ...options } = {}) {
+export async function establishPauseBoundary(binding, options = {}) {
   const cp = cursorPath(binding.root, binding.targetId, binding.sessionId);
   await checkedPath(binding.root, { directory: true });
   return stateLock(
@@ -369,36 +454,31 @@ export async function establishPauseBoundary(binding, { checking, ...options } =
     async () => {
       const control = await codexControl(binding.root),
         previous = await readCursor(cp);
-      passed(previous, control);
       if (
-        ["invalid_reply", "unsupported_format"].includes(previous?.status) ||
+        previous?.status === "invalid_reply" || stopped(previous) ||
         (previous?.status === "digest_key_reset" && !previous.anchor)
       )
         return { status: previous.status, state: previous };
       if (control.paused || !control.valid) return { status: "paused" };
-      const arm = checking ? armWhileChecked(control.arm, checking) : control.arm;
-      const opaque = hash(binding.targetId, binding.projectId, wireBinding(binding).sessionId);
+      const opaque = bindingId(binding);
       const changed = previous && previous.binding !== opaque;
       const migration = previous?.version === 1;
-      if (
-        !changed &&
-        !migration &&
-        previous &&
-        previous.generation === control.generation &&
-        previous.arm === arm
-      )
-        return { status: "context_unavailable" };
-      const digest = await transcriptDigest(binding);
       const source = await openSource(binding.path);
       try {
         const stat = await source.stat(),
           id = fileId(stat, binding.path);
+        if (!changed && !migration && previous?.generation === control.generation &&
+            previous.arm === control.arm && (previous.file === id || previous.pending))
+          return { status: "context_unavailable" };
+        const digest = await transcriptDigest(binding);
         const replaced =
           previous && (changed || migration || previous.file !== id || stat.size < previous.offset);
         const s =
           !previous || replaced
-            ? initialCursor(opaque, id, control.generation, arm)
+            ? initialCursor(opaque, id, control.generation, control.arm)
             : structuredClone(previous);
+        delete s.parserRevision;
+        if (previous?.suppressReplies) s.suppressReplies = true;
         if (replaced) s.epoch = previous.epoch + 1;
         const reason = changed
           ? "binding_changed"
@@ -411,7 +491,7 @@ export async function establishPauseBoundary(binding, { checking, ...options } =
         s.offset = stat.size;
         s.observedEnd = stat.size;
         s.generation = control.generation;
-        s.arm = arm;
+        s.arm = control.arm;
         s.pending = null;
         s.quotaRefusal = previous?.quotaRefusal ?? null;
         s.notBefore = 0;
@@ -474,7 +554,9 @@ export async function runWorker(
   const started = now();
   const deadlineMs = Math.min(options.deadlineMs ?? Infinity, performance.now() + overallMs);
   let lastCapture;
-  const readWindow = (byteEnd, launched) => prepared(binding, { ...options, byteEnd, launched, deadlineMs, hosted: mode === 'hosted' }, async ({ s, save, batches, records, bytes, stat, digest }) => {
+  const summary = { unread: options.unread === true };
+  const readWindow = (byteEnd, launched) => prepared(binding, { ...options, summary, byteEnd, launched, deadlineMs, hosted: mode === 'hosted' }, async ({ s, save, batches, records, bytes, stat, digest }) => {
+    if (records.some(r => r.message)) summary.messages = true;
     if (s.quotaRefusal && !s.quotaRefusal.latched) {
       try {
         const latch = await guard.refuse({ resetAt: s.quotaRefusal.resetAt });
@@ -734,6 +816,9 @@ export async function runWorker(
   }
   // Publish only after capture work and its locks finish. A failed diagnostic
   // write cannot hold up dispatch of any remaining batches.
+  // Only a run that got through to the end shows that everything can be read again.
+  if (mode === "hosted") await recordUnread(binding.root,
+    { unread: summary.unread, messages: summary.messages && ["idle", "excluded"].includes(result.status) }, now());
   if (lastCapture) await recordLastCapture(binding.root, lastCapture.at, lastCapture.count);
   return result;
 }

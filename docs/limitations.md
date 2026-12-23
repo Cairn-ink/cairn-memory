@@ -2262,6 +2262,28 @@ Unverified:
   interactive thread through another app-server client keeps that header; only a
   native `codex exec` ancestor is detected.
 
+## Codex format changes
+
+While a check is pending or cannot run, cloud saving continues for readable
+messages, unless a check on this computer has already found a changed format.
+Recall waits for the check to pass. A known format change blocks saving on
+unchecked copies too, until a copy passes its own check or Cairn is updated.
+If the update can read the new format, a chat with a recorded position catches
+up from there when you use it again. A chat opened during the block starts
+saving at its first hook after the update. The earlier text stays unsaved.
+Catch-up requires the same account, project and transcript file, and it cannot
+cross a pause or a new sign-in.
+
+A skipped record is lost. After a skipped user message, replies are lost too,
+until the next user message that Cairn can read. A conversation that stops at
+an unreadable record, or at a header that Cairn cannot read, can resume when an
+update reads it differently. Permanent stops from older releases, and a request
+in Codex's hook input to keep a conversation unsaved, remain in effect.
+
+Codex can continue a conversation in another transcript file. Text of the first
+file that was still waiting to be sent, for example because the network was
+down, is not sent afterwards.
+
 ## Codex new-session boundary (installer 0.5.3)
 
 A session's first Codex hook sets its pause boundary at the end of the rollout,
@@ -2315,8 +2337,8 @@ Limits:
 - The hook order comes from Codex source and synthetic tests. Hook delivery in
   a real TUI session on the app-server daemon was not observed. If
   `UserPromptSubmit` does not reach the runtime (hooks not yet trusted in
-  `/hooks`, an unqualified host, a busy lock), Stop sets the boundary and that
-  turn is skipped.
+  `/hooks`, a missing Codex parent, a busy lock), the first Stop that does sets
+  the boundary, and the turns before it are skipped.
 - Every tripwire re-arm costs each Codex session the text since its last hook.
   This includes a resume on an active control by the Claude plugin, which
   deletes the symlink. Codex's own `resume` leaves an active control alone.

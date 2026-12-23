@@ -1,3 +1,4 @@
+import { formatChanged, formatUnread } from '../runtime/integrations/codex/installed-state.mjs';
 // All user-facing installer text. Approved 0.5.0 copy with verified safety adjustments.
 import { DEFAULT_ENDPOINT, LOCAL_CAPTURE_FLAG } from './constants.mjs';
 import { shellArgument } from './output.mjs';
@@ -265,10 +266,27 @@ export const messages = {
       "  Recheck:\n" +
       "npx @cairn-ink/memory status --client codex"
   },
-  "codex_format_changed": {
-    "zh": "Codex {version} 改了對話格式，自動記憶先暫停，等 Cairn 更新後會恢復。",
-    "en": "Codex {version} changed its transcript format. Automatic memory is paused\n" +
-      "until Cairn is updated."
+  "codex_format_unchecked": {
+    "zh": "這個 Codex 版本（{version}）還沒檢查過，對話照常存。\n" +
+      "  重新檢查：\n" +
+      "npx @cairn-ink/memory status --client codex",
+    "en": "This Codex version ({version}) has not been checked yet. Conversations are saved as usual.\n" +
+      "  Check again:\n" +
+      "npx @cairn-ink/memory status --client codex"
+  },
+  "codex_format_changed": formatChanged,
+  "codex_format_unread": formatUnread,
+  "codex_stopped_current": {
+    "zh": "{count} 段對話停在讀不懂的地方，更新 Cairn 後會接著存。",
+    "en": "{count} conversations stopped where the format is unknown. They continue after an update of Cairn."
+  },
+  "codex_stopped_refused": {
+    "zh": "{count} 段對話不存：Codex 標了不要保存。",
+    "en": "{count} conversations are not saved: Codex marked them as not to be kept."
+  },
+  "codex_stopped_older": {
+    "zh": "{count} 段對話停在舊版 Cairn 讀不懂的地方，不會再接。新開的對話會正常存。",
+    "en": "{count} conversations stopped at a format that an older Cairn did not know. They do not continue. New conversations are saved as usual."
   },
   "codex_phase_failed": {
     "zh": "Codex 沒有安裝完成。",
@@ -1939,6 +1957,12 @@ Object.assign(messages, {
   "local_capture_setup_off": {"en": "{client}: conversation saving is OFF ({reason}).", "zh": "{client}：對話儲存已關閉（{reason}）。"},
   "local_capture_setup_waiting": {"en": "{client}: conversation saving is OFF ({reason}); saving starts automatically once background format qualification passes.", "zh": "{client}：對話儲存已關閉（{reason}）；背景格式驗證通過後會自動開始儲存。"},
   "local_capture_disable_interrupted": {"en": "{client} local capture: turning off was interrupted; run `npx @cairn-ink/memory config --local-capture off` again.", "zh": "{client} 本機擷取：關閉作業中斷；請再次執行 `npx @cairn-ink/memory config --local-capture off`。"},
+  "local_capture_codex_changed": formatChanged,
+  "local_capture_codex_unchecked": {"en": "This Codex version has not been checked yet. Conversations are saved as usual.", "zh": "這個 Codex 版本還沒檢查過，對話照常存。"},
+  "local_capture_codex_skips": formatUnread,
+  "local_capture_codex_format": {"en": "{count} conversations stopped where the format is unknown. They continue after an update of Cairn.", "zh": "{count} 段對話停在讀不懂的地方，更新 Cairn 後會接著存。"},
+  "local_capture_codex_refused": {"en": "{count} conversations are not saved: Codex marked them as not to be kept.", "zh": "{count} 段對話不存：Codex 標了不要保存。"},
+  "local_capture_codex_stopped": {"en": "{count} conversations stopped and do not continue. New conversations are saved as usual.", "zh": "{count} 段對話停住了，不會再接。新開的對話會正常存。"},
   "local_capture_status": {"en": "{client} local capture: {state} ({reason}). Raw cap: 200,000,000 bytes.", "zh": "{client} 本機擷取：{state}（{reason}）。Raw 上限：200,000,000 bytes。"},
   "local_capture_skipped_over_limit_records": {"en": "Over-limit records skipped: {count}.", "zh": "超過大小上限而略過的紀錄：{count} 筆。"},
   "local_capture_codex_macos": {"en": "Codex: automatic saving isn't supported on macOS yet; the memory tools work. To set up only Claude Code, run `npx @cairn-ink/memory setup --local --client claude`.", "zh": "Codex：macOS 目前還不支援自動保存，但記憶工具可以正常使用。若只要設定 Claude Code，請執行 `npx @cairn-ink/memory setup --local --client claude`。"},

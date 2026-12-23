@@ -1,8 +1,9 @@
-import { verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
+import { previousVersions } from './capture-codex-qualification.mjs';
+import { keyed, verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
 import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/planner.mjs';
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
-import { clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
+import { noteFormat, noteBlockCause, clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
 import { MAX_REDACTED_MESSAGE_UNITS, RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
   sourceSize, verifyCursorSource, anchor, sourceReason }
   from './capture-source.mjs';
@@ -36,18 +37,24 @@ async function captureMessage(message, selectedUnitBound) {
   return { id, role, occurredAtMs: occurredAt === null ? null : Date.parse(occurredAt), content: parts.join('') };
 }
 
-export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed }) {
+// `allowed` is asked before every record. `goesOn` reads more and is asked before every message.
+export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed, goesOn = allowed }) {
   const { client, namespace } = options.authority;
   const projectId = namespace.projectId || null;
   if (cursor.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
+  let unread = false, saved = false, ended = false;
   let selected, scan, scanEnd, advanced = false, cursorWriteFailed = false;
   // Inspected records without a message, after the cursor and not yet committed to it.
   let skipped = [];
   const position = () => skipped.at(-1) ?? cursor;
-  const save = async next => {
+  const after = selected => selected.user ? selected.unread === true : position().suppressReplies;
+  const save = async (next, suppress = next.suppressReplies) => {
+    if (suppress) next.suppressReplies = true;
+    else delete next.suppressReplies;
     validateCursor(next, identity, client);
     try { await writeCursor(identity, next); }
     catch (error) { cursorWriteFailed = true; throw error; }
+    if (!suppress) delete cursor.suppressReplies;
     Object.assign(cursor, next);
   };
   async function prove(records, end) {
@@ -64,7 +71,8 @@ export async function advanceCapture({ options, identity, context, opened, curso
     if (!skipped.length) return;
     const { offset, selection } = skipped.at(-1);
     const source = { ...cursor.source, anchor: await prove(skipped, offset) };
-    await save({ ...cursor, offset, source, selection });
+    await save({ ...cursor, offset, source, selection }, position().suppressReplies);
+    unread ||= skipped.some(record => record.unread);
     skipped = [];
     advanced = true;
   }
@@ -97,6 +105,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
         }
         if (next.done) {
           await commitSkipped();
+          ended = true;
           return { status: advanced ? 'progress' : 'ready' };
         }
         range = next.value;
@@ -104,10 +113,27 @@ export async function advanceCapture({ options, identity, context, opened, curso
       if (range.start !== position().offset) fault('source_changed');
       const binding = producerInput(options, identity, context, opened.source, range,
         pending ? pending.projection.messageOrdinal : cursor.issuedOrdinal + 1, position().selection);
-      selected = await prepareCaptureRecord(binding, producerOptions(identity, operation));
+      // Older pending messages committed the running version. Match the raw
+      // bytes before restoring the original batch and proving it again.
+      const restore = client === 'codex' && pending ? async (snapshot, raw) => {
+        const matches = () => keyed(identity.key, 'source', snapshot).update(raw).digest('hex') === pending.projection.sourceIdentity;
+        if (matches()) return;
+        for await (const version of previousVersions(options.config)) {
+          operation.check();
+          // This one can name the right version. Try again when it can be read.
+          if (version === undefined) fault('work_limit');
+          snapshot.formatAuthority.qualifiedCreatorVersion = version;
+          if (matches()) {
+            binding.formatAuthority = snapshot.formatAuthority;
+            return;
+          }
+        }
+        fault('source_changed');
+      } : undefined;
+      selected = await prepareCaptureRecord(binding, producerOptions(identity, operation), position().suppressReplies, restore);
       if (selected.disposition === 'excluded' && !pending) {
-        skipped.push({ binding, sourceIdentity: selected.sourceIdentity, offset: range.end,
-          selection: selectionAfter(client, position(), selected) });
+        skipped.push({ binding, unread: selected.unread, sourceIdentity: selected.sourceIdentity, offset: range.end,
+          suppressReplies: after(selected), selection: selectionAfter(client, position(), selected) });
         selected = undefined;
         if (skipped.length === GROUP.records || range.end - cursor.offset >= GROUP.bytes) await commitSkipped();
         continue;
@@ -124,7 +150,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
           try { await noteRecordLimitSkip(identity, cursor, range.end); }
           catch { /* A diagnostics write failure must not stop capture. */ }
         }
-        await save({ ...cursor, offset: range.end, pending: null, source, selection: selectionAfter(client, cursor, selected) });
+        await save({ ...cursor, offset: range.end, pending: null, source, selection: selectionAfter(client, cursor, selected) }, after(selected));
         selected = undefined;
         advanced = true;
         if (range.end - range.start > RECORD_LIMIT && range.end === scanEnd) {
@@ -141,7 +167,7 @@ export async function advanceCapture({ options, identity, context, opened, curso
       if (bytes.remaining < range.end - range.start + (client === 'codex' ? 65537 : 0) + 8192 ||
           operation.remaining() < 3000) return { status: 'waiting', reason: 'work_limit' };
       const { sessionId, messageId, projectId: _, occurredAt, ...projection } = batch.pending;
-      if (allowed && !await allowed()) return { status: 'disabled' };
+      if (goesOn && !await goesOn()) return { status: 'disabled' };
       const started = Math.max(Date.now(), pending?.lastAttemptAt ?? 0);
       await save({ ...cursor, issuedOrdinal: projection.messageOrdinal, pending: { projection,
         attempts: (pending?.attempts ?? 0) + 1, state: 'dispatched', lastAttemptAt: started, nextEligibleAt: started + 280000 } });
@@ -160,8 +186,8 @@ export async function advanceCapture({ options, identity, context, opened, curso
         return { status: 'waiting', reason: result.status };
       }
       const source = { ...cursor.source, anchor: await prove(record, range.end) };
-      await save({ ...cursor, source, offset: range.end, pending: null, selection: selectionAfter(client, cursor, selected) });
-      advanced = true;
+      await save({ ...cursor, source, offset: range.end, pending: null, selection: selectionAfter(client, cursor, selected) }, after(selected));
+      advanced = saved = true;
       await message.close();
       selected = undefined;
     }
@@ -183,9 +209,16 @@ export async function advanceCapture({ options, identity, context, opened, curso
     }
     if (['partial_record', 'cancelled', 'work_limit'].includes(reason)) return { status: 'waiting', reason };
     if (clearsOnce(reason)) await markClearOnceBlock(identity, cursor, reason);
+    if (client === 'codex' && reason === 'source_unavailable' && ['unsupported_format', 'raw_source_invalid'].includes(error.code))
+      await noteBlockCause(identity, cursor, reason);
     if (reasonsForCursor.has(reason)) await save({ ...cursor, blockedReason: reason, pending: cursor.pending &&
       { ...cursor.pending, state: cursor.pending.attempts ? 'blocked' : 'prepared' } });
     return { status: 'blocked', reason };
-  } finally { await selected?.message?.close(); await scan?.return(); }
+  } finally {
+    await selected?.message?.close();
+    await scan?.return();
+    // Only a run that got through to the end shows that everything can be read again.
+    if (client === 'codex' && (unread || saved && ended)) await noteFormat(options.directory, unread).catch(() => {});
+  }
 }
 const reasonsForCursor = new Set(['state_invalid', 'authority_changed', 'source_changed', 'source_unavailable', 'record_limit', 'capture_refused']);

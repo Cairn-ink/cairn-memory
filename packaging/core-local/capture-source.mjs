@@ -107,7 +107,7 @@ function memoryScratch(state) {
   };
 }
 
-export async function prepareCaptureRecord(input, options) {
+export async function prepareCaptureRecord(input, options, suppressReplies = false, restore) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
@@ -135,7 +135,7 @@ export async function prepareCaptureRecord(input, options) {
       if (byte !== 9 && byte !== 13 && byte !== 32) break;
       bodyEnd--;
     }
-    const policy = claude ? claudePolicy() : codexPolicy();
+    const policy = claude ? claudePolicy() : codexPolicy({ allowUnread: true, frozen: restore !== undefined });
     const selector = selection(owner, binding, state, policy);
     await selector.init();
     let result, view;
@@ -153,15 +153,19 @@ export async function prepareCaptureRecord(input, options) {
       result = { nextSelectionState: claude ? { ownSkillTurn: input.selectionState.ownSkillTurn } : {} };
     }
 
+    const transition = !claude && result.role === 'user' ? { user: true, ...(result.unread && { unread: true }) }
+      : result.unread ? { unread: true } : {};
+    if (suppressReplies && result.role === 'assistant') result.reason = 'non_conversation';
     const selectedUnits = view?.file.units;
     const overUnits = !overBytes && !result.reason && exceedsCaptureMessageLimit(selectedUnits);
     if (overBytes || overUnits || result.reason) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
       return { disposition: overBytes || overUnits ? 'over_limit' : 'excluded', sourceIdentity,
-        nextSelectionState: result.nextSelectionState };
+        nextSelectionState: result.nextSelectionState, ...transition };
     }
 
+    if (restore) await restore(binding, raw);
     // Feed the checked bytes to the normal producer so a transcript rewrite
     // between the two passes cannot spill an oversized message to disk.
     await owner.close();
@@ -171,7 +175,7 @@ export async function prepareCaptureRecord(input, options) {
       return { bytesRead: raw.copy(buffer, offset, start, start + size) };
     } };
     const selected = await prepareRawRecord({ ...input, source: snapshot }, options);
-    return { ...selected, selectedUnitBound: selectedUnits };
+    return { ...selected, ...transition, selectedUnitBound: selectedUnits };
   } finally {
     raw.fill(0);
     await owner.close();
