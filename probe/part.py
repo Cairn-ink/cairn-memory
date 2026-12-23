@@ -1,5 +1,5 @@
 # Takes only the Codex program out of a public archive, by byte ranges. Usage: part.py <url> <target file>
-import io, os, sys, zipfile, urllib.request
+import io, os, sys, time, zipfile, urllib.request
 UA = {'User-Agent': 'curl/8'}
 class Remote(io.RawIOBase):
     def __init__(s, url):
@@ -10,7 +10,14 @@ class Remote(io.RawIOBase):
     def seek(s, o, w=0): s.pos = o if w == 0 else s.pos + o if w == 1 else s.size + o; return s.pos
     def readinto(s, b):
         if s.pos >= s.size: return 0
-        e = min(s.pos + len(b), s.size) - 1; d = urllib.request.urlopen(urllib.request.Request(s.url, headers={**UA, 'Range': f'bytes={s.pos}-{e}'}), timeout=120).read(); b[:len(d)] = d; s.pos += len(d); return len(d)
+        e = min(s.pos + len(b), s.size) - 1
+        for left in (3, 2, 1, 0):
+            # A long download is cut off now and then.
+            try: d = urllib.request.urlopen(urllib.request.Request(s.url, headers={**UA, 'Range': f'bytes={s.pos}-{e}'}), timeout=120).read(); break
+            except Exception as error:
+                if not left: raise
+                print('again:', type(error).__name__); time.sleep(5)
+        b[:len(d)] = d; s.pos += len(d); return len(d)
 url, target = sys.argv[1:3]; z = zipfile.ZipFile(io.BufferedReader(Remote(url), 8 << 20))
 found = sorted((i for i in z.infolist() if 'codex' in i.filename.lower() and i.file_size > 20 << 20), key=lambda i: -i.file_size); print('inside', [(i.filename, i.file_size) for i in found[:6]])
 exact = [i for i in found if i.filename.rsplit('/', 1)[-1].lower() in ('codex', 'codex.exe')]; chosen = (exact or found)[0]
