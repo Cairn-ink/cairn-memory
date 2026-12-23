@@ -136,7 +136,7 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
   Codex，需要用同一個帳號再登入一次。
 - **Codex。** 自動記憶目前只支援 Linux 和 WSL，而且只有安裝器驗證過的 Codex
   版本會開啟，`npx @cairn-ink/memory status` 會顯示你的版本有沒有通過。在 macOS
-  上可以用記憶工具，但不會自動保存，也不會自動帶入記憶。`codex exec`
+  上只支援記憶工具，不會自動保存，也不會自動帶入記憶。`codex exec`
   這類自動執行的工作預設不會保存，要另外開啟。
 
 在工作對話上開啟之前，請先讀
