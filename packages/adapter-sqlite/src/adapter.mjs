@@ -29,7 +29,7 @@ import { clearCardPlacement } from "./topic-card-placement.mjs";
 import { createTopicStore } from "./topics.mjs";
 
 /** @import { CallOptions, ContextReadSet, Scope } from "@cairn-ink/core/ports" */
-/** @import { Connection } from "./storage-values.mjs" */
+/** @import { Connection, Port } from "./storage-values.mjs" */
 /** @typedef {{ now?: () => number, monotonicMs?: () => number, legacyInspectPlacements?: boolean,
  * capabilities?: { contextRead?: boolean, contextRawRead?: boolean, placement?: boolean, documentCards?: boolean,
  * supersession?: boolean, conflictEdges?: boolean, semanticRetrieval?: boolean } } & import("./topics.mjs").TopicOptions & import("./migrate/capture-controls.mjs").CaptureOptions} Options */
@@ -87,7 +87,13 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale",
       ...(supportsCardVectors ? /** @type {const} */ (["putEmbedding"]) : [])]) : undefined;
   const loadCards = documentCards && cards.visibilityInputs;
-  const cardVector = supportsCardVectors && flags.contextRead && loadCards ? createContextCardVector(port, loadCards, monotonicMs) : undefined;
+  // A write that reads the stored card vectors gets them after the check that it owes.
+  /** @type {Port} */
+  const vectorPort = (tx, owner, options, body) => port(tx, owner, options, db => {
+    index.settleHiding(db, tx);
+    return body(db);
+  });
+  const cardVector = supportsCardVectors && flags.contextRead && loadCards ? createContextCardVector(vectorPort, loadCards, monotonicMs) : undefined;
   const placement = flags.placement ? handleWriteRejections(createTopicStore(port, index, visibility, now ?? Date.now, topicOptions,
     controls !== undefined, flags.documentCards ? cardVisibility : undefined),
     ["applyRegroup", "applyPlacement", "markFailed", "dropMemory", "applyCardPlacement", "markCardsFailed", "dropCard"]) : undefined;

@@ -275,7 +275,7 @@ export function createMemoryStore(port, hashSession, index, receiptReadSafety, s
         const candidates = exactCandidates(db, scope, true)(textHash, legacyHash);
         if (candidates.some(other => other.row.id !== id && !policy.hides(other))) throw new CoreError("memory_conflict");
         // The rules about the old text hide the pages of this memory only while it still has that text.
-        index.settleHiding(db);
+        index.settleHiding(db, tx);
         const revision = row.revision + 1;
         const textVersions = recordTextReplacement(db, tx, entry, policy.facts);
         const withdrawnRawSpans = evidence === null ? entry.withdrawnRawSpans : undefined;

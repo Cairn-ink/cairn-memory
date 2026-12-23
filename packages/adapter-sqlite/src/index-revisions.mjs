@@ -31,8 +31,8 @@ export function createIndexRevisions(uow, port) {
   function settleHiding(db, run) {
     const hiding = run?.hiding;
     if (!hiding) return;
-    delete run.hiding;
     hiding.check(db, hiding.textScopes);
+    delete run.hiding;
   }
 
   /** @param {Tx} tx */
@@ -100,10 +100,11 @@ export function createIndexRevisions(uow, port) {
       else check(db, textScopes);
     },
 
-    /** For a change that shows again what an earlier step of the write hid: the check runs before it.
-     * @param {Connection} db */
-    settleHiding(db) {
-      settleHiding(db, writing);
+    /** The check runs before a change that shows again what an earlier step of the write hid, and before the write reads
+     * the stored vectors itself.
+     * @param {Connection} db @param {Tx} tx */
+    settleHiding(db, tx) {
+      settleHiding(db, runs.get(tx));
     },
 
     /** Ordinary index mutations share one advance per unit of work.

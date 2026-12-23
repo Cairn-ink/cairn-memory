@@ -673,6 +673,45 @@ test("one check in a write: a text is forgotten in each of two namespaces", asyn
   assert.deepEqual(await f.stored(), ["harbour", "project:lantern"]);
 });
 
+/** Forgets a text. @param {Awaited<ReturnType<typeof open>>} f @param {import("@cairn-ink/core/ports").Tx} tx @param {string} content */
+async function forgetText({ storage, personal }, tx, content) {
+  const fact = { ...personal, actionId: `forget ${content}`, kind: "text", origin: "forget", mode: "exact",
+    text: { digests: await allDigests(content), keyId: null } };
+  await storage.suppressions.writeFact(tx, fact, sha256(factIncarnationBody(fact)));
+}
+/** Whether the write itself still finds a stored vector. @param {Awaited<ReturnType<typeof open>>} f @param {import("@cairn-ink/core/ports").Tx} tx */
+const findsVector = ({ storage, personal }, tx) => storage.contextRead.cardVectorsStored(tx,
+  { owner, namespaces: [personal.namespace], accessGenerations: [1] }, {});
+
+test("a write that looks at the stored vectors checks them first, and once more after its next forget", async t => {
+  const f = await open(t);
+  const page = (id, body) => ({ id, scope: f.personal, origin: "manual", sourceMessage: null, body });
+  await f.put(page("lantern", text));
+  const run = await statements(() => f.storage.uow.run(owner, { pauseLock: true }, async tx => {
+    await forgetText(f, tx, text);
+    assert.equal(await findsVector(f, tx), false);
+    await f.storage.documentCards.put(tx, f.personal, { title: "Notes", contentHash: "hash-harbour", date: null, sourceMemories: [],
+      sentences: [], stale: [], ...page("harbour", other) }, { model: "model", vector });
+    assert.equal(await findsVector(f, tx), true);
+    await forgetText(f, tx, other);
+  }));
+  assert.equal(run.filter(sql => fullCheck.test(sql)).length, 2);
+  assert.deepEqual(await f.stored(), []);
+});
+
+test("a write whose check fails is rolled back, also when only a look at the vectors saw the failure", async t => {
+  const f = await open(t);
+  await f.put({ id: "lantern", scope: f.personal, origin: "manual", sourceMessage: null, body: text });
+  await f.access(db => db.prepare(`CREATE TRIGGER stuck BEFORE DELETE ON cairn_document_card_vectors
+    BEGIN SELECT RAISE(ABORT, 'stuck'); END`).run());
+  await assert.rejects(f.storage.uow.run(owner, { pauseLock: true }, async tx => {
+    await forgetText(f, tx, text);
+    await assert.rejects(findsVector(f, tx));
+  }));
+  assert.equal(await f.access(db => db.prepare("SELECT count(*) AS facts FROM cairn_suppression_facts").get()?.facts), 0);
+  assert.deepEqual(await f.stored(), ["lantern"]);
+});
+
 test("a write that fails leaves no check to the next one", async t => {
   const f = await open(t);
   await f.archive("s", "m", text);
