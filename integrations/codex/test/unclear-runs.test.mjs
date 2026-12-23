@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
@@ -97,6 +97,9 @@ test('a hook counts only a conversation that it would have saved',{timeout:20000
   await setPaused(root,false);
   // Whoever saves runs by programs too loses nothing.
   await privateWrite(installation,JSON.stringify({...config,captureExec:true}));
-  await (await conversation('dddddddd','cli'))('Stop',unclear);
+  const fourth=await conversation('dddddddd','cli');
+  await fourth('UserPromptSubmit',unclear);
+  await appendFile(join(path,'dddddddd.jsonl'),item('Another synthetic question').replaceAll(session,'dddddddd'+session.slice(8)));
+  await fourth('Stop',unclear);
   assert.equal(launched.length,1);assert.equal(await count(),2);
 });

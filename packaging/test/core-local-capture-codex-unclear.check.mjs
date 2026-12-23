@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
@@ -36,7 +36,9 @@ async function installedHook(t) {
   const sourceRoot = join(f.home, 'sources'), support = join(f.home, 'support');
   const usageRoot = join(f.root, 'usage'), clientConfigPath = join(f.home, 'hooks.json');
   for (const dir of [dirname(installationDirectory), sourceRoot, support, usageRoot]) mkdirSync(dir, { mode: 0o700 });
-  const config = join(support, 'installation.json'), binaryPath = realpathSync('/bin/sh');
+  const config = join(support, 'installation.json'), binaryPath = join(support, 'codex');
+  // The hook refuses a program that somebody else could change.
+  copyFileSync('/bin/sh', binaryPath);
   writeFileSync(config, '{}\n', { mode: 0o600 });
   writeFileSync(clientConfigPath, '{}\n', { mode: 0o600 });
   const host = { binaryPath, kind: 'cli', identity: await reader.binaryIdentity(binaryPath) };
