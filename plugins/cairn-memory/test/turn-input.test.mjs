@@ -289,25 +289,29 @@ test('the first line of the ending turn is told by its prompt', () => {
   const at = (prompt, ...records) => nextTurn(Buffer.from(jsonl(records)), prompt);
   const own = user('mine', { promptId: 'synthetic-mine' }), next = user('next', { promptId: 'synthetic-next' });
   const length = Buffer.byteLength(jsonl([own]));
+  // A line that names no prompt may be one of this turn.
   assert.deepEqual([at('synthetic-mine', own), at('synthetic-mine', own, next), at(undefined, own, next), at('synthetic-mine', user('older'))],
-    [undefined, length, 0, 0]);
+    [undefined, length, 0, undefined]);
 });
 
 test('the answer is recognised by its hash only when it is the last thing said', () => {
   const said = (text, id = 'synthetic-answer', extra) => ({ type: 'assistant', message: { id, content: [{ type: 'text', text }] }, ...extra });
-  const ends = (records, text = 'Synthetic answer') => endsWithAnswer(Buffer.from(jsonl(records)), answerHash(text));
+  const q = user('q', { promptId: 'synthetic-prompt' }), before = user('q', { promptId: 'synthetic-before' });
+  const ends = (records, text = 'Synthetic answer') => endsWithAnswer(Buffer.from(jsonl(records)), answerHash(text), 'synthetic-prompt');
   assert.equal(answerHash('  '), undefined); assert.equal(answerHash(undefined), undefined); assert.equal(answerHash({}), undefined);
-  assert.equal(ends([user('q'), said(' Synthetic answer\n')]), true);
-  assert.equal(ends([user('q'), said('Synthetic answer'), { type: 'system', subtype: 'turn_duration' }, { type: 'attachment' }]), true);
-  assert.equal(ends([user('q'), said('one'), said('two')], 'one\ntwo'), true);
-  assert.equal(ends([user('q'), said('one', 'a'), said('two', 'b')], 'one\ntwo'), false);
-  assert.equal(ends([user('q'), said('Synthetic answer'), user('q2')]), false, 'the turn before');
-  assert.equal(ends([user('q'), said('Synthetic answer'), { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }]), false, 'a comment before a tool');
-  assert.equal(ends([user('q'), said('Synthetic answer'), said('side', 's', { isSidechain: true })]), true);
+  assert.equal(ends([q, said(' Synthetic answer\n')]), true);
+  assert.equal(ends([q, said('Synthetic answer'), { type: 'system', subtype: 'turn_duration' }, { type: 'attachment' }]), true);
+  assert.equal(ends([q, said('one'), said('two')], 'one\ntwo'), true);
+  assert.equal(ends([q, said('one', 'a'), said('two', 'b')], 'one\ntwo'), false);
+  assert.equal(ends([before, said('Synthetic answer'), q]), false, 'the turn before');
+  assert.equal(ends([before, said('Synthetic answer')]), false, 'the same words in the turn before');
+  assert.equal(ends([q, said('Synthetic answer'), { type: 'user', message: { content: [{ type: 'tool_result', content: 'x' }] } }]), false, 'a comment before a tool');
+  assert.equal(ends([q, said('Synthetic answer'), said('side', 's', { isSidechain: true })]), true);
   assert.equal(ends([]), false);
-  const half = Buffer.from(jsonl([user('q'), said('Synthetic answer')]));
-  assert.equal(endsWithAnswer(half.subarray(0, -5), answerHash('Synthetic answer')), false, 'half a line');
-  assert.equal(endsWithAnswer(half.subarray(20), answerHash('Synthetic answer')), true, 'a cut-off beginning');
+  assert.equal(ends([user('q'), said('Synthetic answer')]), undefined, 'nothing tells whose answer it is');
+  const half = Buffer.from(jsonl([q, said('Synthetic answer')]));
+  assert.equal(endsWithAnswer(half.subarray(0, -5), answerHash('Synthetic answer'), 'synthetic-prompt'), false, 'half a line');
+  assert.equal(endsWithAnswer(half.subarray(20), answerHash('Synthetic answer'), 'synthetic-prompt'), undefined, 'a cut-off beginning');
 });
 
 test('whether the assistant ended the turn', () => {
