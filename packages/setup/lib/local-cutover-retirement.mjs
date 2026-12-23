@@ -47,7 +47,7 @@ export async function readActivation(maintenance, cutover) {
   const text = await privateRead(pathFor(maintenance), { missing: true });
   if (text === undefined) return null;
   const value = parseStrictJSON(text);
-  if (Object.keys(value ?? {}).length !== 5 || value.version !== 1 ||
+  if (Object.keys(value ?? {}).length !== (value?.automatic === true && value.phase !== 'active' ? 6 : 5) || value.version !== 1 ||
       value.attempt !== cutover.attemptId || !phases.includes(value.phase) ||
       !/^\d+:\d+$/u.test(value.source ?? '') ||
       (value.phase === 'staging' ? value.target !== null : !/^\d+:\d+$/u.test(value.target ?? ''))) {
@@ -60,9 +60,10 @@ async function save(maintenance, receipt) {
   await privateWrite(pathFor(maintenance), JSON.stringify(receipt) + '\n');
 }
 
-export async function beginActivation(maintenance, cutover) {
+export async function beginActivation(maintenance, cutover, automatic) {
   const file = pinColdFile(cutover.sourcePath);
   const receipt = { version: 1, attempt: cutover.attemptId, phase: 'staging', source: inode(file.stat), target: null };
+  if (automatic) receipt.automatic = true;
   await save(maintenance, receipt);
   return receipt;
 }
@@ -70,13 +71,13 @@ export async function beginActivation(maintenance, cutover) {
 const cacheSuffixes = ['.raw-search', '.context-read-v1.sqlite', '.context-read-product-v1.1.sqlite'];
 const companions = ['', '-wal', '-shm', '-journal'];
 
-async function legacySiblingEntries(source) {
+async function legacySiblingEntries(source, requireAbsent = false) {
   const parent = dirname(source), device = assertPrivateDirectory(parent).dev;
   const files = [], directories = [];
   async function collect(path, allowDirectory) {
     const info = entry(path);
     if (!info) return;
-    if (info.dev !== device) throw refuse('cutover_unsafe_artifact');
+    if (requireAbsent || info.dev !== device) throw refuse('cutover_unsafe_artifact');
     if (allowDirectory && info.isDirectory()) {
       assertPrivateDirectory(path);
       for (const name of await privateList(path)) await collect(join(path, name), true);
@@ -100,6 +101,12 @@ async function legacySiblingEntries(source) {
     }
   }
   return { files, directories };
+}
+
+// Use the retirement inventory itself, including private creation stages.
+// Reject a cache directory at its root, without descending into it.
+export async function assertNoLegacySiblings(source) {
+  if (entry(dirname(source))) await legacySiblingEntries(source, true);
 }
 
 async function removeLegacySiblings(source) {
@@ -153,10 +160,14 @@ const assertCompanionsClosed = path => {
 };
 
 export async function retireLegacy({ maintenance, cutover, receipt, targetIdentity, drain, reattest,
-  proveRetired, onCheckpoint }) {
+  proveRetired, onCheckpoint, fresh, beforeSeal }) {
   const source = cutover.sourcePath, retired = retiredFor(cutover), parent = dirname(source);
   if (basename(source).startsWith('.cairn-retired-')) throw refuse('cutover_unsafe_path');
   const advance = async (phase, state) => {
+    if (phase === 'sealed') {
+      if (fresh) await assertNoLegacySiblings(source);
+      await beforeSeal?.();
+    }
     // The daemon requires exactly five activation fields. Keep the marker
     // identity separately from the original SQLite inode in receipt.source.
     if (phase === 'active') {
@@ -165,6 +176,7 @@ export async function retireLegacy({ maintenance, cutover, receipt, targetIdenti
       const bytes = JSON.stringify({ attempt: cutover.attemptId, marker: inode(privateFile(source)) }) + '\n';
       if (!entry(path)) await privateWrite(path, bytes, { exclusive: true });
       if (await privateRead(path) !== bytes) throw refuse('cutover_activation_changed');
+      delete receipt.automatic;
     }
     receipt.phase = phase;
     await save(maintenance, receipt);
@@ -178,13 +190,13 @@ export async function retireLegacy({ maintenance, cutover, receipt, targetIdenti
   const exclusion = localCutoverExclusion();
   if (exclusion.retireLegacy) {
     await exclusion.retireLegacy({ source, retired, tombstone, receipt, drain, proveRetired,
-      assertTombstone, assertSiblings: () => legacySiblingEntries(source), state: fenceState, syncDirectory, advance,
+      assertTombstone, assertSiblings: () => legacySiblingEntries(source, fresh), state: fenceState, syncDirectory, advance,
       notify: state => onCheckpoint(state, structuredClone(cutover)) });
   } else {
     await retireWithExchange();
   }
   if (receipt.phase === 'sealed') {
-    await removeLegacySiblings(source);
+    if (!fresh) await removeLegacySiblings(source);
     await onCheckpoint('activation-caches-removed', structuredClone(cutover));
   }
   assertCompanionsClosed(source);
@@ -210,7 +222,7 @@ export async function retireLegacy({ maintenance, cutover, receipt, targetIdenti
       // all such handles closed and that the bytes still match the backup.
       await withColdStoreLease(retired, async assertLease => {
         await proveRetired(retired, assertLease);
-        await legacySiblingEntries(source);
+        await legacySiblingEntries(source, fresh);
         await syncDirectory(parent);
         await advance('sealed', 'activation-legacy-sealed');
       });

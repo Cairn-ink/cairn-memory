@@ -97,7 +97,8 @@ globalThis.fetch = async () => {
   const entry = published ? publishedEntry(f, version) : installer;
   const args = capture ? setup : [...setup, '--no-capture'];
   assertFixtureClients(f.env, f.parent);
-  const initial = launch(f, entry, [...args, '--lang', language], { preload: f.preload });
+  const initialEntry = entry === installer ? fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url)) : entry;
+  const initial = launch(f, initialEntry, [...args, '--lang', language], { preload: f.preload });
   assert.equal(initial.status, 0, initial.stdout + initial.stderr);
   if (language === 'en') assert.match(initial.stdout, localSetupDone);
   f.initialOutput = initial.stdout;
@@ -170,7 +171,7 @@ for (const version of ['0.7.0', '0.7.1', '0.7.2']) {
   test(`second setup verifies a fresh published ${version} home until explicit confirmation`, linux,
     t => assertCutover(t, version, { published: true }));
 }
-test('second setup verifies a fresh home from the running installer until explicit confirmation', linux,
+test('second setup verifies a legacy home from the running installer until explicit confirmation', linux,
   t => assertCutover(t, currentVersion));
 
 test('cutover admits its future package version alongside the literal published versions', async t => {
@@ -192,7 +193,7 @@ for (const [language, legacy, upgraded] of [
   ['en', 'The installed local engine', 'After you confirm the cutover'],
   ['zh', '目前安裝的本機引擎', '確認切換後，新版的本機引擎'],
 ]) {
-  test(`fresh setup and first capture opt-in describe installed legacy behavior first in ${language}`, linux, async t => {
+  test(`legacy setup and first capture opt-in describe installed legacy behavior first in ${language}`, linux, async t => {
     const f = await freshHome(t, currentVersion, { capture: false, language });
     const capture = launch(f, installer, ['config', '--local-capture', 'on', '--lang', language], { preload: f.preload });
     assert.equal(capture.status, 0, capture.stdout + capture.stderr);

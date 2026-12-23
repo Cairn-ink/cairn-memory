@@ -4,11 +4,11 @@
     "name": "cairn-memory-core-local-candidate",
     "version": "0.0.0"
   },
-  "engineId": "core-local-v1-cb954899436533b37e26153c9ed3765f266099672e76fc4630d11cd92dd16624",
+  "engineId": "core-local-v1-3c84ef3dc9924a51cae91e8f78d322e004ce9edcad252c68ea0953d16e24323b",
   "archive": {
     "filename": "cairn-memory-core-local-candidate-0.0.0.tgz",
-    "bytes": 3118267,
-    "sha256": "b3b184905d44e724d3cc2eef45325b6a1df6e9c6809db2d934783e9c6d6ffe40"
+    "bytes": 3118442,
+    "sha256": "974f82c4493a9aac397a9bae10d058ae6480811a51ecc5898a8b6db5f0c1caab"
   },
   "files": {
     "LICENSE": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
@@ -211,10 +211,10 @@
     "packaging/core-local/capture-cli.mjs": "fe069f99a4ba2d75d6e762ae0f332ba461a04b93ed8134eaef2156c24bba4b0a",
     "packaging/core-local/capture-codex-qualification.mjs": "4b1c6f4400a5be51f21ec5bad10a52346b5e4118eb2f698a3aacfe5ad8215799",
     "packaging/core-local/capture-dispatch.mjs": "7cec9b1b447945d2d65f39e32a433b7edeed957f6e8ca9a3dd8ba1201647f0e9",
-    "packaging/core-local/capture-hook.mjs": "50834c4db4112aa1a6b24cac4cef42f2d33e418da20fa24fe08658f3015a0430",
+    "packaging/core-local/capture-hook.mjs": "396dcee1531e8ecffa5b5577d72a4ab46847464e1c057cde9fac6981139af6d0",
     "packaging/core-local/capture-input.mjs": "25ba8e79874da395a8cd2dadaa19939359adb9aebd226a0988c137f2a29308d7",
     "packaging/core-local/capture-lock.mjs": "3bb798d7cf56f49792a510136f982df675e7251fccbb24829125a6403386cba3",
-    "packaging/core-local/capture-progress.mjs": "98a59af351ff091a312309c5aa4e823d1f1cebf93496ac948d1e5c9666b98c0e",
+    "packaging/core-local/capture-progress.mjs": "e734f8455f7fe58d1d35aa2a0b4a0d7aaf1961572f3cab466362791ed2d272d0",
     "packaging/core-local/capture-slot.mjs": "6457af563aa8583557635ae9e225a4f32df4f91c38aabb0921231f9b9f8653fd",
     "packaging/core-local/capture-source.mjs": "5e43610e6e16cf27d3f4bbd7a8903c09a9f2965463ad3cb47c04b4e2360bb421",
     "packaging/core-local/capture-start.mjs": "6132612484f61b54be6cf90e23406bb0323d7a8ec0e7326c09c8ebcc2fc1b58d",

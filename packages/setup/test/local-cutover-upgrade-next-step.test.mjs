@@ -15,6 +15,7 @@ import { confirm, installer, launch, legacyFixture, linux, operator, setup } fro
 
 const en = translator('en'), zh = translator('zh');
 const paused = 'Local cutover paused. Close local Cairn sessions, then retry.';
+const legacyEntry = fileURLToPath(new URL('./legacy-setup.mjs', import.meta.url));
 const setupAgain = 'npx @cairn-ink/memory setup --local';
 const lines = output => output.trimEnd().split('\n');
 
@@ -126,9 +127,9 @@ test('confirm with no prepared upgrade says to run setup --local instead of the 
   assert.equal(JSON.stringify(await readDescriptor(fixture.root)), before);
 });
 
-test('confirm after a fresh --no-capture setup, before any store exists, says nothing is prepared', linux, async t => {
+test('confirm after a legacy --no-capture setup, before any store exists, says nothing is prepared', linux, async t => {
   const f = freshHome(t);
-  operator(f, [...setup, '--no-capture'], { preload: f.preload });
+  operator(f, [...setup, '--no-capture'], { entry: legacyEntry, preload: f.preload });
   const output = operator(f, confirm, { code: 2, preload: f.preload });
   assert.deepEqual(lines(output).slice(-1), [en('local_cutover_not_prepared')], output);
   assert.ok(!output.includes(paused), output);
@@ -170,9 +171,9 @@ test('a 0.6.6 install set up with --client keeps the Chinese setup-again line', 
   assert.deepEqual(lines(result.stdout).slice(-2), [zh('local_next_finish_upgrade'), setupAgain], result.stdout);
 });
 
-test('a fresh setup --local says to run it again, and the second run prepares the upgrade', linux, async t => {
+test('a legacy setup --local says to run it again, and the second run prepares the upgrade', linux, async t => {
   const f = freshHome(t);
-  const first = operator(f, setup, { preload: f.preload });
+  const first = operator(f, setup, { entry: legacyEntry, preload: f.preload });
   assert.ok(first.includes(en('local_done')), first);
   assert.deepEqual(lines(first).slice(-2), [en('local_next_finish_upgrade'), setupAgain], first);
   assert.ok(!first.includes('Next: reopen'), first);

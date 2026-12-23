@@ -353,8 +353,14 @@ async function qualifyArmedRepairAndReattach(baseline, candidate, testClients) {
       return header + output.slice(prefix.length);
     });
   };
-  assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_privacy'), 'candidate'),
-    withoutDisclosure(results[0], published0611Disclosure, 'published 0.6.11'));
+  const expected = withoutDisclosure(results[0], published0611Disclosure, 'published 0.6.11');
+  // Only 0.6.11 advises deleting data during detach. Pin both positions in row 7.
+  const advice = 'Memory data is kept. You may delete it when you no longer need it.';
+  const detach = expected[6].split('\n');
+  assert.deepEqual(detach.splice(10, 1), [advice]);
+  assert.deepEqual(detach.splice(2, 1), [advice]);
+  expected[6] = detach.join('\n');
+  assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_privacy'), 'candidate'), expected);
   console.log('Published and upgraded armed repair match output and exits for dry run, healthy repair, Codex format change, missing hooks and a damaged generation. Native commands, unrelated settings, and bindings were verified for both clients.');
   console.log('After complete detach, installed setup reattached both clients to the same inode and activation receipt. Capture archived a new turn and the daemon served the retained Memory. The retired source stayed a tombstone.');
 }

@@ -9,6 +9,15 @@ else if (setupTestGroup === 'source') {
   await import('./handoff-helper.test.mjs');
 }
 else {
+  await import('./local-launcher.test.mjs');
+  await import('./local-fresh-cutover.test.mjs');
+  await import('./codex-capture-status.test.mjs');
+  await import('./embedding-budget-notice.test.mjs');
+  await import('./local-core-check-config.test.mjs');
+  await import('./local-descriptor-v2.test.mjs');
+  await import('./local-provider-consent-background.test.mjs');
+  await import('./local-provider-disclosure.test.mjs');
+  await import('./release-public-text.test.mjs');
   await import('./local-mode.test.mjs');
   await import('./local-capture.test.mjs');
   await import('./local-cloud-unchanged.test.mjs');

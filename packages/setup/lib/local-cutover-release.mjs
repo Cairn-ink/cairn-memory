@@ -9,8 +9,9 @@ import { captureTargetFor } from './local-cutover-journal.mjs';
 import { cutoverRefusal as refuse, withColdStoreLease } from './local-cutover-lease.mjs';
 import { maintenanceFor, removeActivationBackup } from './local-cutover-reclaim.mjs';
 import { beginActivation, retireLegacy } from './local-cutover-retirement.mjs';
-import { canonicalPath, parseStrictJSON, readDescriptor, requireLocalLock, sameVector, withLocalLock } from './local-descriptor.mjs';
+import { canonicalPath, descriptorContents, parseStrictJSON, readDescriptor, writeDescriptor, requireLocalLock, sameVector, withLocalLock } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
+import { checkLauncher, ensureLauncher } from './local-launcher.mjs';
 import { SetupError } from './errors.mjs';
 
 const { checkedPath, privateRead, privateRemove, privateWrite, syncDirectory } = await cutoverImport('state');
@@ -24,7 +25,11 @@ export function activationVector(descriptor, target, engineId = descriptor.migra
 }
 
 export async function checkActivationClients({ root, descriptor, env, context, target, resume = false, rollback = false }) {
-  const { runClaude, inspection, write, t } = context ?? {};
+  const { runClaude, inspection, t } = context ?? {};
+  // Candidate commands would be stale after auto-abort. Keep the consent
+  // writer live and suppress only the provisional registration snippets.
+  const quiet = () => {};
+  const write = context?.freshCutover && target && !rollback ? Object.assign(quiet, { literal: quiet }) : context?.write;
   if (typeof write !== 'function' || typeof t !== 'function') throw refuse('cutover_arguments');
   const clients = [];
   for (const [name, record] of Object.entries(descriptor.clients)) {
@@ -52,6 +57,7 @@ export async function checkActivationClients({ root, descriptor, env, context, t
     if (entry?.enabled === false) throw refuse('cutover_client_changed');
     const observed = observedVector(root, entry, true);
     const installed = resume && sameVector(observed, desired);
+    if (!entry && !resume) throw Object.assign(refuse('cutover_client_changed'), { missingClient: name });
     if (!installed && !sameVector(observed, previous) && !(resume && !entry)) throw refuse('cutover_client_changed');
     clients.push({ name, installed, register });
   }
@@ -84,7 +90,8 @@ export async function chooseProviderConsent(root, descriptor, context, requestMo
   const { recordConsent } = await activationModelConfigured(root, descriptor, context.env, requestModel);
   if (!recordConsent) return 0;
   const { write, t, prompt, interactive, agreeCardEmbeddings } = context;
-  showProviderDisclosure(context, true);
+  if (context.freshPrivacyShown) write(t('local_provider_consent_v2'));
+  else showProviderDisclosure(context, true);
   if (agreeCardEmbeddings) return 2;
   if (!interactive) {
     (write.literal ?? write)(t('local_provider_agree_hint'));
@@ -102,7 +109,7 @@ export async function showProviderAgreementAfterUpgrade(root, descriptor, contex
   }
 }
 
-export async function recordProviderConsent(root, descriptor, { write, t }, requestedVersion = 2) {
+export async function recordProviderConsent(root, descriptor, { write, t, freshPrivacyShown }, requestedVersion = 2) {
   requireLocalLock(root);
   const path = providerConsentPath(root, descriptor);
   const version = await readProviderConsentVersion(root, descriptor);
@@ -114,7 +121,7 @@ export async function recordProviderConsent(root, descriptor, { write, t }, requ
     }
   } });
   if (await readProviderConsentVersion(root, descriptor) !== requestedVersion) throw refuse('cutover_model_configured');
-  write(t('local_provider_restart'));
+  if (!freshPrivacyShown) write(t('local_provider_restart'));
 }
 
 export async function purgeProviderConsent(root, descriptor) {
@@ -195,8 +202,13 @@ export async function activationModelConfigured(root, descriptor, env, requestMo
   return { keyed: consented || offered, recordConsent: offered && version < 2 };
 }
 
-export async function assertSupportedLegacyContents(path, { keyless = true } = {}) {
+export async function assertSupportedLegacyContents(path, { keyless = true, fresh } = {}) {
   const file = pinColdFile(path);
+  if (fresh) {
+    if (fresh.identity !== [file.stat.dev, file.stat.ino].join(':')) throw refuse('cutover_store_changed');
+    const { assertNoLegacySiblings } = await import('./local-cutover-retirement.mjs');
+    await assertNoLegacySiblings(path);
+  }
   const { DatabaseSync } = await import('node:sqlite');
   const db = new DatabaseSync(file.path, { readOnly: true });
   let timeless = 0;
@@ -207,6 +219,7 @@ export async function assertSupportedLegacyContents(path, { keyless = true } = {
     // even if neither client has a provider key configured now.
     const unsupported = ['private_cards', 'card_notes', 'session_episodes', 'staged_capture_evidence',
       'assets', 'method_packages', 'role_profiles'];
+    if (fresh) unsupported.push('memories', 'raw_conversations', 'raw_messages', 'raw_parts');
     for (const table of unsupported) {
       if (exists.get(table) && db.prepare(`SELECT 1 FROM ${table} LIMIT 1`).get()) {
         throw refuse('cutover_legacy_content_unrepresentable');
@@ -234,12 +247,25 @@ export async function confirmActivation({ root, maintenance, descriptor, manifes
   receipt, drain, reattest, proveRetired, onCheckpoint }) {
   const { cutover } = descriptor.migration;
   const target = captureTargetFor(cutover.sourcePath, cutover.attemptId);
+  await checkLauncher(root, maintenance);
+  // Measure the exact publication before switching any clients. Abort still
+  // needs the original engine and registration receipts until retirement.
+  const active = structuredClone(descriptor);
+  active.engine = { id: descriptor.migration.targetEngineId, package: manifest.package.name,
+    packageVersion: manifest.package.version, sha256: manifest.archive.sha256 };
+  for (const client of Object.values(active.clients)) {
+    if (client) client.vector = activationVector(descriptor, target);
+  }
+  descriptorContents(root, active);
   const clients = await checkActivationClients({ root, descriptor, env, context, target,
     resume: !!receipt });
   const notify = state => onCheckpoint(state, structuredClone(cutover));
+  const { captureSettings, mayEnable } = await import('./local-capture.mjs');
+  const settings = await captureSettings(root);
   const captureClients = [];
   for (const { name } of clients) {
     if (await privateRead(join(maintenance, name + '.json'), { missing: true }) !== undefined) captureClients.push(name);
+    else if (settings.clients[name]?.currentOnly && settings.clients[name].enabled && !settings.clients[name].retry) throw refuse('cutover_capture_pending');
   }
   const handoff = (client, stagedStore, checkSource, stageOnly) => activateCapture({
     root, maintenance, descriptor, manifest, client, reattest: checkSource, stagedStore, stageOnly, onCheckpoint,
@@ -251,7 +277,7 @@ export async function confirmActivation({ root, maintenance, descriptor, manifes
       const checkSource = () => reattest(assertLease);
       await checkSource();
       if (!receipt) {
-        receipt = await beginActivation(maintenance, cutover);
+        receipt = await beginActivation(maintenance, cutover, context.freshCutover);
         await notify('activation-staging');
       }
       const stagedStore = await stageStore(cutover, checkSource);
@@ -279,13 +305,22 @@ export async function confirmActivation({ root, maintenance, descriptor, manifes
   // Leave the legacy pathname and backup in place until both native CLIs
   // verify their new vectors. Keep write authority gated until the cold-store
   // proof succeeds, so a late legacy write can still be rolled back safely.
-  const advance = await retireLegacy({ maintenance, cutover, receipt, targetIdentity, drain, reattest, proveRetired, onCheckpoint });
+  await checkLauncher(root, maintenance);
+  const advance = await retireLegacy({ maintenance, cutover, receipt, targetIdentity, drain, reattest, proveRetired,
+    onCheckpoint, fresh: context.freshCutover, beforeSeal: () => checkLauncher(root, maintenance) });
   if (receipt.phase === 'sealed') {
+    await checkLauncher(root, maintenance);
     await removeActivationBackup(maintenance, cutover.attemptId);
     await notify('activation-backup-removed');
     await advance('reclaimed', 'activation-reclaimed');
   }
-  for (const client of captureClients) await handoff(client, { target, identity }, checkTarget, false);
+  for (const client of captureClients) {
+    const enabled = mayEnable(settings, client, { current: true, live: true });
+    await handoff(client, { target, identity }, checkTarget, !enabled);
+  }
+  await checkLauncher(root, maintenance);
   if (receipt.phase !== 'active') await advance('active', 'activation-active');
+  if (descriptor.engine.id !== active.engine.id) await writeDescriptor(root, active);
+  await ensureLauncher(root, maintenance);
   return { state: 'active', targetPath: target };
 }

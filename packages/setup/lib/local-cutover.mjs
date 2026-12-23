@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { checkChoices, captureReady, captureSettings, codexCaptureNeedsQualification } from './local-capture.mjs';
 import { withCutoverCapture } from './local-cutover-capture.mjs';
 import { atLeast, captureTargetFor, checkpointOf, evidenceKeys, targetFor } from './local-cutover-journal.mjs';
 import { cutoverRefusal as refuse, localCutoverExclusion, withColdStoreLease } from './local-cutover-lease.mjs';
@@ -225,9 +227,17 @@ async function confirm(root, descriptor, maintenance, env, manifest, context, re
     await assertLease();
   };
   try {
-    return await withCutoverCapture(root, maintenance, cutover.sourcePath, false, () =>
+    const result = await withCutoverCapture(root, maintenance, cutover.sourcePath, false, () =>
       confirmActivation({ root, maintenance, descriptor, manifest, env, context, receipt, reattest, proveRetired,
         drain: () => drainDaemon(root, descriptor, env), onCheckpoint }));
+    const { reconcileActiveCapture } = await import('./local-cutover-detach.mjs');
+    const { clients } = await captureSettings(root);
+    for (const [client, entry] of Object.entries(clients)) {
+      if (!entry.enabled && descriptor.clients[client]) {
+        await reconcileActiveCapture(root, maintenance, descriptor, client, { enabled: false, stopping: true });
+      }
+    }
+    return result;
   } catch (error) {
     if (['legacy_backup_stale', 'cutover_target_changed'].includes(error.code) || rejectedLegacyContents(error)) {
       const current = await readActivation(maintenance, cutover);
@@ -249,6 +259,11 @@ async function finishRollback(root, descriptor, maintenance, onCheckpoint) {
   migration.state = 'paused-recovery';
   migration.resumeFrom = 'quiesced';
   await writeDescriptor(root, descriptor);
+}
+
+async function finishRestoredCapture(root, context) {
+  const { turnOffCapture } = await import('./local-cutover-capture-repair.mjs');
+  if (await turnOffCapture(root, context, { locked: true })) throw refuse('cutover_capture_pending');
 }
 
 async function abort(root, descriptor, maintenance, onCheckpoint, env, context) {
@@ -283,7 +298,7 @@ async function abort(root, descriptor, maintenance, onCheckpoint, env, context) 
     // Keep the journal and capture snapshots until the unserved copies have
     // been reclaimed. If the old pathname is fenced, keep it closed until then.
     await reclaimAttempt(maintenance, { ...cutover, reclaimCapture: activated || !!activation }, reclaimCheckpoint);
-    await reclaimPastAttempts(root, cutover.sourcePath, cutover, reclaimCheckpoint);
+    if (!context?.freshCutover && !activation?.automatic) await reclaimPastAttempts(root, cutover.sourcePath, cutover, reclaimCheckpoint);
     await assertReclaimedMaintenance(maintenance);
   }, checkpoint);
   if (activated) await restoreCaptureVectors(root, cutover, maintenance, onCheckpoint);
@@ -293,6 +308,7 @@ async function abort(root, descriptor, maintenance, onCheckpoint, env, context) 
     descriptor.updatedAt = cutover.previousUpdatedAt;
     await writeDescriptor(root, descriptor, { preserveUpdatedAt: true });
   });
+  await finishRestoredCapture(root, context);
   await checkpoint('abort-restored');
   await reclaimMaintenance(root, maintenance);
   reclaimed.add('reclaim-maintenance');
@@ -311,8 +327,9 @@ async function ensureMaintenance(root, maintenance) {
 
 // Successful readiness is point-in-time and must be re-attested at activation.
 export async function runLocalCutover({ root, manifest, action = 'prepare', captureClient, env = {}, platform = process.platform, context,
-  stageCandidate, requestModel = false, onCheckpoint = async () => {}, onMigrationCheckpoint }) {
+  stageCandidate, requestModel = false, fresh, expectedResume, onCheckpoint = async () => {}, onMigrationCheckpoint }) {
   localCutoverExclusion(platform);
+  if (fresh) context = { ...context, freshCutover: true };
   if (!['prepare', 'abort', 'activate-capture', 'prepare-activation', 'confirm-activation', 'reclaim-stale-prepare'].includes(action) ||
       !entry(root) || await canonicalPath(root) !== root) throw refuse('cutover_arguments');
   let offeredDescriptor, consent = 0;
@@ -327,11 +344,29 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
   return stateLock(join(root, '.cutover.lock'), async () => {
     await recoverCutoverLock(root);
     return withLocalLock(root, async updateChild => {
+      if (action !== 'abort') await checkChoices(root, context);
       const descriptor = await readDescriptor(root, { allowV2: true });
       if (descriptor?.state !== 'installed') throw refuse('cutover_installation_required');
       if (offeredDescriptor && JSON.stringify(descriptor) !== JSON.stringify(offeredDescriptor)) throw refuse('cutover_busy');
       let migration = descriptor.migration;
+      // Each step reacquires both locks. Never confirm or abort another run's attempt.
+      if (fresh && (migration ? !fresh.id || migration.cutover?.id !== fresh.id ||
+        migration.cutover.attemptId !== fresh.attemptId || migration.cutover.reclaiming :
+        JSON.stringify(descriptor) !== JSON.stringify(fresh.descriptor))) throw refuse('cutover_busy');
       if (descriptor.version === 'cairn-local-installation-v2' && !migration?.cutover) throw refuse('cutover_journal_required');
+      // Plain setup may only resume the observed cutover ID, attempt ID and
+      // state (including abort intent and the exact activation receipt).
+      let receipt;
+      if (expectedResume) {
+        const previous = expectedResume.migration;
+        if (migration?.cutover?.id !== previous.cutover.id ||
+            migration.cutover.attemptId !== previous.cutover.attemptId) throw refuse('cutover_attempt_changed');
+        if (migration.state !== previous.state || migration.resumeFrom !== previous.resumeFrom ||
+            migration.cutover.aborting !== previous.cutover.aborting ||
+            migration.cutover.reclaiming !== previous.cutover.reclaiming) throw refuse('cutover_busy');
+        receipt = await readActivation(maintenanceFor(root, migration.cutover.id), migration.cutover);
+        if (!isDeepStrictEqual(receipt, expectedResume.receipt)) throw refuse('cutover_busy');
+      }
       if (action === 'reclaim-stale-prepare') {
         // Recheck eligibility under both locks before automatic rollback can touch the attempt.
         const cutover = migration?.cutover;
@@ -345,8 +380,15 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       if (migration?.cutover.aborting || action === 'abort') {
         // Rollback can restore the bindings without opening the legacy store.
         // Reclaim and retirement separately validate every artifact they touch.
-        if (migration) return abort(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint, env, context);
-        await reclaimPastAttempts(root, descriptor.database.path, null, onCheckpoint);
+        if (migration) await abort(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint, env, context);
+        else if (!fresh) {
+          await finishRestoredCapture(root, context);
+          await reclaimPastAttempts(root, descriptor.database.path, null, onCheckpoint);
+        }
+        if (fresh) {
+          const { checkActivationClients } = await import('./local-cutover-release.mjs');
+          await checkActivationClients({ root, descriptor, env, context });
+        }
         return { state: 'aborted' };
       }
       if (action === 'confirm-activation' && !migration) {
@@ -356,7 +398,9 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         throw refuse('cutover_not_prepared');
       }
       const releaseAction = action === 'prepare-activation' || action === 'confirm-activation';
-      const receipt = migration ? await readActivation(maintenanceFor(root, migration.cutover.id), migration.cutover) : null;
+      if (!expectedResume) receipt = migration ? await readActivation(maintenanceFor(root, migration.cutover.id), migration.cutover) : null;
+      const automatic = fresh || (receipt?.automatic && { identity: receipt.source });
+      if (receipt?.automatic) context = { ...context, freshCutover: true };
       const { engine, database: { path } } = descriptor;
       if (basename(path).startsWith('.cairn-cutover-')) throw refuse('cutover_unsafe_path');
       assertPrivateCutoverSource(path, migration?.cutover, receipt);
@@ -367,9 +411,12 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         const { activationModelConfigured, assertSupportedLegacyContents, checkActivationClients,
           recordProviderConsent } = await import('./local-cutover-release.mjs');
         const model = await activationModelConfigured(root, descriptor, env, requestModel);
-        assertSourceContents = path => assertSupportedLegacyContents(path, { keyless: !model.keyed });
+        assertSourceContents = path => assertSupportedLegacyContents(path, { keyless: !model.keyed, fresh: automatic });
         if (action === 'prepare-activation') {
           await checkActivationClients({ root, descriptor, env, context });
+          if (fresh && !await captureReady(root, fresh.capture, { ...context, onChild: updateChild })) {
+            throw refuse('cutover_capture_changed');
+          }
           if (consent && model.recordConsent) publishConsent = recordProviderConsent;
         } else if (migration?.state !== 'verified') throw refuse('cutover_capture_not_verified');
       }
@@ -397,7 +444,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       if (migration?.cutover.reclaiming) {
         await finishRollback(root, descriptor, maintenanceFor(root, migration.cutover.id), onCheckpoint);
       }
-      await reclaimPastAttempts(root, path, migration?.cutover, onCheckpoint);
+      if (!automatic) await reclaimPastAttempts(root, path, migration?.cutover, onCheckpoint);
       if (!entry(executable) || await canonicalPath(executable) !== executable) throw refuse('cutover_unsafe_path');
       if (candidateChanged) throw refuse(candidateRefusal);
       await stageCandidate?.({ descriptor, updateChild });
@@ -408,6 +455,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         const id = randomUUID();
         const cutover = { id, attemptId: id, sourcePath: path, targetPath: targetFor(path, id),
           previousUpdatedAt: descriptor.updatedAt, source: null, backup: null, result: null, aborting: false };
+        if (fresh) Object.assign(fresh, { id, attemptId: cutover.attemptId });
         descriptor.version = 'cairn-local-installation-v2';
         migration = descriptor.migration = { state: 'staged', sourceEngineId: engine.id, targetEngineId, cutover };
         await writeDescriptor(root, descriptor);
@@ -418,6 +466,20 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
       await ensureMaintenance(root, maintenance);
       if (action === 'activate-capture') return activate(root, descriptor, maintenance, env, manifest, captureClient, onCheckpoint);
       if (action === 'confirm-activation') {
+        if (fresh) {
+          // Prepare intentionally pauses capture. Require both the live
+          // preference and the exact pre-pause journal for every client.
+          if (receipt) throw refuse('cutover_busy');
+          const settings = await captureSettings(root);
+          for (const { client } of fresh.capture) {
+            const saved = await boundedJSON(join(maintenance, client + '.json'), 65536, { privateFile: true });
+            if (!settings.clients[client]?.enabled || saved.phase !== (fresh.optIn ? 'prepared' : 'active') ||
+                client === 'codex' && await codexCaptureNeedsQualification(root, { ...context, onChild: updateChild },
+                  { requireQualified: true })) {
+              throw refuse('cutover_capture_changed');
+            }
+          }
+        }
         return confirm(root, descriptor, maintenance, env, manifest, context, receipt, onCheckpoint, assertSourceContents);
       }
       try {
@@ -425,7 +487,7 @@ export async function runLocalCutover({ root, manifest, action = 'prepare', capt
         await publishConsent?.(root, descriptor, context, consent);
         return result;
       } catch (error) {
-        if (rejectedLegacyContents(error)) await abort(root, descriptor, maintenance, onCheckpoint);
+        if (rejectedLegacyContents(error)) await abort(root, descriptor, maintenance, onCheckpoint, env, context);
         else if (action === 'prepare-activation') {
           // Keep the saved capture records available for retry or abort.
           await withCutoverCapture(root, maintenance, path, true, async () => {});
