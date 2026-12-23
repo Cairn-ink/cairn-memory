@@ -1808,6 +1808,7 @@ Object.assign(messages, {
   "local_capture_qualification_status": {"en": "Codex format qualification: {state} ({reason}).", "zh": "Codex 格式驗證：{state}（{reason}）。"},
   "local_capture_last_qualified": {"en": "Last observed Codex format qualified. If capture stops after a Codex update, rerun setup.", "zh": "上次觀察到的 Codex 格式已通過驗證。若 Codex 更新後擷取停止，請重新執行 setup。"},
   "local_capture_qualification": {"en": "Codex capture waits for format qualification. After a Codex update, capture resumes once background qualification passes; rerun setup after a Codex update if it stays pending or failed.", "zh": "Codex 擷取正在等待格式驗證。Codex 更新後，背景驗證通過就會恢復擷取；若持續等待或驗證失敗，請重新執行 setup。"},
+  "local_setup_unfinished": {"en": "The last setup did not finish. Until it does, local memory is stopped: new messages are not saved, and nothing is recalled. Run the same command again, usually:", "zh": "上次安裝或更新沒有做完。做完以前，本機記憶是停的：新的對話不會保存，也讀不到記憶。請把上次的指令再執行一次，通常是："},
   "local_capture_unsaved": {"en": "{clients} conversations are not saved until the upgrade is finished.", "zh": "升級完成前，{clients} 的對話不會保存。"},
   "local_saving_wait": {"en": "Waiting for {client} to finish saving the current message...", "zh": "正在等 {client} 存完目前這一則…"},
   "local_saving_busy": {"en": "Waited 45 seconds, but {client} was still busy, so its saving setting was not changed. Run the same command again in a moment.", "zh": "等了 45 秒，{client} 還在忙，所以它的保存設定沒有改。請過一會再執行一次同一個指令。"},

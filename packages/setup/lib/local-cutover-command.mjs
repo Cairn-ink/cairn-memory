@@ -308,6 +308,13 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     }
   }
   if (retryPrepare && current.state === 'verified' && !await checkSetupProvider(root, descriptor, context, requestModel, { pending: true })) return 2;
+  // Hooks and memory tools refuse everything until an interrupted setup is finished.
+  if (current.state === 'active' && (descriptor.state === 'pending' || descriptor.state === 'installed' &&
+      await optionalJSON(join(current.maintenance, 'repair.json')).catch(() => true) !== undefined)) {
+    write(context.t('local_setup_unfinished'));
+    write.literal('npx @cairn-ink/memory setup --local');
+    return 2;
+  }
   writeCutoverState(current.state, context);
   if (current.state === 'paused') await writePausedRecovery(root, descriptor, context, current);
   if (current.state !== 'active') {
