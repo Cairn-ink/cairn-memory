@@ -164,7 +164,7 @@ Pause／resume 操作共享本機控制；不擅自解除 hosted pause。Disable
 
 Claude 的 Stop／PreCompact foreground launcher 不請求 hosted pause-state，保持 1 s host timeout；只有 detached worker 觀察 hosted state，dispatch 前再重查。
 
-Stop／PreCompact 的入口總 budget 750 ms，host timeout 1 s；只回 `{}`，透過 stdin 交付 closed、無正文的 handoff。這兩個 foreground 入口不讀 credential、不請求 hosted pause-state；detached worker 才讀 credential 並驗證 enforced state，且在 dispatch 前重查。Worker 最長 62.5 s，失敗不污染 host stdout/stderr；所有自動入口內部失敗 exit 0。登記的 command 先以 `/usr/bin/env -i` 建立 HOME／固定 node PATH／LANG，再啟動第一個 Node process，避免 host preloads 先於 entry 執行。Worker／version 子程序亦使用封閉環境，不繼承 Node preloads、proxy credential 或 plugin token。
+Stop／PreCompact 的入口總 budget 750 ms，host timeout 1 s；只回 `{}`，透過 stdin 交付 closed、無正文的 handoff。這兩個 foreground 入口不讀 credential、不請求 hosted pause-state；detached worker 才讀 credential 並驗證 enforced state，且在 dispatch 前重查。硬碟慢、或同一段對話的 worker 還在送上一輪，行程開始後 500 ms 內寫不好讀取範圍時，入口改把當下的 pause generation、對話檔大小和對話位置交給 worker（同樣無正文）；worker 在同一把 session lock 內重查安裝、pause、來源與 binding，只釋出到那個大小，不建立 boundary。中途暫停、關閉或換了 generation，就不送，也不移動位置。Worker 最長 62.5 s，失敗不污染 host stdout/stderr；所有自動入口內部失敗 exit 0。登記的 command 先以 `/usr/bin/env -i` 建立 HOME／固定 node PATH／LANG，再啟動第一個 Node process，避免 host preloads 先於 entry 執行。Worker／version 子程序亦使用封閉環境，不繼承 Node preloads、proxy credential 或 plugin token。
 
 Capture 只讀 hook 授權的 source，選 canonical submitted user／assistant text。Tool、reasoning、mirror、HookPrompt、hook context、compaction summary、環境 metadata 都不送出；使用既有 redactor、4,000／20,000 UTF-16 units、24 messages、65,536 DTO bytes、frozen idempotent event IDs。`client:codex`，不傳原始路徑或 session ID。Processing、lost reply、quota refusal 保留 pending range；有效 acknowledge 才前進。
 

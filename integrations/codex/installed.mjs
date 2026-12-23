@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClient, clientProjectId } from '../client/pairing.mjs';
@@ -15,6 +16,7 @@ import { readInstallation, readCredential, clientOptions, childEnvironment, prom
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
 import { captureStopNotice, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
+import { FORMAT } from './parser.mjs';
 
 // No --version/schema subprocess on the hook path. Ancestor detection and
 // identity-keyed cache reads are the only host work before capture/recall.
@@ -70,7 +72,7 @@ function launchWorker(configPath, config, content) {
 }
 
 export async function runInstalled(configPath, event, stream, { signal, launch = launchWorker,
-  detectHost = detectRunningHost, deliver, recallDeadline, noticeOptions = {} } = {}) {
+  detectHost = detectRunningHost, deliver, recallDeadline, slowAt, noticeOptions = {} } = {}) {
   const gateDeadline = recallDeadline ?? performance.now() + (event === 'worker' ? 62500 : 2000);
   const config = await readInstallation(configPath);
   if (!config.enabled || signal.aborted) return '';
@@ -98,7 +100,8 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       qualification={...await cachedQualification(configPath,host),host};
       delete input.host;
     } else qualification=await currentHost(configPath,{detect:detectHost,
-      ...(event === 'UserPromptSubmit' ? {observe:async (_path,host)=>{pendingHost=host;}} : {})});
+      // This record is diagnostic. On a slow disk it must not hold up recall or capture.
+      ...(event === 'SessionStart' ? {} : {observe:async (_path,host)=>{pendingHost=host;}})});
     if(qualification.status!=='qualified' || signal.aborted) {
       if (event !== 'SessionStart' || signal.aborted) return '';
       input=await readHookInput(stream,{deadlineMs:300});
@@ -134,11 +137,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       const token = await readCredential(configPath, config.endpoint);
       const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
-      const handoff = input;
+      const { release, ...handoff } = input;
       const guard = automaticGuard(config.root, config.endpoint, policy);
       const transport = installedTransport(config, token, remote.generation);
       await workerFromHandoff(handoff, { clientOptions: options, targetId, transport, guard,
-        mode: 'hosted', overallMs: 60000, deadlineMs: gateDeadline, signal,
+        mode: 'hosted', overallMs: 60000, deadlineMs: gateDeadline, signal, release: release === true,
         qualifiedCreatorVersion: qualification.version, qualifyCreator });
       return '';
     }
@@ -167,13 +170,31 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     }
     const control = await readControlState(config.root);
     if (control.paused || signal.aborted) return '';
-    const result = await handleHook(input, { clientOptions: options, targetId,
+    let handed;
+    const hand = handoff => handed ??= launch(configPath, config, JSON.stringify({ ...handoff, host: qualification.host }));
+    const captured = () => handleHook(input, { clientOptions: options, targetId,
       qualifiedCreatorVersion: qualification.version, qualifyCreator,
-      launch: async content => {
-        if (signal.aborted) return;
-        await launch(configPath, config, JSON.stringify({...JSON.parse(content),host:qualification.host}));
-      } });
-    return result.output;
+      launch: async content => { if (!signal.aborted) await hand(JSON.parse(content)); } });
+    if (slowAt === undefined || hook.path === null) return (await captured()).output;
+    // The hook writes how far its worker may read. It waits for the disk, and for a worker
+    // that is still sending an earlier turn. Codex ends a hook after one second. When the
+    // wait is longer, the worker gets the same facts as they are now, without content, and
+    // writes them itself after the same checks.
+    const { size } = await stat(hook.path);
+    const late = async () => {
+      signal.throwIfAborted();
+      await hand({ client: 'codex', parser: FORMAT, sessionId: hook.sessionId, path: hook.path, cwd: hook.cwd,
+        generation: control.generation, byteEnd: size, endIntent: event === 'SessionEnd', release: true });
+      return '{}';
+    };
+    let timer;
+    try {
+      return await Promise.race([
+        captured().then(({ output, status }) => status === 'capture_unavailable' ? late() : output),
+        new Promise((resolve, reject) => {
+          timer = setTimeout(() => { late().then(resolve, reject); }, Math.max(0, slowAt - performance.now()));
+        })]);
+    } finally { clearTimeout(timer); }
   } finally {
     // Early hook decisions still record the observed host. A context result has
     // already published it before recall's final control and kill-switch checks.

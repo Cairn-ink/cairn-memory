@@ -129,12 +129,16 @@ const durabilityRuntimeChanges = new Map([
     // Recovery uses the worker cap; hosted transport receives the existing request deadline.
     previousCallerDeadline: '1e49dd2b5936a9c3df3c4b47efb1be9ee1217f0f0177528d40d78400faf901a2',
     // A launched worker goes on window by window to the end that the last hook saw.
-    current: 'c6f4f4e173f52800196ae39fc685143b924ea923673ad66c50685b565b165512',
+    previousLongTurn: 'c6f4f4e173f52800196ae39fc685143b924ea923673ad66c50685b565b165512',
+    // A worker can release the text for a hook that could not write in time.
+    current: 'fe9ffc616711b1d072f9409cfc238cdc1483d5fb196735e9922132e0546f03fa',
   }],
   ['integrations/codex/entry.mjs', {
     historical: '558a2f9f5cbed3c4e08146626708ba5ab4374e6938fa9c2e1cdc935d50580952',
     before: '0182cc90faddafeea34b8ba11a4c96805f74140117c1ee4b4ad118ca47b0d331',
-    current: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
+    previousWaitsForDisk: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
+    // A capture hook hands over to its worker after 500 ms.
+    current: 'b79c4bfb9e0c9b96d052e97220084ec9f73db0cf4db5d2ea5bce3b451991b851',
   }],
   // Final admission needs synchronous owner-checked reads of pause metadata.
   ['integrations/client/private-state.mjs', {
@@ -181,7 +185,9 @@ const durabilityRuntimeChanges = new Map([
     // Capture-stop notices plus pause-gated context delivery and deferred host publication.
     previousGateContention: 'a054b5da392fc2b4dce7bc7b0e2c9e161ba1bc7beb5a3518247b1c8575f9997b',
     // Initial hosted observations and worker recovery share the installed process budget.
-    current: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
+    previousCallerDeadline: '0977b326b4d88ceda28b646e0cdaaa9af33b06ea67233bd5e72dd306ae61fd84',
+    // A capture hook that cannot write in time hands the same facts to its worker.
+    current: 'b7196bab36cbdfdcbeca937ffb54fe19cbfd74cce0f9e7fd71868b3cd47b6057',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',

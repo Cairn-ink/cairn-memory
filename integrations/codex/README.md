@@ -14,6 +14,15 @@ Only vetted context JSON (including a fixed SessionStart `systemMessage`
 when automatic memory has stopped) or capture `{}` may reach stdout. The bounded output
 write has its own 50 ms flush deadline; worker stdout/stderr are discarded.
 
+A Stop or PreCompact hook writes how far its worker may read. When it cannot do so within
+500 ms from the start of the process, because the disk is slow or a worker of the same
+session is still sending an earlier turn, the hook hands its worker the facts as they are
+now, without content: the pause generation, the size of the conversation file and the
+conversation. The worker repeats the installation, pause, source
+and binding checks under the session's lock, releases the text only up to that size, and
+sets no boundary. After a pause, an end of the installation or a new generation it sends
+nothing and moves nothing.
+
 `installed.mjs` reads owner-private installation/credential state, checks the
 current binary on every invocation and verifies binding/policy. Stop/PreCompact
 foreground work is local only: no credential read or pause-state request. A

@@ -90,7 +90,9 @@ async function prepared(binding, options, action) {
     cp.replace(/\.json$/, ".lock"),
     async () => {
       // A launched worker reads what the hooks have released of its own file. Only a hook
-      // moves the session to another file, sets a boundary or moves the end forward.
+      // moves the session to another file, sets a boundary or moves the end forward. A worker
+      // with "release" does the last one for a hook that could not write in time, and only to
+      // the end that this hook saw.
       const { launched } = options;
       if (launched) launched.entered = true;
       let s = await readCursor(cp, { recover: options.reset });
@@ -135,7 +137,7 @@ async function prepared(binding, options, action) {
       try {
         const stat = await file.stat();
         const size = stat.size;
-        const end = Math.min(options.byteEnd ?? size, launched ? (s?.observedEnd ?? 0) : size, size);
+        const end = Math.min(options.byteEnd ?? size, launched && !launched.release ? (s?.observedEnd ?? 0) : size, size);
         if (!Number.isSafeInteger(end) || end < 0) throw new Error("invalid_byte_end");
         const id = fileId(stat, path);
         let digest;
@@ -676,9 +678,9 @@ export async function runWorker(
   // Is there time for a full request, on both clocks?
   const again = () => !options.signal?.aborted && now() - started + requestMs <= overallMs &&
     performance.now() + requestMs <= deadlineMs;
-  const launchedWindow = async byteEnd => {
+  const launchedWindow = async (byteEnd, release = false) => {
     for (;;) {
-      const launched = {};
+      const launched = { release };
       try { return await readWindow(byteEnd, launched); } catch (error) {
         // Another worker of this session holds the cursor, for one window at a time.
         if (launched.entered || error.message !== "state_busy") throw error;
@@ -693,7 +695,7 @@ export async function runWorker(
     // The hook froze one window. A turn with much tool output holds several, so a launched
     // worker goes on to the end of the file that the last hook saw. Every window repeats
     // the pause, source, binding and usage checks; all windows share one deadline.
-    result = await launchedWindow(options.byteEnd);
+    result = await launchedWindow(options.byteEnd, options.release === true);
     // "superseded" and "pending" are about this range alone. The next window looks under the
     // lock for released text that is left. Each window must get something done.
     for (let last; again() && ["idle", "excluded", "superseded", "pending"].includes(result.status);) {

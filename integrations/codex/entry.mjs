@@ -36,6 +36,7 @@ try {
   if (!['SessionStart','UserPromptSubmit','Stop','PreCompact','SessionEnd','worker','qualify'].includes(event)) finish('');
   const { runInstalled } = await import('./installed.mjs');
   const output = await runInstalled(path, event, process.stdin, { signal: controller.signal, recallDeadline: budget - 50,
+    slowAt: capture ? 500 : undefined,
     deliver: output => {
       controller.signal.throwIfAborted();
       pendingOutput ??= flushOutput(output);
