@@ -89,3 +89,20 @@ test("source texts are checked without the forgotten vectors, and the same texts
     assert.deepEqual(JSON.parse(policy.sessions), [{ client, session_id: "gone" }]);
   });
 });
+
+test("topic reads do not freeze the forgotten vectors, which would make each comparison five times slower", migrationDbTest, async t => {
+  const f = await open(t);
+  await f.pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind, created_at)
+    SELECT id, $1, text, encode(sha256(text::bytea), 'hex'), 'fact', embedding::vector, 'fixture', 'plugin', now()
+    FROM unnest($2::text[], $3::text[], $4::text[]) AS x(id, text, embedding)`,
+  [f.owner, ["near", "far"], ["About a key.", "About the tea."], [axis(0), axis(900)].map(vector => JSON.stringify(vector))]);
+  const frozen = t.mock.method(Object, "freeze");
+  const vectors = () => frozen.mock.calls.splice(0).filter(({ arguments: [value] }) => Array.isArray(value) && value.length === 1536).length;
+  await f.reading(async (query, tx) => {
+    assert.deepEqual((await f.storage.placement.pending(tx, f.scope, { limit: 5 })).map(({ memoryId }) => memoryId), ["far"]);
+    assert.equal(vectors(), 0);
+    // The package's own reader still hands out records that cannot change.
+    await pg.readVisibility(query, f.owner, f.sessionKey);
+    assert.equal(vectors(), 4);
+  });
+});

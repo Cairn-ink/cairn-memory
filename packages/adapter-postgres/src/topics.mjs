@@ -9,7 +9,7 @@ import { LIVE_CARD, nonempty, PERSONAL_CARD } from "./document-card-rows.mjs";
 import { advanceIndex, CREATED_AT_US, memorySourceDenied, readCandidate, sourceAddressClientPredicates, timestampUs } from "./memory-rows.mjs";
 import { createMaskedFactCheck, createRegroupReceiptCheck, hasMarkedCardFacts, MARKED_CARD_FACTS } from "./masked-judgment.mjs";
 import { factVectorsJson } from "./memory-candidates.mjs";
-import { readVisibility } from "./memory-visibility.mjs";
+import { readVisibility, ROW_CHECKS } from "./memory-visibility.mjs";
 import { createRegroupMaskReads, regroupMaskKeys } from "./regroup-mask-cache.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
@@ -836,7 +836,7 @@ export function createPostgresTopicStore({
   /** @param {Query} query @param {string} owner @param {Run} run @param {number} indexRevision
    * @param {import("./regroup-mask-cache.mjs").RegroupMaskCache} cache */
   async function regroupSnapshot(query, owner, run, indexRevision, cache) {
-    const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+    const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
     const facts = visibility.selectedFacts([null]);
     const keys = regroupMaskKeys(() => fingerprintKeys?.(owner) ?? []);
     // A match only rules out a context change. Receipt and card evidence still need their own verdicts.
@@ -979,7 +979,7 @@ export function createPostgresTopicStore({
         : await readPage(query, owner, "members", topicId, limit, cursor, run);
       const after = "after" in page ? page.after : null;
       if (!sqlText(topicId)) return { items: [], nextCursor: null };
-      const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+      const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
       const columns = visibility.candidateColumns([null], { textMarks });
       const visibleMembers = topicMemberVisibility(query, owner, visibility, row => row.memory_id ?? row.member_id);
       const childTopics = `child_topics AS (
@@ -1078,7 +1078,7 @@ export function createPostgresTopicStore({
     async memoryCounts(tx, scope) {
       const owner = personalOwner(tx, scope);
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const facts = await hostedTopicFactParams(query, owner, visibility, false, textMarks);
         const { rows: [row] } = await query(`WITH ${hostedTopicFactCtes}
           SELECT count(*) AS memory_count,
@@ -1096,7 +1096,7 @@ export function createPostgresTopicStore({
       return runOperation(tx, async (query, run) => {
         const revision = await readIndexRevision(query, owner, run);
         if (position && position.revision !== revision) throw new CoreError("cursor_stale");
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const facts = await hostedTopicFactParams(query, owner, visibility, true, textMarks);
         // Compact JSON has the same bytes as JSON.stringify on UTF-8 [id, revision] pairs.
         const { rows } = await query(`WITH ${hostedTopicFactCtes}, visible AS MATERIALIZED (
@@ -1127,7 +1127,7 @@ export function createPostgresTopicStore({
       const { limit, includeOfferState } = options;
       validateLimit(limit, BATCH_LIMIT);
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const columns = visibility.candidateColumns([null], { textMarks });
         const cutoff = new Date(now() - topicRetryAfterMs);
         const rows = await visiblePage(visibility, owner, (after, size) => query(`
@@ -1156,7 +1156,7 @@ export function createPostgresTopicStore({
         let proof = catalogProofs.get(run);
         if (!proof) {
           proof = (async () => {
-            const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+            const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
             const sources = tx.readOnly ? await deliveredTitleTopics(query, owner, visibility) :
               await deliveredTitleSources(query, owner, visibility);
             const cards = await visibleCardProofs(query, owner);
@@ -1265,7 +1265,7 @@ export function createPostgresTopicStore({
 
       return runOperation(tx, async (query, run) => {
         if (await readIndexRevision(query, owner, run) !== indexRevision) throw new CoreError("topic_index_moved");
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const columns = visibility.candidateColumns([null], { textMarks });
         const { rows: candidates } = await query(`
           SELECT ${columns}, p.status, ${memoryReoffers}, ARRAY(
@@ -1316,7 +1316,7 @@ export function createPostgresTopicStore({
       const guards = observed && new Map(memoryGuards(snapshotArray(observed, unique.length), unique)
         .map(guard => [guard.memoryId, guard]));
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const columns = visibility.candidateColumns([null], { textMarks });
         const { rows } = await query(`SELECT ${columns}, p.status, ${memoryReoffers}
           FROM memories m ${currentPlacementJoin}
@@ -1358,7 +1358,7 @@ export function createPostgresTopicStore({
           ? hostedTopicListPage({ cursor, limit }, { owner, namespace: null }, level ?? null, await readIndexRevision(query, owner, run))
           : await readPage(query, owner, "list", level ?? null, limit, cursor, run);
         const after = "after" in page ? page.after : null;
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const memberIds = await visibleFiledMemories(query, owner, visibility, textMarks);
         const hidden = await topicReceiptMask(query, owner, visibility)?.(memberIds);
         const hiddenIds = hidden ? [...hidden] : [];
@@ -1470,7 +1470,7 @@ export function createPostgresTopicStore({
       const owner = personalOwner(tx, scope);
       if (!sqlText(memoryId)) return [];
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const columns = visibility.candidateColumns([null], { textMarks });
         const { rows } = await query(`
           SELECT ${columns}, ARRAY(
@@ -1490,7 +1490,7 @@ export function createPostgresTopicStore({
       validateLimit(ids.length);
       if (ids.some((id) => typeof id !== "string")) throw new CoreError("invalid_input");
       return runOperation(tx, async (query, run) => {
-        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts);
+        const visibility = await readVisibility(query, owner, hashSessionKey, run.visibilityFacts, undefined, ROW_CHECKS);
         const columns = visibility.candidateColumns([null], { textMarks });
         const { rows } = await query(`
           WITH requested AS (
