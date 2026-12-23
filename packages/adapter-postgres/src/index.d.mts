@@ -222,6 +222,14 @@ export function checkRows(query: Connection["query"], owner: string, entries: re
  */
 export function createForgottenTextCheck(query: Connection["query"], owner: string,
   fingerprintKeys: NonNullable<RawReadOptions["fingerprintKeys"]>): Promise<(text: string) => Promise<boolean>>;
+/**
+ * For a host that admits messages itself: the IDs of the ones that were forgotten. The host must not store them or show them
+ * to a model. A message is one of them when it was forgotten in this conversation, or when it is a copy of a message that was
+ * forgotten in another conversation of the client: the same ID and the same text. This records the copies as forgotten here too.
+ * Call it in the transaction that admits the messages, with the texts that the host signs for its records of the conversation.
+ */
+export function withholdForgottenMessages(query: Connection["query"], owner: string, session: { client: string; sessionId: string },
+  messages: readonly { id: string; role: "user" | "assistant"; content: string }[], lineageSecret: string): Promise<Set<string>>;
 
 /**
  * Read the exact memory row and stored evidence using the live query of the current operation.

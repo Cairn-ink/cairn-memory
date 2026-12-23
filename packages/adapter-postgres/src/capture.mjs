@@ -9,10 +9,10 @@ import { pauseLockedWrite } from "./capture-lock.mjs";
 import { createCaptureProofs, filterSources, hasRawFence } from "./capture-source.mjs";
 import { hostCaptureEffects } from "./host-write-context.mjs";
 import { copyReceipts, guardOwner, inputText, namespaceKey } from "./memory-input.mjs";
-import { advanceIndex, canonicalReceiptId, decodeReceipts, FORGOTTEN_MESSAGE_IDS, memoryReceiptsSql,
-  sourceAddressClientPredicates } from "./memory-rows.mjs";
+import { advanceIndex, canonicalReceiptId, decodeReceipts, memoryReceiptsSql, sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { createPostgresMemoryStore } from "./memory-store.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
+import { forgottenMessages, markCopies } from "./message-copies.mjs";
 import { denyForgottenSources, forgottenSourceFilter, readArchivedSources } from "./raw-purge.mjs";
 import { conversationSessions } from "./raw-session.mjs";
 import { assertReceiptSource } from "./receipt-source.mjs";
@@ -23,6 +23,7 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { Receipt } from "../../core/src/ports/common.d.ts" */
 /** @import { Tx } from "../../core/src/ports/unit-of-work.d.ts" */
 /** @import { CaptureOptions } from "./capture.d.mts" */
+/** @import { Signer } from "./capture-source.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { Connection } from "./driver.mjs" */
 /** @typedef {Required<CaptureClaim> & SourceFilter & Required<CaptureFinish>} CapturePorts */
@@ -131,15 +132,18 @@ export async function terminateDirectClaims(query, owner, { client, sessionId })
   return rows.length > 0;
 }
 
-/** @param {Query} query @param {Pick<CaptureKey, "scope" | "client" | "sessionId">} key
- * @param {CaptureMessage[]} batch */
-export async function blankForgottenMessages(query, { scope, client, sessionId }, batch) {
-  const ids = batch.map(({ id }) => id).filter(pgText);
-  const { rows } = await query(FORGOTTEN_MESSAGE_IDS, [scope.owner, client, sessionId, ids]);
-  const forgotten = new Set(rows.map(({ message_id }) => message_id));
+/** @param {Query} query @param {Run} run @param {Pick<CaptureKey, "scope" | "client" | "sessionId">} key
+ * @param {CaptureMessage[]} batch @param {Signer} signer */
+export async function blankForgottenMessages(query, run, key, batch, signer) {
+  const proofs = await signer(key, batch);
+  if (proofs === null) throw new CoreError("fingerprint_unavailable");
+  const { forgotten, unmarked } = await forgottenMessages(query, key, batch, proofs);
   for (const message of batch) {
     if (forgotten.has(message.id)) message.content = "";
   }
+  if (!unmarked.length) return;
+  await markCopies(query, key.scope.owner, unmarked);
+  await advanceIndex(query, key.scope.owner, run);
 }
 
 /** A missing domain is a retryable configuration problem, never evidence about a source.
@@ -219,11 +223,11 @@ async function denyAdmissionSources(tx, query, run, key, batch, snapshot, prepar
 
 const deniedClients = sourceAddressClientPredicates("d.client", "$2::text", "$3::text").join(" OR ");
 
-/** @param {Tx} tx @param {Run} run @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys
+/** @param {Tx} tx @param {Run} run @param {CaptureOptions["fingerprintKeys"]} fingerprintKeys @param {Signer} signer
  * @param {Query} query @param {CaptureKey} key @param {boolean} fenced @param {CaptureMessage[]} [batch] @param {object} [preparation]
  * @returns {Promise<CaptureRow | null | undefined>} Null when a fence refuses a new event.
  */
-async function reserveEvent(tx, run, fingerprintKeys, query, key, fenced, batch, preparation) {
+async function reserveEvent(tx, run, fingerprintKeys, signer, query, key, fenced, batch, preparation) {
   const params = identity(key);
   const select = SELECT_EVENT + " FOR UPDATE";
   const { rows: [existing] } = await query(select, params);
@@ -231,7 +235,7 @@ async function reserveEvent(tx, run, fingerprintKeys, query, key, fenced, batch,
   if (fenced) return null;
   if (batch && batch.length > 24) throw new CoreError("invalid_input");
   // Keep the caller's digest for redelivery and scrub the copied outbox before persisting it.
-  if (batch?.length) await blankForgottenMessages(query, key, batch);
+  if (batch?.length) await blankForgottenMessages(query, run, key, batch, signer);
   const { raw, metadata } = encodeRequest(key, batch ?? []);
   // A direct claim also reserves an event. Refuse an unwired ring before either insert.
   const snapshot = await captureForgetFilter(query, key, fingerprintKeys);
@@ -300,7 +304,7 @@ export function createPostgresCapturePorts(options) {
         const leaseMs = readLease(options);
         return async (query, run) => {
           const fenced = await hasRawFence(query, copy);
-          const row = await reserveEvent(tx, run, fingerprintKeys, query, copy, fenced);
+          const row = await reserveEvent(tx, run, fingerprintKeys, captureProofs, query, copy, fenced);
           if (row === null) return { status: "duplicate" };
           if (row) {
             const retry = storedRetry(row, copy);
@@ -515,7 +519,8 @@ export function createPostgresCapturePorts(options) {
         const batch = copyMessages(messages);
         return async (query, run) => {
           const fenced = batch.some(({ content }) => content !== "") && await hasRawFence(query, copy);
-          const row = await reserveEvent(tx, run, fingerprintKeys, query, copy, fenced, batch, preparation ?? byBatch.get(messages));
+          const row = await reserveEvent(tx, run, fingerprintKeys, captureProofs, query, copy, fenced, batch,
+            preparation ?? byBatch.get(messages));
           if (row === null) return { status: "duplicate" };
           if (!row) return { status: "admitted" };
           const retry = storedRetry(row, copy);

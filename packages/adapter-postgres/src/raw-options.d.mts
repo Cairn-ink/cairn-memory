@@ -14,7 +14,7 @@ export interface RawOptions extends Pick<CaptureOptions, "lineageSecret" | "hash
   /** Use the card store's purge hook inside the current owner transaction. */
   purgeCards?: CardPurge;
   /** Set it here and on the suppression store. A forget then keeps the other memories that cite the forgotten
-   * memory's own message when that message has more sentences than the forgotten text. Default: they are hidden. */
+   * memory's own message, or a copy of it, when that message has more sentences than the forgotten text. Default: they are hidden. */
   keepSiblingMemories?: boolean;
   /** Current and retained owner keys, identified by the pipeline that derived them. */
   fingerprintKeys?(owner: OwnerId): readonly {

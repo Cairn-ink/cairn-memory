@@ -25,7 +25,8 @@ export function terminateDirectClaims(
 ): Promise<boolean>;
 
 export function blankForgottenMessages(
-  query: Connection["query"], key: Pick<CaptureKey, "scope" | "client" | "sessionId">, batch: CaptureMessage[],
+  query: Connection["query"], run: import("./uow.mjs").Run, key: Pick<CaptureKey, "scope" | "client" | "sessionId">,
+  batch: CaptureMessage[], signer: import("./capture-source.mjs").Signer,
 ): Promise<void>;
 
 /** @internal Revalidate the dispatch batch against the archive writer's own snapshot. */
