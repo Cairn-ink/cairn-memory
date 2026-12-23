@@ -249,10 +249,13 @@ test('nothing said during one of our own skills is sent', () => {
   assert.deepEqual(sent([...records, user('Synthetic next message')]).map(({ content }) => content),
     ['Synthetic words CASE slow', 'Synthetic comment 9.', 'Synthetic next message']);
   // What was typed in between then stays out, also when it is written again as a message,
-  // and when a program used the skill.
+  // and when it was a program that used the skill, or an assistant that worked for one.
   const during = copy('between').slice(1), { prompt, source_uuid: uuid } = during.find(({ type }) => type === 'attachment').attachment;
-  for (const entrypoint of ['cli', 'sdk-cli'])
-    assert.deepEqual(sent([skill, ...during.map(record => ({ ...record, entrypoint })), user(prompt, { uuid })]), [], entrypoint);
+  const used = { type: 'assistant', uuid: 'synthetic-use', message: { role: 'assistant', stop_reason: 'tool_use',
+    content: [{ type: 'tool_use', id: 'synthetic-skill', name: 'Skill', input: { skill: 'cairn-memory:forget' } }] } };
+  for (const entrypoint of ['cli', 'sdk-cli']) for (const opener of [skill, used])
+    assert.deepEqual(sent([...[opener, ...during].map(record => ({ ...record, entrypoint })), user(prompt, { uuid })]), [],
+      `${entrypoint} ${opener.type}`);
 });
 
 test('what a program asks for is withheld; what a person types in an editor is not', () => {
