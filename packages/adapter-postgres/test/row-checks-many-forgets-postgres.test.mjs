@@ -15,7 +15,6 @@ import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 // A read-only row check reads brief facts once an owner has more than 64 forgotten vectors. A hosted forget stores two,
 // so that is after 32 of them. Every read must then show what the same check shows with whole facts.
 
-const dbTest = { ...migrationDbTest, timeout: 240_000 };
 const sha = value => createHash("sha256").update(value).digest("hex");
 const axis = index => Array.from({ length: 1536 }, (_, position) => Number(position === index));
 const quoted = "The spare greenhouse key hangs behind the blue door.";
@@ -35,8 +34,9 @@ function vectorAt(distance, near, own) {
   return values;
 }
 
-async function open(t, vectorCount) {
-  const { source, pool } = await migrationDatabase(t);
+/** @param {{ source: any, pool: any }} database Shared by all the tests, and emptied for each. */
+async function open({ source, pool }, vectorCount) {
+  await pool.query("TRUNCATE users CASCADE");
   const read = [], uow = pg.createPostgresUnitOfWork({ async connect() {
     const connection = await source.connect();
     return { ...connection, async query(...args) {
@@ -110,128 +110,132 @@ async function open(t, vectorCount) {
     }) };
 }
 
-// One of these vectors is not in a column, and only the others count towards the limit.
-for (const [vectorCount, brief] of [[64, false], [66, true], [140, true]]) test(`every read agrees with whole facts for ${vectorCount} forgotten vectors`, dbTest, async t => {
-  const f = await open(t, vectorCount);
-  const verdicts = await f.whole();
-  for (const { id, distance } of f.memories) if (distance !== undefined) assert.equal(verdicts.get(id), distance <= 0.2000005, id);
-  assert.deepEqual(["saved-after-host-only", "captured-after-host-only", "near-body-only", "beyond-body-only", "near-tiny",
-    "beyond-tiny", "no-direction"].map(id => verdicts.get(id)), [false, true, true, false, true, false, true]);
+test("row checks for an owner with many forgotten vectors", { ...migrationDbTest, timeout: 600_000 }, async t => {
+  const database = await migrationDatabase(t);
 
-  f.read.length = 0;
-  const { rows } = await f.pool.query("SELECT id, text FROM memories WHERE user_id = $1", [f.owner]);
-  const shown = { opened: [], searched: [], recalled: [], found: [], context: [] };
-  for (const { id, text } of rows) {
-    const add = (name, items) => { if (items.some(item => (item.text ?? item.body).includes(text))) shown[name].push(id); };
-    if ((await f.service.read(f.scope, { type: "memory", id })).status === "found") shown.opened.push(id);
-    add("searched", (await f.service.recall(f.scope, text, { limit: 5, cursor: null, mode: "search" })).items);
-    add("recalled", (await f.service.recall(f.scope, text, { limit: 5, cursor: null, mode: "plugin" })).items);
-    add("found", (await f.service.find(f.scope, text, { kinds: ["memory"], limit: 5 })).memories);
-    add("context", (await f.service.readContext({ owner: f.owner, namespaces: [null], accessGenerations: [1] },
-      { query: text, types: ["memory"], intent: "current", raw: false, representation: "memory-compact-v1",
-        budget: { maxItems: 24, maxTokens: 1500 } })).assembly.items);
-  }
-  const pages = async list => { // Small pages, so that hidden memories fall inside and between them.
-    const ids = [];
-    for (let cursor = null; ;) {
-      const page = await f.service[list](f.scope, { cursor, limit: 7 });
-      ids.push(...page.items.map(item => item.id));
-      if ((cursor = page.nextCursor) === null) return ids;
+  // One of these vectors is not in a column, and only the others count towards the limit.
+  for (const [vectorCount, brief] of [[64, false], [66, true], [140, true]]) await t.test(`every read agrees with whole facts for ${vectorCount} forgotten vectors`, async () => {
+    const f = await open(database, vectorCount);
+    const verdicts = await f.whole();
+    for (const { id, distance } of f.memories) if (distance !== undefined) assert.equal(verdicts.get(id), distance <= 0.2000005, id);
+    assert.deepEqual(["saved-after-host-only", "captured-after-host-only", "near-body-only", "beyond-body-only", "near-tiny",
+      "beyond-tiny", "no-direction"].map(id => verdicts.get(id)), [false, true, true, false, true, false, true]);
+
+    f.read.length = 0;
+    const { rows } = await f.pool.query("SELECT id, text FROM memories WHERE user_id = $1", [f.owner]);
+    const shown = { opened: [], searched: [], recalled: [], found: [], context: [] };
+    for (const { id, text } of rows) {
+      const add = (name, items) => { if (items.some(item => (item.text ?? item.body).includes(text))) shown[name].push(id); };
+      if ((await f.service.read(f.scope, { type: "memory", id })).status === "found") shown.opened.push(id);
+      add("searched", (await f.service.recall(f.scope, text, { limit: 5, cursor: null, mode: "search" })).items);
+      add("recalled", (await f.service.recall(f.scope, text, { limit: 5, cursor: null, mode: "plugin" })).items);
+      add("found", (await f.service.find(f.scope, text, { kinds: ["memory"], limit: 5 })).memories);
+      add("context", (await f.service.readContext({ owner: f.owner, namespaces: [null], accessGenerations: [1] },
+        { query: text, types: ["memory"], intent: "current", raw: false, representation: "memory-compact-v1",
+          budget: { maxItems: 24, maxTokens: 1500 } })).assembly.items);
     }
-  };
-  const visible = rows.map(({ id }) => id).filter(id => !verdicts.get(id)).sort();
-  for (const [name, ids] of Object.entries({ ...shown, recent: await pages("recent"), exported: await pages("exportMemories") })) {
-    assert.deepEqual(ids.sort(), visible, name);
-  }
-
-  // Brief facts carry no vector or shingles, and a recall reads few whole facts: those near the memories it checks.
-  f.read.length = 0;
-  await f.service.recall(f.scope, f.memories.find(({ id }) => id === "beyond-body-only").text, { limit: 5, cursor: null, mode: "plugin" });
-  const texts = f.read.filter(row => (row.kind ?? row.body.kind) === "text");
-  const light = texts.filter(row => row.brief === true), whole = new Set(texts.filter(row => row.brief !== true).map(row => row.fact_id));
-  assert.equal(light.length, brief ? 2 * vectorCount : 0);
-  for (const { body } of light) assert.ok(!body.text?.embedding && !body.text?.shingles && !body.shingles && body.embedding !== null);
-  assert.ok(brief ? whole.size < 30 : whole.size === vectorCount, String(whole.size));
-});
-
-test("a forgotten vector without a direction hides every memory with a vector, as with whole facts", dbTest, async t => {
-  const f = await open(t, 80);
-  await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, text_hash, embedding, origin, created_at)
-    VALUES ('zero', $1, 'text', $2, $3, 'forget', now())`, [f.owner, sha("zero"), JSON.stringify(Array(1536).fill(0))]);
-  assert.ok([...(await f.whole()).values()].every(hidden => hidden));
-  assert.deepEqual((await f.service.recent(f.scope, { cursor: null, limit: 50 })).items, []);
-  assert.deepEqual((await f.service.recall(f.scope, f.memories[7].text, { limit: 5, cursor: null, mode: "search" })).items, []);
-});
-
-test("a memory near more facts than one batch is compared with all of them", dbTest, async t => {
-  const f = await open(t, 4);
-  const near = [300, 301].map(axis), since = String((Date.now() - 86_400_000) * 1000);
-  await f.uow.run(f.owner, {}, async tx => {
-    for (const [at, embedding] of near.entries()) for (let n = 0; n < 66; n++) {
-      const digests = [{ alg: "sha256", keyId: null, pipeline: "core", redactionVersion: 1, value: sha(`gone ${at} ${n}`) }];
-      await f.storage.suppressions.writeFact(tx, { ...f.scope, kind: "text", origin: "forget", mode: "full", actionId: `gone-${at}-${n}`,
-        explicitSaveExemptAfterUs: since, text: { digests, embedding } }, sha(`action ${at} ${n}`));
+    const pages = async list => { // Small pages, so that hidden memories fall inside and between them.
+      const ids = [];
+      for (let cursor = null; ;) {
+        const page = await f.service[list](f.scope, { cursor, limit: 7 });
+        ids.push(...page.items.map(item => item.id));
+        if ((cursor = page.nextCursor) === null) return ids;
+      }
+    };
+    const visible = rows.map(({ id }) => id).filter(id => !verdicts.get(id)).sort();
+    for (const [name, ids] of Object.entries({ ...shown, recent: await pages("recent"), exported: await pages("exportMemories") })) {
+      assert.deepEqual(ids.sort(), visible, name);
     }
-  });
-  // All of those exempt a later explicit save. This row, which is read last, exempts none.
-  await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, text_hash, embedding, created_at)
-    VALUES ('never', $1, 'text', $2, $3, now() - interval '1 day')`, [f.owner, sha("never"), JSON.stringify(near[0])]);
-  await f.pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind, created_at)
-    SELECT id, $1, id, encode(sha256(id::bytea), 'hex'), 'fact', embedding::vector, 'fixture', 'web', now()
-    FROM unnest(ARRAY['saved-0', 'saved-1'], $2::text[]) AS x(id, embedding)`, [f.owner, near.map(vector => JSON.stringify(vector))]);
-  const verdicts = await f.whole();
-  const shown = new Set((await f.service.recent(f.scope, { cursor: null, limit: 50 })).items.map(({ id }) => id));
-  assert.deepEqual(["saved-0", "saved-1"].map(id => [verdicts.get(id), shown.has(id)]), [[true, false], [false, true]]);
-});
 
-test("source messages are still compared with every forgotten sentence", dbTest, async t => {
-  const f = await open(t, 80);
-  const { rows: [tea] } = await f.pool.query("SELECT id FROM memories WHERE user_id = $1 AND text LIKE 'Tea%'", [f.owner]);
-  const options = { hashSessionKey: f.sessionKey, fingerprintKeys: () => [f.key] };
-  await f.reading(async tx => {
-    const query = f.bound(tx), sources = async visibility =>
-      (await retainedReceipts(query, f.scope, [tea.id], visibility, options)).receipts.get(tea.id)?.map(({ messageId }) => messageId);
-    assert.deepEqual(await sources(await pg.readVisibility(query, f.owner, f.sessionKey)), ["plain"]);
-    assert.deepEqual(await sources(await readVisibility(query, f.owner, f.sessionKey, undefined, undefined, rowChecks(tx))), ["plain"]);
-    const [item] = await f.storage.hydrate.hydrate(tx, f.selection, [{ type: "memory", id: tea.id, namespace: null }], "read");
-    assert.deepEqual(item.receipts.map(({ messageId }) => messageId), ["plain"]);
+    // Brief facts carry no vector or shingles, and a recall reads few whole facts: those near the memories it checks.
+    f.read.length = 0;
+    await f.service.recall(f.scope, f.memories.find(({ id }) => id === "beyond-body-only").text, { limit: 5, cursor: null, mode: "plugin" });
+    const texts = f.read.filter(row => (row.kind ?? row.body.kind) === "text");
+    const light = texts.filter(row => row.brief === true), whole = new Set(texts.filter(row => row.brief !== true).map(row => row.fact_id));
+    assert.equal(light.length, brief ? 2 * vectorCount : 0);
+    for (const { body } of light) assert.ok(!body.text?.embedding && !body.text?.shingles && !body.shingles && body.embedding !== null);
+    assert.ok(brief ? whole.size < 30 : whole.size === vectorCount, String(whole.size));
   });
-});
 
-test("brief facts serve row checks only, and no other reader of the same transaction gets them", dbTest, async t => {
-  const f = await open(t, 80);
-  await f.reading(async tx => {
-    const cache = new Map(), query = f.bound(tx);
-    const brief = await readVisibility(query, f.owner, f.sessionKey, cache, undefined, rowChecks(tx));
-    const incoming = { text: quoted, textHash: sha(quoted), embedding: axis(hostQuoted) };
-    for (const [name, use] of Object.entries({
-      "facts for source messages, cards or topics": () => brief.selectedFacts([null]),
-      "a new memory": () => brief.blocks(f.scope, incoming, "full"),
-      "a new memory's conversation": () => brief.blocksSession(f.scope, { client: "capture", sessionId: "tea" }),
-      "a subset of the facts": () => brief.restrictTo(new Set()),
-    })) assert.throws(use, { code: "internal_error" }, name);
-    const vectors = facts => facts.filter(({ fact }) => fact.kind === "text" && fact.text.embedding?.length === 1536).length;
-    const other = await readVisibility(query, f.owner, f.sessionKey, cache);
-    assert.equal(vectors(await brief.wholeFacts([null])), vectors(other.selectedFacts([null])));
-    assert.equal(vectors(other.selectedFacts([null])), 80);
-    assert.equal(other.blocks(f.scope, incoming, "full"), true);
+  await t.test("a forgotten vector without a direction hides every memory with a vector, as with whole facts", async () => {
+    const f = await open(database, 80);
+    await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, text_hash, embedding, origin, created_at)
+      VALUES ('zero', $1, 'text', $2, $3, 'forget', now())`, [f.owner, sha("zero"), JSON.stringify(Array(1536).fill(0))]);
+    assert.ok([...(await f.whole()).values()].every(hidden => hidden));
+    assert.deepEqual((await f.service.recent(f.scope, { cursor: null, limit: 50 })).items, []);
+    assert.deepEqual((await f.service.recall(f.scope, f.memories[7].text, { limit: 5, cursor: null, mode: "search" })).items, []);
   });
-  // Two checks at once, and one after a failed read, must not take a memory for checked before its answer arrived.
-  await f.reading(async tx => {
-    let failures = 1;
-    const query = (sql, values) => sql.includes("near.facts") && failures-- > 0 ? Promise.reject(new Error("lost")) : pg.query(tx, sql, values);
-    const { rows } = await query(`SELECT ${visibilityColumns(false)} FROM memories WHERE user_id = $1 AND id = 'plugin-0'`, [f.owner]);
-    const visibility = await readVisibility(query, f.owner, f.sessionKey, new Map(), undefined, rowChecks(tx));
-    const hidden = async () => (await visibility.check(rows.map(row => readEntry(row, f.owner))))[0].hidden;
-    const [lost, ...rest] = await Promise.allSettled([hidden(), hidden(), hidden()]);
-    assert.equal(lost.status, "rejected");
-    assert.deepEqual([...rest.map(({ value }) => value), await hidden()], [true, true, true]);
+
+  await t.test("a memory near more facts than one batch is compared with all of them", async () => {
+    const f = await open(database, 4);
+    const near = [300, 301].map(axis), since = String((Date.now() - 86_400_000) * 1000);
+    await f.uow.run(f.owner, {}, async tx => {
+      for (const [at, embedding] of near.entries()) for (let n = 0; n < 66; n++) {
+        const digests = [{ alg: "sha256", keyId: null, pipeline: "core", redactionVersion: 1, value: sha(`gone ${at} ${n}`) }];
+        await f.storage.suppressions.writeFact(tx, { ...f.scope, kind: "text", origin: "forget", mode: "full", actionId: `gone-${at}-${n}`,
+          explicitSaveExemptAfterUs: since, text: { digests, embedding } }, sha(`action ${at} ${n}`));
+      }
+    });
+    // All of those exempt a later explicit save. This row, which is read last, exempts none.
+    await f.pool.query(`INSERT INTO suppressions (id, user_id, kind, text_hash, embedding, created_at)
+      VALUES ('never', $1, 'text', $2, $3, now() - interval '1 day')`, [f.owner, sha("never"), JSON.stringify(near[0])]);
+    await f.pool.query(`INSERT INTO memories (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind, created_at)
+      SELECT id, $1, id, encode(sha256(id::bytea), 'hex'), 'fact', embedding::vector, 'fixture', 'web', now()
+      FROM unnest(ARRAY['saved-0', 'saved-1'], $2::text[]) AS x(id, embedding)`, [f.owner, near.map(vector => JSON.stringify(vector))]);
+    const verdicts = await f.whole();
+    const shown = new Set((await f.service.recent(f.scope, { cursor: null, limit: 50 })).items.map(({ id }) => id));
+    assert.deepEqual(["saved-0", "saved-1"].map(id => [verdicts.get(id), shown.has(id)]), [[true, false], [false, true]]);
   });
-  // A write sees newer rows in every statement, so it reads every fact whole.
-  f.read.length = 0;
-  const refs = f.memories.map(({ id }) => ({ type: "memory", id, namespace: null }));
-  const allowed = await f.uow.run(f.owner, {}, tx => f.storage.fence.assertVisible(tx, f.selection, refs));
-  const verdicts = await f.whole();
-  assert.deepEqual(allowed.map(({ id }) => id).sort(), f.memories.map(({ id }) => id).filter(id => !verdicts.get(id)).sort());
-  assert.ok(f.read.length > 0 && f.read.every(row => row.brief !== true));
+
+  await t.test("source messages are still compared with every forgotten sentence", async () => {
+    const f = await open(database, 80);
+    const { rows: [tea] } = await f.pool.query("SELECT id FROM memories WHERE user_id = $1 AND text LIKE 'Tea%'", [f.owner]);
+    const options = { hashSessionKey: f.sessionKey, fingerprintKeys: () => [f.key] };
+    await f.reading(async tx => {
+      const query = f.bound(tx), sources = async visibility =>
+        (await retainedReceipts(query, f.scope, [tea.id], visibility, options)).receipts.get(tea.id)?.map(({ messageId }) => messageId);
+      assert.deepEqual(await sources(await pg.readVisibility(query, f.owner, f.sessionKey)), ["plain"]);
+      assert.deepEqual(await sources(await readVisibility(query, f.owner, f.sessionKey, undefined, undefined, rowChecks(tx))), ["plain"]);
+      const [item] = await f.storage.hydrate.hydrate(tx, f.selection, [{ type: "memory", id: tea.id, namespace: null }], "read");
+      assert.deepEqual(item.receipts.map(({ messageId }) => messageId), ["plain"]);
+    });
+  });
+
+  await t.test("brief facts serve row checks only, and no other reader of the same transaction gets them", async () => {
+    const f = await open(database, 80);
+    await f.reading(async tx => {
+      const cache = new Map(), query = f.bound(tx);
+      const brief = await readVisibility(query, f.owner, f.sessionKey, cache, undefined, rowChecks(tx));
+      const incoming = { text: quoted, textHash: sha(quoted), embedding: axis(hostQuoted) };
+      for (const [name, use] of Object.entries({
+        "facts for source messages, cards or topics": () => brief.selectedFacts([null]),
+        "a new memory": () => brief.blocks(f.scope, incoming, "full"),
+        "a new memory's conversation": () => brief.blocksSession(f.scope, { client: "capture", sessionId: "tea" }),
+        "a subset of the facts": () => brief.restrictTo(new Set()),
+      })) assert.throws(use, { code: "internal_error" }, name);
+      const vectors = facts => facts.filter(({ fact }) => fact.kind === "text" && fact.text.embedding?.length === 1536).length;
+      const other = await readVisibility(query, f.owner, f.sessionKey, cache);
+      assert.equal(vectors(await brief.wholeFacts([null])), vectors(other.selectedFacts([null])));
+      assert.equal(vectors(other.selectedFacts([null])), 80);
+      assert.equal(other.blocks(f.scope, incoming, "full"), true);
+    });
+    // Two checks at once, and one after a failed read, must not take a memory for checked before its answer arrived.
+    await f.reading(async tx => {
+      let failures = 1;
+      const query = (sql, values) => sql.includes("near.facts") && failures-- > 0 ? Promise.reject(new Error("lost")) : pg.query(tx, sql, values);
+      const { rows } = await query(`SELECT ${visibilityColumns(false)} FROM memories WHERE user_id = $1 AND id = 'plugin-0'`, [f.owner]);
+      const visibility = await readVisibility(query, f.owner, f.sessionKey, new Map(), undefined, rowChecks(tx));
+      const hidden = async () => (await visibility.check(rows.map(row => readEntry(row, f.owner))))[0].hidden;
+      const [lost, ...rest] = await Promise.allSettled([hidden(), hidden(), hidden()]);
+      assert.equal(lost.status, "rejected");
+      assert.deepEqual([...rest.map(({ value }) => value), await hidden()], [true, true, true]);
+    });
+    // A write sees newer rows in every statement, so it reads every fact whole.
+    f.read.length = 0;
+    const refs = f.memories.map(({ id }) => ({ type: "memory", id, namespace: null }));
+    const allowed = await f.uow.run(f.owner, {}, tx => f.storage.fence.assertVisible(tx, f.selection, refs));
+    const verdicts = await f.whole();
+    assert.deepEqual(allowed.map(({ id }) => id).sort(), f.memories.map(({ id }) => id).filter(id => !verdicts.get(id)).sort());
+    assert.ok(f.read.length > 0 && f.read.every(row => row.brief !== true));
+  });
 });
