@@ -160,6 +160,9 @@ export async function runCandidate(fixture, prepare = binary => migrateFixture(f
   const entries = cases();
   assert.equal(entries.length, golden.exchanges.length);
   let deleteChecks = 0;
+  // The published engine saved a running turn before a compaction. The candidate waits until the turn
+  // ends, because the turn may still forget a memory. Its end must then lead to the published result.
+  const waitsForItsEnd = new Set(['claude complete', 'codex precompact']);
   const matched = { claude: 0, codex: 0 };
   for (const [index, step] of entries.entries()) {
     const expected = golden.exchanges[index], client = clients[step.client];
@@ -215,6 +218,15 @@ export async function runCandidate(fixture, prepare = binary => migrateFixture(f
     const cardsBefore = cardIds(target);
     const actual = step.client === 'codex' ? child(binary, ['hook-fixture', ...argv], input) : child(argv[0], argv.slice(1), input);
     assert.deepEqual(actual, { exit: expected.exit, stdout: expected.stdout, stderr: expected.stderr }, step.label);
+    if (waitsForItsEnd.has(step.label)) {
+      const earlier = golden.exchanges[index - 1];
+      assert.deepEqual(cursor(client.request.installationDirectory), earlier.cursor, step.label + ' cursor before the turn ends');
+      assert.deepEqual(canonicalArchive(archived()), canonicalArchive(earlier.archived), step.label + ' Raw archive before the turn ends');
+      const stop = [...argv.slice(0, -1), 'Stop'], ended = JSON.stringify({ ...JSON.parse(input), hook_event_name: 'Stop' });
+      assert.equal(argv.at(-1), 'PreCompact');
+      assert.deepEqual(step.client === 'codex' ? child(binary, ['hook-fixture', ...stop], ended) : child(stop[0], stop.slice(1), ended),
+        { exit: expected.exit, stdout: expected.stdout, stderr: expected.stderr }, step.label + ' end of the turn');
+    }
     const observations = calls().slice(before);
     const outcome = observations.find(row => row.kind === 'hook')?.outcome ?? null;
     assert.equal(observations.filter(row => row.kind === 'model').length, 0);
