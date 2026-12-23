@@ -168,11 +168,11 @@ Assistant turn ends
                       └─ store durable memories with Source Receipts
 ```
 
-The bundled MCP connection also exposes explicit `remember_memory`, `recall_memory`, and `forget_memory` tools. Clients without lifecycle hooks can use those tools manually; passive capture is never claimed where the host does not expose a hook.
+The bundled MCP connection also exposes explicit tools: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`. Clients without lifecycle hooks can use those tools manually; passive capture is never claimed where the host does not expose a hook.
 
 ## Hosted plugin privacy contract
 
-- Installation is explicit. Automatic capture begins only after installation and is on by default.
+- Installation is explicit. In a new installation automatic memory is off, and automatic capture begins only after you turn it on.
 - Only textual user and assistant message blocks are allowlisted.
 - Tool-result and tool-use blocks are excluded, except the question and your answer in a menu, and a plan with your answer (from plugin 0.3.15); the plugin does not read arbitrary project files. Ordinary user/assistant text can still contain pasted file contents, terminal output, paths, or repository names and is eligible for processing.
 - Supported credential shapes are replaced with `[REDACTED]` locally in both capture text and automatic recall queries before transmission. Redaction is best-effort, not a guarantee that every secret is recognized. The hosted service redacts again as defense in depth.

@@ -51,12 +51,13 @@ Manual fallback inside Claude Code:
 See the repository README for exact commands, privacy guarantees, and local development.
 
 The plugin has no npm dependencies. It needs the Node.js runtime already required by Claude Code.
-The bundled Cairn MCP server also exposes explicit `remember_memory`, `recall_memory`, and
-`forget_memory` tools.
+The Cairn connector in the plugin also gives Claude tools to save, find, read and forget single
+items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`.
 
 ## Privacy controls
 
-- Automatic capture starts only after explicit plugin installation and is on by default.
+- Automatic capture is off in a new installation. It starts only after you turn automatic memory
+  on, in the plugin's settings or with `npx @cairn-ink/memory setup`.
 - Only textual user and assistant message blocks are allowlisted. From 0.1.1, user-role records that
   Claude Code writes itself are not sent. That covers meta records (local-command caveats,
   image-source notes), compaction summaries, records carrying a tool result, and text that starts
@@ -245,8 +246,10 @@ removes it once the turn is saved. When it could not be saved, for example becau
 not answer or the computer was shut down, the record stays and the turn is made up: by the next
 save of the same conversation, which goes on from its last position, or when you start a new
 conversation in the same project folder (at most five conversations per start, newest first; records
-end after 30 days). A new conversation reads only the text that was due then. What you typed after
-it, for example with `CAIRN_MEMORY_CAPTURE=off`, is not part of it. It makes up nothing after a
+end after 30 days). A new conversation sends only the text that was due then, or up to the end that
+the failed save had noted for itself. What you typed after it, for example with
+`CAIRN_MEMORY_CAPTURE=off`, is not part of it. From 0.3.15 the plugin only looks there, on your
+computer, whether the same turn went on to forget something in Cairn. It makes up nothing after a
 pause, on the website or here, under another account or token, or after you turned automatic memory
 off.
 
