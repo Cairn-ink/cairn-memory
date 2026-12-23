@@ -1,8 +1,9 @@
 import { previousVersions } from './capture-codex-qualification.mjs';
-import { keyed, verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
+import { keyed, rawRecordSourceIdentity, verifyRawRecordSource } from '../../integrations/client/raw/message.mjs';
 import { planRawBatch, restoreRawBatch } from '../../integrations/client/raw/planner.mjs';
 import { scanRawRecordRanges } from '../../integrations/client/raw/bounds.mjs';
 import { fault } from './capture-input.mjs';
+import { restOfTurn } from './capture-look-ahead.mjs';
 import { noteFormat, noteBlockCause, clearsOnce, markClearOnceBlock, noteRecordLimitSkip, validateCursor, writeCursor } from './capture-state.mjs';
 import { MAX_REDACTED_MESSAGE_UNITS, RECORD_LIMIT, exceedsCaptureMessageLimit, openWorkerSource, producerInput, producerOptions, prepareCaptureRecord,
   sourceSize, verifyCursorSource, anchor, sourceReason }
@@ -38,7 +39,7 @@ async function captureMessage(message, selectedUnitBound) {
 }
 
 // `allowed` is asked before every record. `goesOn` reads more and is asked before every message.
-export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed, goesOn = allowed }) {
+export async function advanceCapture({ options, identity, context, opened, cursor, operation, bytes, dispatch, allowed, goesOn = allowed, endedTurn }) {
   const { client, namespace } = options.authority;
   const projectId = namespace.projectId || null;
   if (cursor.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
@@ -46,8 +47,10 @@ export async function advanceCapture({ options, identity, context, opened, curso
   let selected, scan, scanEnd, advanced = false, cursorWriteFailed = false;
   // Inspected records without a message, after the cursor and not yet committed to it.
   let skipped = [];
+  // Up to here, the turns may be saved, without the records that a program wrote into them.
+  let looked = 0, apart = new Set();
   const position = () => skipped.at(-1) ?? cursor;
-  const after = selected => selected.user ? selected.unread === true : position().suppressReplies;
+  const after = (selected, at = position()) => selected.user ? selected.unread === true : at.suppressReplies;
   const save = async (next, suppress = next.suppressReplies) => {
     if (suppress) next.suppressReplies = true;
     else delete next.suppressReplies;
@@ -66,6 +69,17 @@ export async function advanceCapture({ options, identity, context, opened, curso
       }
       return await anchor(identity, fresh, end);
     } finally { await fresh.close(); }
+  }
+  // What later messages depend on in a turn that is left out.
+  async function past(marks) {
+    let { selection, suppressReplies } = cursor;
+    for (const range of marks) {
+      const binding = producerInput(options, identity, context, opened.source, range, cursor.issuedOrdinal + 1, selection);
+      const selected = await prepareCaptureRecord(binding, producerOptions(identity, operation), { read: false });
+      suppressReplies = after(selected, { suppressReplies });
+      selection = selectionAfter(client, { selection }, selected);
+    }
+    return { selection, suppressReplies };
   }
   async function commitSkipped() {
     if (!skipped.length) return;
@@ -111,6 +125,27 @@ export async function advanceCapture({ options, identity, context, opened, curso
         range = next.value;
       }
       if (range.start !== position().offset) fault('source_changed');
+      if (!pending && range.start >= looked) {
+        const turn = await restOfTurn({ client, file: opened.file, start: range.start, end: sourceEnd, endedTurn },
+          producerOptions(identity, operation));
+        // A later event saves a turn that is still going on. A turn that forgets or corrects a memory
+        // repeats what should go, so none of it is saved. The cursor stays in front of it until
+        // another turn follows, because the client can still add to it.
+        if (turn.open || turn.out) {
+          await commitSkipped();
+          if (turn.last && !turn.whole) return { status: 'waiting', reason: 'partial_record' };
+          if (turn.last) return { status: advanced ? 'progress' : 'ready' };
+          const source = { ...cursor.source, anchor: await prove([], turn.end) };
+          await save({ ...cursor, offset: turn.end, source, ...await past(turn.marks) });
+          advanced = true;
+          await scan.return();
+          scan = undefined;
+          continue;
+        }
+        looked = turn.end;
+        ({ apart } = turn);
+      }
+      const passed = !pending && apart.has(range.start);
       const binding = producerInput(options, identity, context, opened.source, range,
         pending ? pending.projection.messageOrdinal : cursor.issuedOrdinal + 1, position().selection);
       // Older pending messages committed the running version. Match the raw
@@ -130,10 +165,11 @@ export async function advanceCapture({ options, identity, context, opened, curso
         }
         fault('source_changed');
       } : undefined;
-      selected = await prepareCaptureRecord(binding, producerOptions(identity, operation), position().suppressReplies, restore);
+      selected = passed ? { disposition: 'excluded', sourceIdentity: await rawRecordSourceIdentity(binding, producerOptions(identity, operation)) }
+        : await prepareCaptureRecord(binding, producerOptions(identity, operation), { suppressReplies: position().suppressReplies, restore });
       if (selected.disposition === 'excluded' && !pending) {
         skipped.push({ binding, unread: selected.unread, sourceIdentity: selected.sourceIdentity, offset: range.end,
-          suppressReplies: after(selected), selection: selectionAfter(client, position(), selected) });
+          suppressReplies: after(selected), selection: passed ? position().selection : selectionAfter(client, position(), selected) });
         selected = undefined;
         if (skipped.length === GROUP.records || range.end - cursor.offset >= GROUP.bytes) await commitSkipped();
         continue;

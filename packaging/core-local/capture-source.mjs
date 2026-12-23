@@ -107,7 +107,8 @@ function memoryScratch(state) {
   };
 }
 
-export async function prepareCaptureRecord(input, options, suppressReplies = false, restore) {
+// With `read: false`, the message is not opened: its text would go through a file in the temporary folder.
+export async function prepareCaptureRecord(input, options, { read: opens = true, suppressReplies = false, restore } = {}) {
   const { source, range, ...rest } = input;
   const length = range.end - range.start;
   const claude = input.client === 'claude-code', overBytes = length > RECORD_LIMIT;
@@ -166,7 +167,7 @@ export async function prepareCaptureRecord(input, options, suppressReplies = fal
     const selectedUnits = view?.file.units;
     // The producer below counts the same and refuses such a message each time.
     const overLimit = opaque || !result.reason && (exceedsCaptureMessageLimit(selectedUnits) || metadata > state.limits.metadataByteLimit);
-    if (overLimit || result.reason) {
+    if (overLimit || result.reason || !opens) {
       // Use the producer's canonical source commitment for the fresh-file proof.
       const sourceIdentity = rawKeyed(options.identityKey, 'source', binding).update(raw).digest('hex');
       return { disposition: overLimit ? 'over_limit' : 'excluded', sourceIdentity,

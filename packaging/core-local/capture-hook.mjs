@@ -200,6 +200,7 @@ async function capture(binding, legacy, input, operation, allowed) {
         const goesOn = client !== 'codex' ? allowed : async () => await allowed() &&
           (await savingVerdict(binding.supportPath, context.host)).status !== 'changed';
         return await advanceCapture({ options, identity, context, opened, cursor, operation, bytes, allowed, goesOn,
+          endedTurn: input.event === 'Stop' ? context.turn : null,
           dispatch: (selection, message, recovering) => runtime.run(selection.sessionId, async ({ service, scope }) => {
             await markUsed(input.directory);
             const result = await dispatchCapture(service, scope, selection, message, operation.signal, recovering);
