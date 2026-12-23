@@ -84,9 +84,9 @@ async function engine(t, { beforeUpgrade = async () => {} } = {}) {
   renameSync(join(app, 'package'), packaged);
   const executable = join(packaged, 'packaging/core-local/capture-cli.mjs');
   const installationDirectory = join(f.root, 'capture', 'codex');
-  const sourceRoot = join(f.home, 'sources'), support = join(f.home, 'support');
+  const sourceRoot = join(f.home, 'sources'), support = join(f.root, 'capture-support/codex');
   const usageRoot = join(f.root, 'usage'), clientConfigPath = join(f.home, 'hooks.json');
-  for (const dir of [dirname(installationDirectory), sourceRoot, support, usageRoot]) mkdirSync(dir, { mode: 0o700 });
+  for (const dir of [dirname(installationDirectory), sourceRoot, dirname(support), support, usageRoot]) mkdirSync(dir, { mode: 0o700 });
   const config = join(support, 'installation.json'), codex = join(f.home, 'codex');
   writeFileSync(config, '{}\n', { mode: 0o600 });
   writeFileSync(clientConfigPath, '{}\n', { mode: 0o600 });
@@ -212,15 +212,15 @@ test('a conversation is saved right after an upgrade, also when the previous eng
     assert.equal(last, 'capture-native-published');
     assert.deepEqual(readdirSync(folder), before);
   } });
-  assert.deepEqual(readdirSync(folder), before.filter(name => name !== host.identity + '.local-attempt.json'));
-  assert.ok(existsSync(join(dirname(f.config), 'linked.json')));
-
+  const after = readdirSync(folder);
   const { say, hook } = f.conversation('synthetic-session');
   await hook('UserPromptSubmit', host);
   say('first');
   await hook('Stop', host);
   assert.deepEqual(f.saved(), ['first']);
   assert.deepEqual(await codexCheckStatus(f.config), qualified);
+  assert.deepEqual(after, before.filter(name => name !== host.identity + '.local-attempt.json'));
+  assert.ok(existsSync(join(dirname(f.config), 'linked.json')));
 });
 
 test('a Codex event waits for its turn only when something could be lost', linux, async t => {
