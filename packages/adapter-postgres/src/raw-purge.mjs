@@ -14,6 +14,7 @@ import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-cor
 import { conversationSessions } from "./raw-session.mjs";
 import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawFactVerdict } from "./raw-visibility.mjs";
+import { citedWords, markForgotten } from "./said-again.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
 /** @import { ForgetFactTexts, PassageFingerprint, RawSourceTuple } from "../../core/src/ports/privacy.d.ts" */
@@ -23,6 +24,7 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
 /** @import { RawOptions } from "./raw-options.d.mts" */
 /** @import { RawScanFingerprints } from "./raw-text-fingerprints.mjs" */
 /** @import { RawFactVerdictOptions } from "./raw-visibility.mjs" */
+/** @import { Repeat } from "./said-again.mjs" */
 /** @import { Run } from "./uow.mjs" */
 /** @typedef {Connection["query"]} Query */
 /** @typedef {Awaited<ReturnType<NonNullable<RawOptions["fingerprintKeys"]>>>} FingerprintKeys */
@@ -33,13 +35,14 @@ import { createRawFactVerdict } from "./raw-visibility.mjs";
  *   scanFingerprints?: RawScanFingerprints}} FactOptions */
 /** @typedef {Pick<RawFactVerdictOptions, "fingerprintKeys" | "throwOnKeyFailure"> &
  *   Pick<RawOptions, "keepSiblingMemories">} ReadKeys */
-/** @typedef {{id: string, content: string, occurred_at?: string, normalized_empty?: true,
+/** @typedef {{id: string, role?: string, content: string, occurred_at?: string, normalized_empty?: true,
  *   legacy_fingerprint?: {text_hmac: string, key_id: string, shingles: string[]}, document_ill_formed?: true}} LedgerMessage */
 /** @typedef {(message: LedgerMessage) => Promise<boolean>} LedgerMatch */
 /** @typedef {(source: MessageAddress & {content: string, occurredAtMs: number | null}, positiveOnly?: boolean) => Promise<boolean>} SourceMatch */
 /** @typedef {(source: MessageAddress & {content: string}) => boolean} SiblingSources */
 /** @typedef {{memoryId?: string, says: (text: string) => Promise<boolean>}} ForgottenText */
 /** @typedef {(sources: readonly MessageAddress[]) => Promise<number>} RecordDenials */
+/** @typedef {(source: Repeat, content: string) => void} OnErase Receives the address and the matching text of each message a scan erases. */
 
 const HOSTED_TIME = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/u;
 export const RAW_PURGE_PAGE = 2000;
@@ -367,8 +370,15 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact), scanFingerprints, grams);
   const matchForget = !forget.length ? undefined : forget.length === facts.length ? matchText :
     prepareRawTextMatcher(scope, keys, forget.map(prepareRowMatchFact), scanFingerprints, grams);
+  const cited = options.keepSiblingMemories ? await citedWords(query, scope, facts) : undefined;
+  /** @type {Repeat[]} */
+  const repeats = [];
+  /** @type {OnErase | undefined} */
+  const onErase = cited && (({ client, sessionId, messageId, role }, content) => {
+    if (cited.has(content)) repeats.push({ client, sessionId, messageId, role });
+  });
   /** @param {LedgerMessage} message */
-  const matches = ({ content, legacy_fingerprint }) => matchText(content, legacy_fingerprint);
+  const matches = async ({ content, legacy_fingerprint }) => cited?.has(content) || await matchText(content, legacy_fingerprint);
   /** @type {LedgerMatch | undefined} */
   const matchesForget = matchForget && (({ content, legacy_fingerprint }) => matchForget(content, legacy_fingerprint));
   const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints,
@@ -380,9 +390,10 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   /** @type {Map<string, string>} */
   const deletedOriginals = new Map();
   const { rawDeleted, denied } = await scanRawText(query, scope,
-    { matches, matchesForget, denies, keeps, deletedSources, visibleBeforePurge, deletedOriginals });
+    { matches, matchesForget, denies, keeps, deletedSources, visibleBeforePurge, deletedOriginals, onErase });
   const { denied: ledgerDenied, ...scrubbed } = await scrubLedger(query, scope, [],
-    { matches, matchesForget, ledgerSources, denies, keeps, visibleBeforePurge, deletedOriginals });
+    { matches, matchesForget, ledgerSources, denies, keeps, visibleBeforePurge, deletedOriginals, onErase });
+  if (cited) await markForgotten(query, scope.owner, cited.memoryId, repeats);
   return { rawDeleted, ...scrubbed, denied: denied + ledgerDenied > 0, forgotten: forgottenText(facts, denies) };
 }
 
@@ -402,10 +413,10 @@ async function deniesSource(source, message, { matchesForget, denies, keeps }) {
 
 /** @param {Query} query @param {Scope} scope
  * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, denies?: SourceMatch, keeps?: SiblingSources, record?: RecordDenials,
- *   deletedSources?: RawSourceTuple[], visibleBeforePurge?: Set<string>, deletedOriginals?: Map<string, string>}} options */
+ *   deletedSources?: RawSourceTuple[], visibleBeforePurge?: Set<string>, deletedOriginals?: Map<string, string>, onErase?: OnErase}} options */
 async function scanRawText(query, scope, {
   matches, matchesForget, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
-  deletedSources, visibleBeforePurge, deletedOriginals,
+  deletedSources, visibleBeforePurge, deletedOriginals, onErase,
 }) {
   let rawDeleted = 0;
   let denied = 0;
@@ -431,6 +442,7 @@ async function scanRawText(query, scope, {
         for (const version of rawTextVersions(row)) {
           if (matches && !await matches(version)) continue;
           purge = !!matches;
+          onErase?.(version, version.content);
           if (await deniesSource(version, version, { matchesForget, denies, keeps })) {
             deny = true;
             break;
@@ -529,10 +541,10 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
 /** @param {Query} query @param {Scope} scope @param {readonly Session[]} sessions
  * @param {{matches?: LedgerMatch, matchesForget?: LedgerMatch, messageIds?: Map<string, Set<string>>,
  *   ledgerSources?: MessageAddress[], denies?: SourceMatch, keeps?: SiblingSources, record?: RecordDenials, visibleBeforePurge?: Set<string>,
- *   deletedOriginals?: Map<string, string>}} [options] */
+ *   deletedOriginals?: Map<string, string>, onErase?: OnErase}} [options] */
 export async function scrubLedger(query, scope, sessions, {
   matches, matchesForget, messageIds, ledgerSources, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
-  visibleBeforePurge, deletedOriginals,
+  visibleBeforePurge, deletedOriginals, onErase,
 } = {}) {
   const targets = JSON.stringify(sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId })));
   const namespace = namespaceKey(scope.namespace, true);
@@ -591,7 +603,10 @@ export async function scrubLedger(query, scope, sessions, {
           if (selected) {
             if (message.content !== "") {
               // Outbox IDs can escape characters that a ledger source's text column cannot store.
-              if (matches && pgText(messageId)) removed.push(source);
+              if (matches && pgText(messageId)) {
+                removed.push(source);
+                onErase?.({ ...source, role: message.role }, message.content);
+              }
               message.content = "";
               ledgerBlanked++;
               changed = true;

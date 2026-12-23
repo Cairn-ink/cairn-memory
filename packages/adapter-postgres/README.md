@@ -196,6 +196,16 @@ deleted. Every other match denies its message as before, also when the message i
 captured again later, and earlier denials stay. A denied message hides every memory
 that cites it, whatever else the memory cites. The default is off.
 
+A memory often tells in other words what the person said, so the same message in
+another conversation does not match the forgotten text. With the same option, a
+forget also deletes every message that repeats, word for word, what the person said
+in a message the forgotten memory cites, if that message has a word in common with
+the memory. Words such as "yes", "please" and "continue" do not count, so an answer
+like "yes, do it the way you said" stays wherever it was said. A repeat is not
+denied, and other memories that cite it stay. It is recorded as a forgotten source,
+so it is not stored when a client sends it again. If the memory is in another
+language than the message, any word that says something is enough.
+
 The helper returns validated facts with the supplied owner and `actionId: "legacy"`.
 The copy supplies storage IDs and epochs. A read matches a legacy edit by
 physical `text_hash` equality alone. Full legacy facts also use digest and
