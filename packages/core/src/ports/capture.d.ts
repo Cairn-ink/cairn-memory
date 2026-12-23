@@ -10,7 +10,8 @@ export interface CaptureMessage {
   role: Role;
   /** Normalized (NFKC, no lone surrogates, no NUL) and redacted before it reaches a port. */
   content: string;
-  /** The text as it was written, when `content` is only its converted form. Core sets it, to be stored beside `content` and shown.
+  /** The text as it was written (no lone surrogates, no NUL), when `content` is only its converted form. Core sets it for a store
+   * that declares `originalText`, to be stored beside `content` and shown.
    * A store returns it only while it still converts to `content`, and empties it in every write that changes `content`.
    * No comparison, search, digest or model reads it. */
   original?: string;
@@ -133,7 +134,7 @@ export interface RawCapture {
   recordForgottenImportSources?(tx: Tx, scope: Scope, session: Pick<CaptureKey, "client" | "sessionId">,
     messages: readonly CaptureMessage[], options: {
       forgotten: readonly number[];
-      /** Original text in message order, for forget-only matching. Never retained. */
+      /** Original text in message order, for forget-only matching. Never retained, unlike `CaptureMessage.original`. */
       originals?: readonly string[];
     }): Promise<{ denied: number }>;
 }
