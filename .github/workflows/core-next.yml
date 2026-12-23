@@ -128,8 +128,8 @@ jobs:
   linux-cutover:
     runs-on: ubuntu-latest
     # A test process that never exits would otherwise hold the job until the
-    # 6-hour default. Finished Linux cutover jobs have taken at most about 20 minutes.
-    timeout-minutes: 45
+    # 6-hour default. Finished Linux cutover jobs have taken at most about 33 minutes.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
