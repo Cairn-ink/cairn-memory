@@ -10,7 +10,7 @@ import { appliedTextAtVersion } from "../../core/src/raw-corrections/applied.mjs
 import { decodeRequest, hostedTime, jsonbSource, pgText } from "./capture-input.mjs";
 import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
-import { deniedReceiptAddress, forgottenReceiptAtAddress, readEntry, sourceAddressClientPredicates, visibilityColumns } from "./memory-rows.mjs";
+import { deniedReceiptAddress, forgottenReceiptAtAddress, readEntry, visibilityColumns } from "./memory-rows.mjs";
 import { createRowFactCheck, rowFactCandidate, rowVisibilityPolicy } from "./memory-visibility.mjs";
 import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions } from "./raw-session.mjs";
@@ -322,8 +322,8 @@ function countSentences(text) {
 }
 
 /** The messages a forget must not deny, because other memories can cite them for the rest of what they say.
- * The forgotten memory cites such a message itself, from the conversation this forget withholds anyway,
- * and the message has more sentences than the forgotten text.
+ * The forgotten memory cites such a message itself, from any conversation, and the message has more sentences
+ * than the forgotten text. The message is deleted all the same, and that citation keeps it from being stored again.
  * @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts
  * @returns {Promise<SiblingSources | undefined>} */
 async function siblingSources(query, scope, facts) {
@@ -331,9 +331,7 @@ async function siblingSources(query, scope, facts) {
   if (scope.namespace !== null || fact?.kind !== "text" || !fact.sourceMemory) return undefined;
   const { rows } = await query(`SELECT m.text, r.client, r.session_id, r.message_id
     FROM memories m JOIN core_memory_receipts r ON r.user_id = m.user_id AND r.memory_id = m.id
-    WHERE m.user_id = $1 AND m.id = $2 AND r.forgotten_at IS NULL AND r.session_id = m.source_session_id
-      AND (${sourceAddressClientPredicates("r.client", "m.source_client", "r.session_id").join(" OR ")})`,
-  [scope.owner, fact.sourceMemory.id]);
+    WHERE m.user_id = $1 AND m.id = $2 AND r.forgotten_at IS NULL`, [scope.owner, fact.sourceMemory.id]);
   if (!rows.length) return undefined;
   const forgotten = countSentences(rows[0].text);
   return ({ client, sessionId, messageId, content }) => rows.some(row =>

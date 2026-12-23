@@ -189,10 +189,10 @@ A forget also denies every message whose text matches the forgotten memory, whic
 hides all memories that cite the message. Set `keepSiblingMemories: true` on both
 `createPostgresSuppressionStore` and `createPostgresRawPorts` to keep the ones that
 only share a message with it. The exception applies to a message that the forgotten
-memory cites from its own conversation, when the match is certain and the message
-has more sentences than the forgotten text. The message itself is still deleted.
-Every other match denies its message as before, and earlier denials stay. The
-default is off.
+memory cites itself, from any conversation, when the match is certain and the
+message has more sentences than the forgotten text. The message itself is still
+deleted. Every other match denies its message as before, also when the message is
+captured again later, and earlier denials stay. The default is off.
 
 With the same option, a memory outlives a denied message that it cites next to
 sources of its own. All of this must hold:

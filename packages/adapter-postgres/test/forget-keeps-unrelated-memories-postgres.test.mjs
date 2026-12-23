@@ -215,6 +215,28 @@ test("a memory goes when the denied message is all it cites from that conversati
   assert.deepEqual(await f.sources(party), ["p1", "q2"]);
 });
 
+for (const keyed of [false, true]) test(`what was said again in another conversation is compared the same way, ${keyed ? "keyed" : "keyless"}`, dbTest, async () => {
+  const f = await open({ keyed });
+  const market = "The spring market opens on the ninth of April.", company = "The mail company is Resend.", stall = "The stall stands next to the boathouse.";
+  const again = [you("b1", `${resend} ${market}`), you("b2", resend), you("b3", stall)];
+  assert.equal(await f.say("talk", talk(), store, newsletter), "done");
+  assert.equal(await f.say("later", again, [resend, ["b1", "b2"]], [market, ["b1"]], [company, ["b2"]], [stall, ["b2", "b3"]]), "done");
+  assert.deepEqual(await f.sources(resend), ["b1", "b2", "q2"]);
+  assert.equal(await f.forget(resend), "forgotten");
+  assert.deepEqual(await f.denied(), ["b2", "q2"]);
+  assert.deepEqual(await f.shown(), [store[0], market, stall].sort());
+  assert.deepEqual([await f.sources(market), await f.sources(company), await f.sources(stall)], [["b1"], ["b2"], ["b3"]]);
+  assert.deepEqual((await f.raw()).filter(id => ["q2", "b1", "b2"].includes(id)), []);
+
+  // The same messages again bring back neither the text nor its memories. Without a key, a new conversation is only
+  // compared one whole message at a time.
+  for (const session of keyed ? ["later", "new"] : ["later"]) {
+    await f.say(session, again, [resend, ["b1", "b2"]], [company, ["b2"]]);
+    assert.deepEqual((await f.shown()).filter(text => [resend, company].includes(text)), []);
+    assert.deepEqual((await f.raw()).filter(id => ["q2", "b1", "b2"].includes(id)), []);
+  }
+});
+
 test("a memory goes when the denied message was captured with two texts", dbTest, async () => {
   for (const [second, stays] of [[resend, true], [`${resend} Lin pays for it.`, false]]) {
     const f = await open({ keyed: true });
