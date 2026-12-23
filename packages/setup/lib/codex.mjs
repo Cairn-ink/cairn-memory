@@ -7,7 +7,7 @@ import { homedir, tmpdir } from 'node:os';
 import { delimiter, join, resolve, dirname, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveCLI, qualifyBinary, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
-import { readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
+import { markFailedCheck, readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
 import { setupInstalledCodex, installedStatus, controlCodex } from './codex-runtime.mjs';
 
 // Keep routing and all Codex behavior here; browser authorization can supply
@@ -278,7 +278,10 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
       const hasAuth=Boolean(transport?.bearer_token_env_var || transport?.http_headers_helper ||
         Object.keys(transport?.http_headers??{}).length || Object.keys(transport?.env_http_headers??{}).length ||
         /(?:bearer_token_env_var|http_headers|env_http_headers|oauth|headers_helper)\s*(?:=|\])/u.test(before.text));
-      return {qualified:hostVerdict.status==='qualified' && hostVerdict.version===hostVersion,
+      const qualified=hostVerdict.status==='qualified' && hostVerdict.version===hostVersion;
+      // Setup then says that this Codex has no automatic memory, although its hooks stay.
+      if(!qualified && installedConfig && !flags.includes('--dry-run'))await markFailedCheck(installation,cliHost);
+      return {qualified,
         endpoint:usable?new URL(transport.url).origin:undefined,installed:installedConfig,before,hostVersion,
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};

@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { fixture } from './clients.test.mjs';
 import { messages, translator } from '../lib/messages.mjs';
 import { opaqueProjectId } from '../runtime/integrations/client/pairing.mjs';
-import { markFailedCheck, noFailedCheck, recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
+import { forgetFailedChecks, markFailedCheck, noFailedCheck, recordQualificationAttempt } from '../runtime/integrations/codex/installed-state.mjs';
 import { binaryIdentity } from '../runtime/integrations/codex/qualification.mjs';
 
 const library = process.env.CAIRN_SETUP_TEST_PACKAGE ?
@@ -148,5 +148,12 @@ test('setup starts without the earlier checks of Codex, and status keeps its own
   assert.match(await run('setup', '--dry-run'), /memory is paused/u);
   assert.equal(await noFailedCheck(installation, host), true);
   assert.match(await run('status'), /memory is paused/u);
+  assert.equal(await noFailedCheck(installation, host), false);
+  // Setup of both tools looks at the program itself and leaves the installed hooks as they are.
+  await forgetFailedChecks(installation);
+  assert.equal(await noFailedCheck(installation, host), true);
+  const both = await f.run();
+  assert.equal(both.code, 0, both.stdout + both.stderr);
+  assert.match(both.stdout, /does not support automatic memory/u);
   assert.equal(await noFailedCheck(installation, host), false);
 });
