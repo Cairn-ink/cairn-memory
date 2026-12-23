@@ -1,4 +1,4 @@
-import { cleanContent } from "../privacy/text.mjs";
+import { cleanContent, originalTextOf } from "../privacy/text.mjs";
 import { isMarkerOnly, redactDocumentText } from "./redaction.mjs";
 
 /** Largest message, in UTF-16 units, that capture accepts and a card can hold. */
@@ -101,6 +101,30 @@ async function cardId({ scope, client, canonicalSessionKey, messageId }) {
   return identityDigest(identity);
 }
 
+/** @param {string} body */
+function titleLine(body) {
+  return body.split("\n").find(line => line.trim())?.trim();
+}
+
+/** The card as it was written. Each part is kept only beside its own converted form.
+ * @param {string} text @param {string} title @param {string} body
+ * @returns {{ title?: string, body: string } | undefined}
+ */
+function originalCard(text, title, body) {
+  const own = originalTextOf(text.replaceAll("\r\n", "\n").split("\n").map(line => line.trimEnd()).join("\n"), body);
+  if (own === undefined) return;
+  const line = titleLine(own) ?? "";
+  let end = 0;
+  // A long first line is cut at the converted length, and one character can become several.
+  for (let length = 0; end < line.length && length < title.length;) {
+    const character = String.fromCodePoint(/** @type {number} */ (line.codePointAt(end)));
+    length += character.normalize("NFKC").length;
+    end += character.length;
+  }
+  const ownTitle = [line, line.slice(0, end)].find(candidate => candidate !== title && candidate.normalize("NFKC") === title);
+  return { ...(ownTitle === undefined ? {} : { title: ownTitle }), body: own };
+}
+
 /** @param {import("./index.mjs").DocumentCardDropReason} reason
  * @returns {import("./index.mjs").DocumentCardBuild}
  */
@@ -119,13 +143,15 @@ export async function buildDocumentCard(message, { scope, client, canonicalSessi
   if (body === null) return dropped("unmappable_redaction");
   if (isMarkerOnly(body)) return dropped("marker_only");
   if (body.length > BODY_LIMIT) return dropped("oversize");
-  const firstLine = body.split("\n").find(line => line.trim());
+  const firstLine = titleLine(body);
   if (firstLine === undefined) return dropped("empty_body");
-  const title = firstLine.trim().slice(0, TITLE_LIMIT).replace(/[\uD800-\uDBFF]$/u, "");
+  const title = firstLine.slice(0, TITLE_LIMIT).replace(/[\uD800-\uDBFF]$/u, "");
   const date = message.occurredAtMs ?? null;
+  const original = message.original === undefined ? undefined : originalCard(message.original, title, body);
   const source = { scope: { owner: scope.owner, namespace: scope.namespace }, client, canonicalSessionKey, messageId: message.id };
   return {
-    card: { id: await cardId(source), revision: REVISION, title, date, body, source, sentences: sentenceSources(body, source) },
+    card: { id: await cardId(source), revision: REVISION, title, date, body, source, sentences: sentenceSources(body, source),
+      ...(original === undefined ? {} : { original }) },
     drops: {},
   };
 }

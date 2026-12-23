@@ -6,6 +6,8 @@ export interface DocumentMessage {
   role: Role;
   /** Incoming content before capture collapses whitespace. */
   content: string;
+  /** The message as it was written, when `content` is only its converted form. */
+  original?: string;
   occurredAtMs?: number | null;
 }
 
@@ -70,6 +72,8 @@ export interface DocumentCard {
   body: string;
   source: DocumentMessageRef;
   sentences: DocumentSentence[];
+  /** The text as it was written, to show in place of `body` and, if present, `title`. Sentences do not refer to it. */
+  original?: { title?: string; body: string };
 }
 
 export type DocumentCardDropReason =

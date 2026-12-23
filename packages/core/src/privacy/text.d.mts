@@ -6,6 +6,14 @@ export declare function boundedText(value: unknown, max: number, truncate?: bool
 export declare function cleanContent(text: string): string;
 /** Historical capture pipeline: clean, NFKC, then apply hosted-current redaction. */
 export declare function prepareHostedCaptureText(text: string): string;
+/** The text as it was written, to keep beside its stored converted form. Undefined when both are the same text,
+ * when more than the conversion changed it, or when either form holds a secret. */
+export declare function originalTextOf(raw: string, content: string): string | undefined;
+/** Captured text: the converted form that is stored, compared and searched, and the text as it was written if it differs. */
+export declare function prepareCaptureText(raw: string): { content: string; original?: string };
+/** The text to show a person: as it was written, while the stored text is still its converted form.
+ * `mask` is a masking rule that the caller applies to everything it shows. */
+export declare function displayText(content: string, original: unknown, mask?: (text: string) => string): string;
 /** NFKC, lowercase, collapse whitespace, then trim. */
 export declare function normalizeForHash(text: string): string;
 /** New-content pipeline: clean, NFKC, mask, collapse whitespace, then trim. */

@@ -39,6 +39,34 @@ export function prepareHostedCaptureText(text) {
   return redactHostedCurrent(cleanContent(text).normalize("NFKC"));
 }
 
+/** The text as it was written, to keep beside its stored converted form. Undefined when both are the same text,
+ * when more than the conversion changed it, or when either form holds a secret.
+ * @param {string} raw @param {string} content The stored text.
+ */
+export function originalTextOf(raw, content) {
+  const own = cleanContent(raw);
+  return own !== content && own.normalize("NFKC") === content && redactCore(content) === content && redactCore(own) === own
+    ? own : undefined;
+}
+
+/** Captured text. Comparisons, search, fingerprints and models use only `content`.
+ * @param {string} raw @returns {{ content: string, original?: string }}
+ */
+export function prepareCaptureText(raw) {
+  const content = redactCore(cleanContent(raw).normalize("NFKC"));
+  const original = originalTextOf(raw, content);
+  return original === undefined ? { content } : { content, original };
+}
+
+/** The text to show a person: as it was written, while the stored text is still its converted form.
+ * @param {string} content @param {unknown} original
+ * @param {(text: string) => string} [mask] A masking rule that the caller applies to everything it shows.
+ */
+export function displayText(content, original, mask = text => text) {
+  const shown = mask(content);
+  return shown === content && typeof original === "string" && original.normalize("NFKC") === content ? mask(original) : shown;
+}
+
 /** @param {string} text */
 export function normalizeForHash(text) {
   return text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
