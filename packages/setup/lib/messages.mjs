@@ -24,7 +24,7 @@ const localProviderDisclosure = {
 };
 const localCaptureSetupNotice = {
   en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides the messages recorded within 30 minutes of its save time, and in some cases the whole conversation; this can include unrelated text and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off. If you chose off on first install, turn it on with setup --local --capture. Otherwise, before upgrading, you can turn capture back on with config --local-capture on. After upgrading, you cannot turn it back on.",
-  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話，可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
+  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話，其中可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
 };
 
 export const messages = {

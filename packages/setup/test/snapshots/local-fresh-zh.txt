@@ -20,21 +20,21 @@ Cairn.ink Memory 安裝程式 <version>
 Claude Code 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw
   存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000
   bytes。忘記或更正記憶時，也會隱藏記憶保存時間前後 30
-  分鐘內記錄的訊息，有時會隱藏整段對話，可能包含無關的內容，也可能漏掉其他談到相
-  同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id>
-  預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config
-  --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture
-  開啟。其他情況，升級前可用 config --local-capture on
+  分鐘內記錄的訊息，有時會隱藏整段對話，其中可能包含無關的內容，也可能漏掉其他談
+  到相同主題的對話。要移除對話，先用 raw list，再用 raw delete
+  <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local
+  --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用
+  setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on
   重新開啟。升級後無法重新開啟擷取。
 Claude Code 本機擷取：on（on）。Raw 上限：200,000,000 bytes。
 Codex 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw
   存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000
   bytes。忘記或更正記憶時，也會隱藏記憶保存時間前後 30
-  分鐘內記錄的訊息，有時會隱藏整段對話，可能包含無關的內容，也可能漏掉其他談到相
-  同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id>
-  預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config
-  --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture
-  開啟。其他情況，升級前可用 config --local-capture on
+  分鐘內記錄的訊息，有時會隱藏整段對話，其中可能包含無關的內容，也可能漏掉其他談
+  到相同主題的對話。要移除對話，先用 raw list，再用 raw delete
+  <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local
+  --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用
+  setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on
   重新開啟。升級後無法重新開啟擷取。
 Codex：請到 /hooks 核准新增的項目。
 Codex 本機擷取：on（on）。Raw 上限：200,000,000 bytes。
