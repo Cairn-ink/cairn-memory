@@ -78,7 +78,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const cardVisibility = createCardVisibility(hashSessionKey, receiptReadSafety, visibility, migratedRaw, captureControls);
   // Privacy operations continue to cover disk-resident cards when the port is disabled.
   const cards = createDocumentCards(port, index, cardVisibility, now ?? Date.now, clearCardPlacement, supportsCardVectors,
-    migratedRaw && hashSessionKey, () => cardVector?.clear(), amendmentSourceCheck(hashSessionKey), assertCaptureCardSources);
+    migratedRaw && hashSessionKey, () => cardVector?.clear(), amendmentSourceCheck(hashSessionKey), assertCaptureCardSources, monotonicMs);
   const documentCards = flags.documentCards ? handleWriteRejections(
     /** @type {Required<typeof cards.store>} */ (cards.store),
     ["put", "linkMemories", "amend", "hideAmendment", "hide", "hideWhere", "purgeById", "markStale",
@@ -92,7 +92,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
   const supersession = flags.supersession ? handleWriteRejections(relations.supersession, ["record", "markHistorical", "restore"]) : undefined;
   const conflicts = flags.conflictEdges ? handleWriteRejections(relations.conflicts, ["insert", "invalidate"]) : undefined;
   const { raw, counters } = createRawStore(port, hashSessionKey, lineage, index, migratedRaw, captureControls, scrubTitles,
-    cards.purgeSources, flags.documentCards, eraseWithheldSourceVectors);
+    cards.purgeSources, flags.documentCards, eraseWithheldSourceVectors, supportsCardVectors ? cards.checkCardVectors : undefined);
   const { reads, visibleRawRows } = createRawReads(port, hashSessionKey, sessionHashKey, migratedRaw, captureControls);
   // Keep migrated evidence readable by inspect even for hosts that have not
   // enabled the optional placement and relation mutation ports.
@@ -120,7 +120,7 @@ export function createSqliteAdapter({ uow, port, close, sessionHashKey, legacyRa
     durableSourceDenials: true,
     uow: { run: index.run },
     capture: createCapturePorts(port, hashSessionKey, index, lineage, receiptReadSafety, keys, now, migratedRaw, captureControls,
-      preserveArrivalRefusal, eraseWithheldSourceVectors),
+      preserveArrivalRefusal),
     memories: createMemoryStore(port, hashSessionKey, index, receiptReadSafety, scrubTitles, cards.purgeErasedMemory,
       cardVisibility.recordReceiptWithdrawals, eraseWithheldSourceVectors),
     ...(placement && { placement }),

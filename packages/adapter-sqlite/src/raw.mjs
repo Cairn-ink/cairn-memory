@@ -1,10 +1,11 @@
 import { CoreError, forgetPassageMatcher } from "@cairn-ink/core";
 import { assertCaptureRaw, captureKey, copyBatch, copyMessages, leasedOutbox, restoreDenials } from "./capture.mjs";
+import { citations, keepCardVectorCheck, recheckCardVectors, requireCardVectorCheck, vectorCheckFence } from "./document-card-rows.mjs";
 import { cardSourceConflictKey } from "./document-card-visibility.mjs";
 import { forgetTextFacts, importTextBlocked, purgeFacts, rawFactPolicy } from "./raw-facts.mjs";
 import { allowsRawSession } from "./raw-lineage.mjs";
 import { eraseRawSessions, purgeRawMessages, receiptSourceDenier } from "./raw-purge.mjs";
-import { copySession, rawWriter, readRawRow } from "./raw-rows.mjs";
+import { copySession, rawScopeWhere, rawSessionKey, rawSessionWhere, rawWriter, readRawRow } from "./raw-rows.mjs";
 import { forgottenSharerReceiptDenial, receiptAddressDenial } from "./receipt-identity.mjs";
 import { invalidInput, scopeKey } from "./storage-values.mjs";
 import { advanceSuppressionEpoch, readFacts, readLegacyDenials } from "./suppressions.mjs";
@@ -16,6 +17,7 @@ import { advanceSuppressionEpoch, readFacts, readLegacyDenials } from "./suppres
 /** @import { MigratedRawPolicy } from "./migrate/raw-privacy.mjs" */
 /** @import { MigratedCaptureControls } from "./migrate/capture-controls.mjs" */
 /** @typedef {ReturnType<typeof import("./raw-lineage.mjs").createRawLineage>} Lineage */
+/** @typedef {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>} DocumentCards */
 
 const write = { write: true };
 
@@ -69,12 +71,13 @@ function importPositions(options, length, forgetOnly = false) {
  * @param {MigratedRawPolicy} [migratedRaw]
  * @param {MigratedCaptureControls} [controls]
  * @param {ReturnType<typeof import("./placement-visibility.mjs").createTitleScrubber>} [scrubTitles]
- * @param {ReturnType<typeof import("./document-cards.mjs").createDocumentCards>["purgeSources"]} [purgeCards]
+ * @param {DocumentCards["purgeSources"]} [purgeCards]
  * @param {boolean} [documentCards]
- * @param {(db: Connection, owner: string) => void} [eraseWithheldSourceVectors]
+ * @param {DocumentCards["eraseWithheldSourceVectors"]} [eraseWithheldSourceVectors]
+ * @param {DocumentCards["checkCardVectors"]} [checkCardVectors]
  */
 export function createRawStore(port, hashSession, lineage, index, migratedRaw, controls, scrubTitles, purgeCards,
-  documentCards = false, eraseWithheldSourceVectors) {
+  documentCards = false, eraseWithheldSourceVectors, checkCardVectors) {
   let rawKeyConflict = 0;
 
   /** @type {RawStore & RawCapture} */
@@ -84,15 +87,27 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const key = captureKey(input, { owner: tx.owner, namespace: input.scope.namespace });
         controls?.assertCapture(key);
         const batch = copyMessages(messages);
-        migratedRaw?.recordRange(db, key.scope, key, batch);
-        lineage.record(db, key.scope, key, batch);
-        // A late anchor can connect an existing fork to an already forgotten root.
-        if (batch.length && eraseWithheldSourceVectors && (migratedRaw || db.prepare(`
+        const { scope } = key;
+        const { owner } = scope;
+        const checked = checkCardVectors && batch.length &&
+          db.prepare("SELECT 1 FROM cairn_document_card_vectors WHERE owner_id = ? LIMIT 1").get(owner) &&
+          (migratedRaw || db.prepare(`
           SELECT 1 FROM cairn_raw_fences WHERE owner_id = ? UNION ALL
           SELECT 1 FROM cairn_suppression_facts WHERE owner_id = ? UNION ALL
-          SELECT 1 FROM cairn_legacy_denials WHERE owner_id = ? LIMIT 1`).get(key.scope.owner, key.scope.owner, key.scope.owner))) {
-          eraseWithheldSourceVectors(db, key.scope.owner);
-        }
+          SELECT 1 FROM cairn_legacy_denials WHERE owner_id = ? LIMIT 1`).get(owner, owner, owner));
+        const readable = checked && migratedRaw && !migratedRaw.blocks(db, scope, key, []);
+        const firstTime = readable && !migratedRaw.hasRange(db, scope, key);
+        migratedRaw?.recordRange(db, scope, key, batch);
+        const added = lineage.record(db, scope, key, batch);
+        if (!checked) return;
+        // A new message can hide an older card in two ways only. Every other card keeps its last verdict.
+        // - The card, or a memory that withholds it, cites the same message in any conversation. A late anchor can
+        //   connect an existing fork to an already forgotten root.
+        // - A longer time range puts this conversation inside a migrated window, with everything that comes from it.
+        const items = citations(db, owner, added), windowed = readable && migratedRaw.blocks(db, scope, key, []);
+        if (firstTime || windowed) items.push(...conversationCitations(db, scope, key));
+        if (windowed) requireCardVectorCheck(db, owner);
+        checkCardVectors?.(db, owner, items);
       });
     },
 
@@ -138,28 +153,38 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         const prepared = batch.every(m => m.content && m.content.length <= 20_000)
           ? restoreDenials(preparation, key, batch, forget) : undefined;
         const denyForgotten = forgetPolicy && receiptSourceDenier(db, scope, true);
-        let archived = 0;
-        let conflict = false;
-        let denied = false;
+        const firstText = !db.prepare(`SELECT 1 FROM cairn_raw_messages WHERE ${rawSessionWhere} LIMIT 1`).get(...rawSessionKey(scope, session));
+        /** @type {string[]} */
+        const added = [];
+        /** @type {string[]} */
+        const denied = [];
+        /** @type {string[]} */
+        const conflicts = [];
+        const checked = vectorCheckFence(db, scope.owner);
         for (const [position, item] of batch.entries()) {
           if (hasSourceTombstone(legacy, key, item.id, policy.sessionKeyHash) ||
               policy.refusesSource(item, false) || importTextBlocked([], item.content, legacy) ||
               migratedRaw?.blocksSpan(db, scope, key, item.id) ||
               migratedRaw?.reservesMessage(db, scope, key, item.id)) continue;
           if (insert(item)) {
-            if (denyForgotten && (prepared?.has(position) ?? forgetPolicy.hides(item))) denied = denyForgotten(session, item.id) || denied;
-            archived++;
+            if (denyForgotten && (prepared?.has(position) ?? forgetPolicy.hides(item)) && denyForgotten(session, item.id)) denied.push(item.id);
+            added.push(item.id);
           } else {
             const previous = readRawRow(db, scope, session, item.id)?.message;
             if (previous?.content !== item.content) rawKeyConflict++;
-            if (previous?.content !== item.content || previous.role !== item.role) {
-              conflict = noteConflict(db, scope, { ...session, messageId: item.id }) || conflict;
-            }
+            if ((previous?.content !== item.content || previous.role !== item.role) &&
+                noteConflict(db, scope, { ...session, messageId: item.id })) conflicts.push(item.id);
           }
         }
-        if (denied) eraseWithheldSourceVectors?.(db, scope.owner);
-        if (archived || conflict) index.advanceDerived(db, tx);
-        return { archived };
+        if (denied.length || conflicts.length) {
+          keepCardVectorCheck(db, scope.owner, checked);
+          recheckCardVectors(db, scope.owner, () => citations(db, scope.owner, conflicts));
+        }
+        if (denied.length) checkCardVectors?.(db, scope.owner, citations(db, scope.owner, denied));
+        // Its first text shows that a conversation stores text. That can hide what cites a message it never stored.
+        if (added.length && firstText) recheckCardVectors(db, scope.owner, () => conversationCitations(db, scope, session));
+        if (added.length || conflicts.length) index.advanceDerived(db, tx);
+        return { archived: added.length };
       });
     },
 
@@ -218,6 +243,7 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
         }
         const denied = recordImportDenials(db, selection, storedSession, batch, forgotten, facts);
         migratedRaw?.recordRange(db, selection, session, batch);
+        if (counts.archived || migratedRaw) requireCardVectorCheck(db, selection.owner);
         if (counts.archived || conflict || denied) index.advanceDerived(db, tx);
         return counts;
 
@@ -340,6 +366,19 @@ export function createRawStore(port, hashSession, lineage, index, migratedRaw, c
     }
     if (denied) eraseWithheldSourceVectors?.(db, scope.owner);
     return denied;
+  }
+
+  /** The cards and memories that cite this conversation, under any of its names.
+   * @param {Connection} db @param {Scope} scope @param {import("./raw-rows.mjs").Session} session */
+  function conversationCitations(db, scope, session) {
+    const cards = db.prepare(`SELECT DISTINCT namespace_key, card_id FROM cairn_document_card_sources WHERE ${rawSessionWhere}`);
+    const memories = db.prepare(`SELECT DISTINCT namespace_key, memory_id FROM cairn_receipts
+      WHERE ${rawScopeWhere} AND source_key >= ? AND source_key < ?`);
+    return eraseAddresses(scope, [session]).flatMap(address => {
+      const prefix = JSON.stringify([address.client, address.sessionId]).slice(0, -1);
+      return /** @type {import("./document-card-rows.mjs").CheckItem[]} */ ([...cards.all(...rawSessionKey(scope, address)),
+        ...memories.all(...scopeKey(scope), prefix + ",", prefix + "-")]);
+    });
   }
 
   /** @param {Connection} db @param {Scope} scope @param {DocumentCardSourceMessage} source */
