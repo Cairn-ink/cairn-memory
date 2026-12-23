@@ -39,6 +39,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: ${{ matrix.node }}
+      # Tests that said what macOS could not do. Their new form is not in the branch yet.
+      - name: changed tests
+        run: if [ -s probe/checks/old-tests.patch ]; then git -C source apply --stat --apply "$PWD/probe/checks/old-tests.patch"; fi
       - name: packages
         working-directory: source
         run: |
@@ -73,6 +76,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24.22.2'
+      # Tests that said what macOS could not do. Their new form is not in the branch yet.
+      - name: changed tests
+        run: if [ -s probe/checks/old-tests.patch ]; then git -C source apply --stat --apply "$PWD/probe/checks/old-tests.patch"; fi
       - name: packages
         working-directory: source
         run: |
@@ -123,7 +129,7 @@ jobs:
       - name: programs
         run: |
           npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 | tail -1
-          mkdir -p "$RUNNER_TEMP/earlier" && npm pack @cairn-ink/memory@0.7.7 --pack-destination "$RUNNER_TEMP/earlier" | tail -1
+          mkdir -p "$RUNNER_TEMP/earlier" && npm pack @cairn-ink/memory@0.7.8 --pack-destination "$RUNNER_TEMP/earlier" | tail -1
       - name: more programs on macOS
         if: runner.os == 'macOS'
         run: |

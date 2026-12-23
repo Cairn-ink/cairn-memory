@@ -130,8 +130,32 @@ if (asked === 'upgrade' || (mode === 'cloud' && mac && process.env.PROBE_EARLIER
     await check('the question answered with no', [false], () => talk(1));
   }
 }
+// Codex's own background servers of this run, with their managers.
+const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number(line.trim().split(' ')[0]));
+async function stopServers() {
+  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
+  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
+  return old.length;
+}
+// Every program of this run, with its parent.
+const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(root) && !line.includes('run.mjs')).map(line => '  ' + clean(line.trim()).slice(0, 230)).join('\n');
+
 // Local mode without --client: with it, a first install gets the former engine.
-const first = await setup('setup', ...flags, '--lang', 'en');
+let first = await setup('setup', ...flags, '--lang', 'en');
+if (asked === 'upgrade' && first.code === 2 && /still running|in use/u.test(first.text)) {
+  // The terminal is closed. Its background server goes on, and with it the memory tools of the earlier engine.
+  console.log('BUSY ' + first.text.slice(0, 260) + '\n' + tree());
+  const began = Date.now(), minutes = Number(process.env.PROBE_BUSY_MINUTES ?? 1);
+  while (first.code === 2 && Date.now() - began < minutes * 60000) { await sleep(20000); first = await setup('setup', ...flags, '--lang', 'en'); }
+  console.log(`FREE by itself: ${first.code !== 2}, after ${Math.round((Date.now() - began) / 1000)} s`);
+  if (first.code === 2) {
+    // Codex's own command for it.
+    const { code, text } = await run(join(bin, 'codex'), ['app-server', 'daemon', 'stop']); console.log(`STOPPED by Codex's command: exit ${code} ${text.replace(/\s+/gu, ' ').slice(0, 200)}`);
+    await sleep(2000); console.log(tree()); first = await setup('setup', ...flags, '--lang', 'en'); console.log(`THEN exit ${first.code} ${first.text.slice(0, 200)}`);
+  }
+}
+// An upgrade of the local engine is prepared first. The person confirms it with a command that setup names.
+if (asked === 'upgrade' && first.code === 0 && first.text.includes('local-cutover --confirm')) { first = await setup('local-cutover', '--confirm', '--lang', 'en'); console.log(`CONFIRM exit ${first.code} ${first.text.slice(0, 700)}`); }
 report.setup = first.code; console.log(`SETUP ${mode} exit ${first.code}`); if (first.code !== 0) console.log(first.text.slice(-1800));
 if (mode === 'local') { report.engine = first.text.includes('ready on the current local engine') || (await setup('status', '--lang', 'en')).text.includes('Local cutover active') ? 'current' : 'former'; console.log('ENGINE', report.engine); if (report.engine === 'former') console.log(first.text.slice(-1500)); }
 report.hooks = await approve(launcher).catch(error => clean(error.message)); console.log('HOOKS', report.hooks);
@@ -144,14 +168,6 @@ async function counted(action) {
   if (after !== before + Number(mac)) throw new Error(`status counted ${before}, then ${after}`);
   return { ...row, note: `(counted ${before}, then ${after})` };
 }
-// Codex's own background servers of this run, with their managers.
-const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number(line.trim().split(' ')[0]));
-async function stopServers() {
-  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
-  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
-  return old.length;
-}
-
 // The first conversation starts Codex's background server, whose program has to pass its check first.
 await check('the very first conversation', null, () => talk(2));
 for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
