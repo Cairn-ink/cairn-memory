@@ -1,0 +1,59 @@
+name: mac codex host
+on:
+  push:
+    branches: [ci/mac-codex-host]
+permissions:
+  contents: read
+concurrency:
+  group: mac-codex-host
+  cancel-in-progress: true
+jobs:
+  host:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-latest]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: programs
+        run: |
+          sw_vers | tr '\n' ' '; sysctl -n hw.ncpu
+          npm install -g @openai/codex@0.179.0 | tail -1
+          echo "NATIVE=$(find "$(npm root -g)/@openai" -type f -name codex -path '*vendor*' | head -1)" >> "$GITHUB_ENV"
+          echo "PROBE_BASE=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "PROBE_PYTHON=$(command -v python3)" >> "$GITHUB_ENV"
+          brew install --cask codex 2>&1 | tail -3 || true
+          ls -l "$(brew --prefix)/bin/codex" || true; ls -lL "$(brew --prefix)/bin/codex" || true
+          a=x64; [ "$RUNNER_ARCH" = ARM64 ] && a=arm64; v=26.51218.42203
+          python3 probe/part.py "https://open-vsx.org/api/openai/chatgpt/darwin-$a/$v/file/openai.chatgpt-$v@darwin-$a.vsix" "$RUNNER_TEMP/extension/codex" || true
+      - name: npm
+        run: |
+          node probe/run.mjs npm-exec codex exec -- || true
+          node probe/run.mjs npm-screen codex screen -- 'prompt=please exec this synthetic question' || true
+          node probe/run.mjs npm-resumed codex resume npm-screen -- || true
+          node probe/run.mjs npm-unclear codex screen -- -c 'developer_instructions=be brief' 'prompt=please exec this synthetic question' || true
+      - name: replaced while it runs
+        run: PROBE_BETWEEN="cp '$NATIVE' '$NATIVE.new' && mv '$NATIVE.new' '$NATIVE'" node probe/run.mjs npm-replaced codex screen -- || true
+      - name: Homebrew
+        run: |
+          export PROBE_FIRST="$(brew --prefix)/bin"
+          node probe/run.mjs brew-exec codex exec -- || true
+          node probe/run.mjs brew-screen codex screen -- || true
+      - name: extension
+        run: node probe/run.mjs extension-exec "$RUNNER_TEMP/extension/codex" exec -- || true
+      - name: busy
+        run: |
+          for i in $(seq 12); do (while :; do :; done) & done
+          node probe/run.mjs busy-exec codex exec -- || true
+          node probe/run.mjs busy-screen codex screen -- || true
+          kill $(jobs -p) || true
