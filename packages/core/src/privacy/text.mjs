@@ -44,6 +44,18 @@ export function normalizeForHash(text) {
   return text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ").trim();
 }
 
+/** @param {string} text Normalized, so that full-width marks count too. */
+export const withoutLastMark = text => text.replace(/[\s.。!?]+$/u, "");
+
+/** A sentence with each other last mark, and without one: for the people who read it, that is the same sentence.
+ * Only a forgotten text may match these. Somebody who corrects a memory can change its last mark.
+ * @param {string} text */
+export function lastMarkSpellings(text) {
+  if (text.length > MASKED_MEMORY_MAX_UNITS) return [];
+  const plain = text.normalize("NFKC"), stem = withoutLastMark(plain);
+  return stem === "" ? [] : ["", ".", "。", "!", "?"].map(mark => stem + mark).filter(spelling => spelling !== plain);
+}
+
 /** New-content pipeline. NFKC exposes fullwidth credential syntax before masking.
  * @param {unknown} raw
  */

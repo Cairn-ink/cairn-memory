@@ -201,10 +201,19 @@ vector matching on reads. For `forget`, `correct`, and `backfill`, physical
 `mcp` and `web` rows with a server creation time strictly after the cutoff skip
 vector matching. A cutoff of `-infinity` exempts later timestamps, while
 `infinity` keeps vector matching enabled at every timestamp. Null-origin text
-suppressions use `infinity`.
+suppressions use `infinity`. A full `forget` fact without a cutoff uses the time
+at which it was stored.
 
-On writes, legacy cutoff facts apply the full policy. Write-side parity with
-the hosted explicit-save exemption is deferred.
+People often save the new text first and then forget the old one. Set
+`explicitSaveGraceMs` on `createPostgresSuppressionStore` to give each new forget a
+cutoff that is so much earlier. A host that also writes a legacy row for the forget
+has to write it with the same earlier time, because the latest cutoff applies.
+
+On writes, an explicit save skips vector matching, unless the cutoff is `infinity`.
+Digests and containment apply as before. A text that is not longer than 600 units is
+also refused when only its last mark differs from the forgotten one: none, or one or
+more of `.`, `。`, `!` and `?`. A forgotten text that ends in several marks is compared
+only as it is.
 
 The slot helper and insert builder in `src/facts.mjs` snapshot the fact before
 running core validation and the adapter's storage checks. They derive all

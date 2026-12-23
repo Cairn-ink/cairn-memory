@@ -152,6 +152,22 @@ async function visibleRows(visibility, owner, rows, vectorHidden) {
   return rows.filter((row, index) => !checked[index].hidden && !vectorHidden?.has(row.id));
 }
 
+/** Each forgotten vector once. One forget can be stored as two records, and what an exemption time lets through is decided later.
+ * @param {ReturnType<Visibility["selectedFacts"]>} facts */
+function forgottenVectors(facts) {
+  /** @type {Map<string, (readonly number[])[]>} */
+  const seen = new Map();
+  return facts.filter(({ fact }) => {
+    if (fact.kind !== "text" || fact.mode !== "full" || fact.text.embedding == null) return false;
+    const { embedding } = fact.text;
+    const start = embedding.slice(0, 4).join();
+    const alike = seen.get(start) ?? [];
+    if (alike.some(other => other.length === embedding.length && other.every((value, index) => value === embedding[index]))) return false;
+    seen.set(start, [...alike, embedding]);
+    return true;
+  });
+}
+
 /** Prepare a read that checks many memories. Their vectors do not fit in a small host's memory, so the database picks
  * the memories whose vectors could match a forgotten one, and the matcher decides on those. The other rows then need
  * no vector. The memories' own vectors are loaded instead when they are few, or fewer than the forgotten ones.
@@ -163,8 +179,7 @@ async function accountEvidence(query, owner, visibility, textMarks, filter = "tr
   const withVectors = visibility.candidateColumns([null], { textMarks });
   const columns = visibility.candidateColumns([null], { textMarks, skipEmbedding: true });
   if (columns === withVectors) return { columns, vectorHidden };
-  const forgotten = visibility.selectedFacts([null]).filter(({ fact }) =>
-    fact.kind === "text" && fact.mode === "full" && fact.text.embedding != null);
+  const forgotten = forgottenVectors(visibility.selectedFacts([null]));
   const few = Math.max(PAGE_ROWS, forgotten.length);
   const memories = `m.user_id = $1 AND ${currentMemory("m")} AND ${filter}`;
   const { rows: [{ many }] } = await query(`SELECT count(*) > ${few} AS many FROM (

@@ -82,6 +82,9 @@ export function createPostgresSuppressionStore(
   options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression"> &
     Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> &
     Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories"> & {
+      /** A memory that somebody asked to save this many milliseconds before a forget, or fewer, counts as saved after it.
+       * The forget then hides it only when it is the same text. Default: 0. */
+      explicitSaveGraceMs?: number;
       textMarks?: boolean;
       sessionRefs?: "plain" | "hashed";
       allowNonNullNamespace?: boolean;

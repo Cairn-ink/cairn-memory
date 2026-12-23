@@ -1174,11 +1174,15 @@ that cutoff.
 Any full text fact may use `infinity` to keep vector matching enabled at every
 timestamp. Exact digests and any containment checks enabled by the caller
 still apply. When the field is absent, full text matching follows the caller's
-existing policy.
+existing policy. An adapter may set the field to the time at which it stored the
+fact.
 
-On writes, legacy cutoff facts apply the full policy. Write-side parity with
-the hosted explicit-save exemption is deferred. Core can therefore block a
-new save that the read policy would show if the hosted writer had stored it.
+On writes, an explicit save skips vector matching with every full text fact, except
+one with the cutoff `infinity`. Digests and containment still apply. A new save can
+therefore be about the same thing as a forgotten memory, but it cannot be the same
+text. Another last mark, or none, does not make it another text. Without a key, only
+the Postgres store finds those spellings. The old wording of a corrected memory is
+compared as it is. Captures apply the full policy.
 
 The Postgres batch copy merges rows that share a slot and have identical matching
 evidence at the latest cutoff. A slot with differing evidence yields no copied

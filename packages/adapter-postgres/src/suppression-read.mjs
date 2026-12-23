@@ -131,6 +131,8 @@ function copyCandidates(candidates) {
   });
   const evidence = field(candidates, "passages");
   const passages = evidence === undefined ? undefined : copyList(evidence, copyPassage, 4096);
+  const otherMarks = field(candidates, "otherMarks");
+  if (passages && otherMarks !== undefined) passages.push(...copyList(otherMarks, copyPassage, 4096));
   return { client, sessionId, occurredAtMs, passages, edit: field(candidates, "edit") === true };
 }
 

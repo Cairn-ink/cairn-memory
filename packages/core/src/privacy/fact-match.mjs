@@ -361,7 +361,7 @@ function blocksIncoming(fact, incoming, policy) {
   if (policy?.mode !== "capture" && policy?.mode !== "explicitSave") return "ineligible";
   switch (fact.kind) {
     case "text": {
-      const explicit = policy.mode === "explicitSave" && fact.explicitSaveExemptAfterUs === undefined ? policy : undefined;
+      const explicit = policy.mode === "explicitSave" && fact.explicitSaveExemptAfterUs !== "infinity" ? policy : undefined;
       return matchPassages(incoming.passages, fact, policy, explicit, incoming.sourceMemory, explicit !== undefined);
     }
     case "session":
@@ -499,7 +499,7 @@ export function prepareTrustedIncomingMatcher(incoming, policy) {
 
 /**
  * `rowShingles` defaults to true. Set it to false to skip containment for full text facts.
- * Legacy cutoff facts use full matching on incoming writes, including explicit saves.
+ * An explicit save skips vector matching, unless the fact's cutoff is "infinity". A capture gets full matching.
  * @param {StoredFact} storedFact @param {FactMatchIncoming} incoming @param {IncomingFactMatchPolicy} policy @returns {FactMatchResult}
  */
 export function factBlocksIncoming(storedFact, incoming, policy) {

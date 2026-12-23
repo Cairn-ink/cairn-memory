@@ -248,7 +248,7 @@ const ROW_EVIDENCE = {
   needs_vector: { when: `${TEXT_FACT} AND CASE WHEN legacy THEN (body->>'origin') IS DISTINCT FROM 'edit' AND ${present("body->'embedding'")}
     ELSE mode = 'full' AND ${CORE_VECTOR} END`, columns: { embedding: "embedding::text" } },
   needs_physical_source: { when: `${TEXT_FACT} AND CASE WHEN legacy THEN body->>'origin' IN ('forget', 'correct', 'backfill')
-    ELSE body->>'explicitSaveExemptAfterUs' IS NOT NULL END`,
+    ELSE body->>'explicitSaveExemptAfterUs' IS NOT NULL OR (origin = 'forget' AND mode = 'full') END`,
     columns: { source_kind: "source_kind", created_at_us: `${CREATED_AT_US}::text` } },
 };
 
@@ -295,7 +295,7 @@ const forgottenVectors = (core, legacy) => `${OWNER_STATE}, forgotten AS MATERIA
 /** CTEs that end in vector_facts, each forgotten vector once per scope. An explicit save is exempt when it is later than
  * all the forgets of that vector: infinity means never. */
 export const VECTOR_FACTS = `${forgottenVectors(`NULLIF(fields->'namespace', 'null'::jsonb)::text AS namespace,
-      (fields->>'explicitSaveExemptAfterUs')::numeric AS exempt_after_us
+      COALESCE((fields->>'explicitSaveExemptAfterUs')::numeric, CASE WHEN origin = 'forget' THEN ${CREATED_AT_US} END) AS exempt_after_us
     FROM core_suppression_facts CROSS JOIN LATERAL (SELECT body || '{}'::jsonb AS fields OFFSET 0) b`,
 `NULL, CASE WHEN origin IS NULL THEN 'infinity' ELSE ${CREATED_AT_US} END`)}, vector_facts AS MATERIALIZED (
     SELECT namespace, embedding, max(COALESCE(exempt_after_us, 'infinity')) AS exempt_after_us FROM forgotten GROUP BY namespace, embedding
@@ -399,6 +399,14 @@ function freezeFactTree(value, keep) {
   return Object.freeze(value);
 }
 
+/** What somebody asks to be saved after a forget is new, unless it is the same text.
+ * @param {any} stored @param {any} row */
+function exemptLater(stored, row) {
+  const { fact } = stored;
+  return fact.kind !== "text" || fact.origin !== "forget" || fact.mode !== "full" || fact.explicitSaveExemptAfterUs !== undefined ? stored
+    : { ...stored, fact: { ...fact, explicitSaveExemptAfterUs: String(row.created_at_us) } };
+}
+
 /** @param {any} row @param {string} owner @param {boolean} [rows] Decode for row checks only. @returns {VisibilityFact} */
 function decodeVisibilityFact(row, owner, rows = false) {
   const stored = row.legacy ? {
@@ -407,7 +415,7 @@ function decodeVisibilityFact(row, owner, rows = false) {
     createdAtMs: row.created_at_us === "Infinity" || row.created_at_us === "-Infinity"
       ? Number(row.created_at_us) : readCreatedAtMs(row.created_at_us),
     ...(rawOnlySession(row.body) && { rawOnly: true }),
-  } : decodeStoredCoreFact(row, owner, rows);
+  } : exemptLater(decodeStoredCoreFact(row, owner, rows), row);
   // Branch selection and prepared matching must use the same immutable evidence. Row checks
   // leave only the text embedding unfrozen: V8 boxes every element of a frozen double array,
   // which triples its size. No engine code writes to an embedding (a test guards this), and

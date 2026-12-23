@@ -65,8 +65,7 @@ export function float4Text(value) {
  * An entry with an exemption time is left out when an entry with none (null, not "infinity") has the same namespace
  * text and the same embedding text. The query reads vector_facts only in the suppression EXISTS, where the
  * exemption can only narrow what an entry hides, so the entry without one already hides every row the other
- * would: the result is the same for any data. A dual-write forget stores exactly such a pair (the core fact with
- * no exemption, the legacy row with its creation time). Entries without an exemption are always sent.
+ * would: the result is the same for any data. Entries without an exemption are always sent.
  * @param {readonly { fact: import("../../core/src/index.mjs").SuppressionFact }[]} facts
  * @param {{ covered?: number }} [stats] receives how many entries were left out that way (a count only)
  * @returns {string | null}

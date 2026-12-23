@@ -59,7 +59,8 @@ export interface TextFact extends FactBase {
   mode: FactMode;
   /** Physical hash preserved when copying a hosted legacy suppression. */
   legacyTextHash?: string;
-  /** Full mode only. Epoch microseconds, "-infinity", or "infinity". On reads, only forget, correct, and backfill can exempt later explicit rows. */
+  /** Full mode only. Epoch microseconds, "-infinity", or "infinity". Only forget, correct, and backfill can exempt later explicit rows from
+   * vector matching on reads. On writes, explicit saves are exempt unless it is "infinity". */
   explicitSaveExemptAfterUs?: string;
   text: MaskComparisonEvidence & {
     /** Non-empty, deduped by (alg, value) for old digests and by signing domain, pipeline, version and value for labelled MACs. */

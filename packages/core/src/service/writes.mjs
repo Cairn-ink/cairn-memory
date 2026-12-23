@@ -6,8 +6,8 @@ import { addDigest, allDigests, coreDigest, coreFingerprintLabels, digestAliasIn
 import { legacyPassageMatcher } from "../privacy/legacy-passages.mjs";
 import { maskComparisonEvidence } from "../privacy/mask-evidence.mjs";
 import { collectRedactedSecretValues, PRIVACY_REDACTION_VERSIONS, redactCore, redactHostedCurrent, redactV1 } from "../privacy/redact.mjs";
-import { cleanContent, exceedsMaskedMemoryLimit, normalizeForHash, prepareCoreText, receiptExcerpt, prepareMemoryText } from "../privacy/text.mjs";
-import { blocksSavePassages, withholdsAnyPassage, withSaveVisibility } from "../privacy/withholds.mjs";
+import { cleanContent, exceedsMaskedMemoryLimit, lastMarkSpellings, normalizeForHash, prepareCoreText, receiptExcerpt, prepareMemoryText } from "../privacy/text.mjs";
+import { blocksSavePassages, compareValidatedDigests, withholdsAnyPassage, withSaveVisibility } from "../privacy/withholds.mjs";
 import { redactAmendmentText } from "../routing/redaction.mjs";
 import { factIncarnationBody, validateSuppressionFact } from "../suppression-fact.mjs";
 import { entry, entryError, scopeOf, correctRequestDecision, factReference, hostAttachments, hostRequestOf, maskedMemoryLimitError, predecessorOf, saveRequestDecision, spanReference, writeHookResult } from "./entry.mjs";
@@ -354,9 +354,11 @@ export function writeEmbedding({ storage: { keys, capabilities }, embedder, gate
 /** @param {SuppressionStore} suppressions @param {Tx} tx @param {Scope} scope @param {SourceRef} source
  * @param {string} raw @param {string} text @param {PassageFingerprint[]} passages @param {FingerprintKey | null} key
  * @param {TextFact["sourceMemory"]} [edit]
+ * @param {readonly PassageFingerprint[]} [otherMarks] The text with other last marks.
  */
-async function withheld(suppressions, tx, scope, source, raw, text, passages, key, edit) {
-  const snapshot = await writeSnapshot(suppressions, tx, scope, source, { passages, ...(edit && { edit: true }) });
+async function withheld(suppressions, tx, scope, source, raw, text, passages, key, edit, otherMarks = []) {
+  const snapshot = await writeSnapshot(suppressions, tx, scope, source,
+    { passages, ...(otherMarks.length && { otherMarks }), ...(edit && { edit: true }) });
   if (snapshot.blockedSession || snapshot.blockedMessages.length) return true;
   const passagesInSnapshot = snapshot.passages.map(({ fact }) => fact);
   if (passages.length > 1) {
@@ -370,7 +372,8 @@ async function withheld(suppressions, tx, scope, source, raw, text, passages, ke
   // The explicit-save shingle exemption does not apply to legacy SHA passages.
   const legacyWithholds = legacyPassageMatcher(scope, passagesInSnapshot);
   return facts === null || legacyWithholds?.(raw) || (raw !== text && legacyWithholds?.(text)) ||
-    blocksSavePassages(tx, passages, facts, key, edit);
+    blocksSavePassages(tx, passages, facts, key, edit) || facts.some(({ origin, text: { digests: forgotten } }) =>
+    origin === "forget" && otherMarks.some(({ digests }) => compareValidatedDigests(digests, forgotten) === true));
 }
 
 /** @param {SuppressionStore} suppressions @param {Tx} tx @param {Scope} scope @param {SourceRef} source
@@ -528,6 +531,9 @@ export function writeMethods(deps) {
       const key = await keys?.userKey?.(owner) ?? null;
       const digesters = await keys?.retainedDigesters?.(owner);
       const { query, passages, before } = await prepareMaskedWrite(raw, text, key, sha256Hex, digesters);
+      // Retained signers are asked for the text itself only.
+      const otherMarks = !explicit ? [] : (await Promise.all(lastMarkSpellings(text).map(spelling =>
+        fingerprintMemoryPassages(spelling, spelling, key, sha256Hex, undefined, { exactOnly: true })))).flat();
       const embedding = embedder === null ? null : await embed(owner, text, key);
       if (embedding) query.embedding = embedding.vector;
       const tag = spans && { spans, digest: await sha256Hex(receipts[0].excerpt) };
@@ -573,7 +579,7 @@ export function writeMethods(deps) {
           if (replaces) previous = rows[0];
         }
         if ((receipts.length && await withheldReceipt(tx, scope, receipts[0])) ||
-            await withheld(suppressions, tx, scope, source, raw, text, passages, key)) return suppressed(tx);
+            await withheld(suppressions, tx, scope, source, raw, text, passages, key, undefined, otherMarks)) return suppressed(tx);
         if (before) {
           const beforePolicy = await memories.readWritePolicy(tx, scope, [before], source, mode);
           if (decide(beforePolicy, false).status === "suppressed") return suppressed(tx);
