@@ -166,9 +166,9 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   in `memory.sqlite.raw-search`. Nothing is
   sent to Cairn, and no Cairn account is involved. Setup downloads the engine's
   packages from npm.
-- **Saved conversations.** On Linux and WSL, Local mode saves the text of your
-  Claude Code and Codex conversations into that database automatically, up to
-  200 MB. On macOS it saves Claude Code conversations. Saving the conversation
+- **Saved conversations.** On Linux, WSL and macOS, Local mode saves the text of
+  your Claude Code and Codex conversations into that database automatically, up
+  to 200 MB. Saving the conversation
   itself needs no account, no key and no model calls. Outside a pending upgrade, turn saving off with
   `npx @cairn-ink/memory setup --local --no-capture` or
   `npx @cairn-ink/memory config --local-capture off`. Both work after upgrading.

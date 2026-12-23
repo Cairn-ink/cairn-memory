@@ -152,8 +152,8 @@ Codex 的規則，以及外掛的隱私約定。
   `data/memory.sqlite`，明文搜尋索引放在旁邊的 `memory.sqlite.raw-search`。
   不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
   安裝時會從 npm 下載引擎需要的套件。
-- **已保存的對話。** 在 Linux 和 WSL 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
-  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
+- **已保存的對話。** 在 Linux、WSL 和 macOS 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
+  這個資料庫，上限 200 MB。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
   `npx @cairn-ink/memory setup --local --no-capture` 或
   `npx @cairn-ink/memory config --local-capture off` 關閉。升級後也可用這兩個指令。
   不加 `--client` 就會關閉兩個工具的對話儲存，之後才加入的工具也適用。
