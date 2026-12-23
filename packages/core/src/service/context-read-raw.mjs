@@ -74,10 +74,10 @@ function overlap(a, b) {
 
 /** The longest span from `start` within 1,600 units and 200 tokens, scored by the query terms in it.
  * @param {string} text @param {number} start @param {Set<string>} terms @param {(text: string) => number} count
- * @param {() => void} check */
-function measuredSpan(text, start, terms, count, check) {
+ * @param {() => void} check @param {number} [last] an earlier end */
+function measuredSpan(text, start, terms, count, check, last) {
   if (/[\uDC00-\uDFFF]/u.test(text[start] ?? "")) start++;
-  let end = Math.min(text.length, start + 1600);
+  let end = Math.min(text.length, last ?? start + 1600);
   if (/[\uD800-\uDBFF]/u.test(text[end - 1] ?? "")) end--;
   if (count(text.slice(start, end)) > 200) {
     const offsets = [start];
@@ -102,24 +102,29 @@ function measuredSpan(text, start, terms, count, check) {
 
 // Each start costs up to twelve token counts. A long message that repeats a word of the question has hundreds of them.
 const MANY_STARTS = 32;
+const COUNTS_PER_START = 12;
 
 /** @param {string} text @param {Set<string>} terms @param {(text: string) => number} count @param {() => void} check */
 function querySpan(text, terms, count, check) {
   // Legacy context-read-three-layer.mjs:120–158. Probe exact UTF-16 slices
   // near lexical hits and avoid splitting surrogate pairs at either edge.
   const starts = new Set([0]);
-  let toCount = 0;
+  // The first counts alone. The search goes on from there, so it reads more than this.
+  let toRead = Math.min(1600, text.length);
   for (const hit of text.matchAll(/\p{Script=Han}|[\p{L}\p{N}]+/gu)) {
     check();
     const probe = /\p{Script=Han}/u.test(hit[0]) ? text.slice(hit.index, hit.index + 4) : hit[0];
     if (tokenizeT1(probe).some(term => terms.has(term))) {
       for (const start of [Math.max(0, hit.index - 160), hit.index]) {
-        if (!starts.has(start)) toCount += Math.min(1600, text.length - start);
+        if (!starts.has(start)) toRead += Math.min(1600, text.length - start);
         starts.add(start);
       }
-      // Few places near the end cost less than a look at the whole message.
-      if (starts.size > MANY_STARTS && toCount > text.length) return quickSpan(text, terms, count, check);
+      if (toRead > 2 * text.length + 200_000) break;
     }
+  }
+  // The quick choice reads the whole message, a short one twice, and measures one window. The rest is optional.
+  if (starts.size > MANY_STARTS && toRead >= 2 * text.length + 1600 * (COUNTS_PER_START + 1)) {
+    return quickSpan(text, terms, count, check, toRead);
   }
   let best;
   for (const start of starts) {
@@ -188,10 +193,31 @@ const NO_TERMS = new Set();
 /** The same order of choice as `querySpan`: the most query terms, then the most matches, then the earliest start.
  * `querySpan` counts tokens about twelve times for each match, which takes seconds for a question in Chinese or for long
  * messages. Here the text near the matches is counted once, in short steps, to compare the windows. A few are measured.
- * @param {string} text @param {Set<string>} terms @param {(text: string) => number} count @param {() => void} check */
-function quickSpan(text, terms, count, check) {
-  if (text.length <= 1600 && count(text) <= 200) return measuredSpan(text, 0, terms, () => 0, check);
+ * @param {string} text @param {Set<string>} terms @param {(text: string) => number} count @param {() => void} check
+ * @param {number} room how many characters may be counted, so that no message costs more than with `querySpan` */
+function quickSpan(text, terms, count, check, room) {
   const hits = termHits(text, terms);
+  /** @type {ReturnType<typeof measuredSpan>} */
+  let best;
+  const score = () => best?.score ?? 0;
+  // An estimate can promise a few matches in a hundred too many.
+  const goal = () => score() + Math.floor(score() % 10000 * 0.03);
+  /** Keep a window that fits if it holds more than the best one. @param {number} start @param {number} end */
+  function take(start, end) {
+    const held = hits.filter(hit => hit.at >= start && hit.end <= end);
+    const score = new Set(held.map(({ term }) => term)).size * 10000 + held.length;
+    if (!best || score > best.score || (score === best.score && start < best.start)) best = { start, end, body: text.slice(start, end), score };
+  }
+  /** @param {string} body */
+  function paid(body) {
+    check();
+    room -= body.length;
+    return count(body);
+  }
+  if (text.length <= 1600 && paid(text) <= 200) {
+    take(0, text.length);
+    return best;
+  }
   /** @type {number[]} */
   const edges = [];
   /** @type {number[]} */
@@ -207,16 +233,13 @@ function quickSpan(text, terms, count, check) {
     }
     return edges[i];
   }
-  /** @param {number} from @param {number} to */
+  /** @param {number} from @param {number} to at most the length of the text */
   function estimate(from, to) {
     let tokens = 0, i = Math.floor(from / TOKEN_STEP);
     if (edge(i) > from) i--;
     for (; edge(i) < to; i++) {
       const at = edge(i), end = edge(i + 1);
-      if (density[i] === undefined) {
-        check();
-        density[i] = count(text.slice(at, end)) / (end - at);
-      }
+      density[i] ??= paid(text.slice(at, end)) / (end - at);
       tokens += density[i] * (Math.min(to, end) - Math.max(from, at));
     }
     return tokens;
@@ -241,25 +264,30 @@ function quickSpan(text, terms, count, check) {
       return { start, end: next > first ? hits[next - 1].end : start, words: inside.size, score: inside.size * 10000 + next - first };
     });
   }
-  /** @type {ReturnType<typeof measuredSpan>} */
-  let best;
-  function measure(/** @type {number} */ start) {
-    check();
-    const span = measuredSpan(text, start, NO_TERMS, count, check);
-    if (!span) return;
-    const held = hits.filter(({ at, end }) => at >= span.start && end <= span.end);
-    span.score = new Set(held.map(({ term }) => term)).size * 10000 + held.length;
-    if (!best || span.score > best.score || (span.score === best.score && span.start < best.start)) best = span;
+  /** The longest window from here. Its end is looked for up to where the estimate says that nothing more fits.
+   * @param {number} start */
+  function measure(start) {
+    const last = Math.min(text.length, start + 1600);
+    let end = start;
+    do end = Math.min(last, end + TOKEN_STEP); while (end < last && estimate(start, end) <= MAY_FIT);
+    if (best && room < COUNTS_PER_START * (end - start)) return;
+    const span = measuredSpan(text, start, NO_TERMS, paid, check, end);
+    if (span) take(span.start, span.end);
   }
-  const score = () => best?.score ?? 0;
   const fits = (/** @type {number} */ start, /** @type {number} */ end) => estimate(start, end) <= LIKELY_FITS;
-  // From its first match on, a window holds as many as from any place before it.
-  const places = [...new Set(hits.map(({ at }) => at))];
+  // From its first match on, a window holds as many as from any place before it. Only places where `querySpan` measures
+  // too are used, so each window costs no more than there. It does not see Chinese that follows other letters directly.
+  const unseen = new Set();
+  for (const { 0: run, index } of text.matchAll(/(?!\p{Script=Han})[\p{L}\p{N}]+/gu)) {
+    if (/\p{Script=Han}/u.test(run)) for (let i = index; i < index + run.length; i++) unseen.add(i);
+  }
+  const places = [...new Set(hits.map(({ at }) => at))].filter(at => !unseen.has(at));
   const promising = slide(places, fits).sort((a, b) => b.score - a.score || a.start - b.start).slice(0, MEASURED_WINDOWS);
-  for (const window of promising) if (window.score > score()) measure(window.start);
+  for (const window of promising) if (window.score > goal()) measure(window.start);
   if (!best) measure(0);
   // The estimate can be wrong where dense text meets plain text. So look for a short window with one more word.
   const words = new Set(hits.map(({ term }) => term)).size;
+  const tooLong = new Set();
   for (let tries = TRIES_FOR_ANOTHER_WORD; tries > 0;) {
     const more = Math.floor(score() / 10000) + 1;
     if (more > words) break;
@@ -269,22 +297,25 @@ function quickSpan(text, terms, count, check) {
       if (window.words === more) shortest.set(window.end, window.start);
     }
     const found = [...shortest].map(([end, start]) => ({ start, end, tokens: estimate(start, end) }))
-      .filter(({ tokens }) => tokens <= MAY_FIT).sort((a, b) => a.tokens - b.tokens || a.start - b.start).slice(0, tries)
+      .filter(({ tokens }) => tokens <= MAY_FIT).sort((a, b) => a.tokens - b.tokens || a.start - b.start)
       .find(({ start, end }) => {
+        const body = text.slice(start, end);
+        if (!tries || room < body.length || tooLong.has(body)) return false;
         tries--;
-        check();
-        return count(text.slice(start, end)) <= 200;
+        if (paid(body) <= 200) return true;
+        tooLong.add(body);
+        return false;
       });
     if (!found) break;
+    take(found.start, found.end);
     measure(found.start);
-    if (Math.floor(score() / 10000) < more) break;
   }
   // The same matches with some of the text before them.
   let tries = MEASURED_WINDOWS;
   const starts = [...new Set([0, ...places.flatMap(at => [Math.max(0, at - 160), at])])].sort((a, b) => a - b);
   for (const window of slide(starts, fits)) {
     if (!tries || window.start >= (best?.start ?? 0)) break;
-    if (window.score < score()) continue;
+    if (window.score < goal()) continue;
     tries--;
     measure(window.start);
   }

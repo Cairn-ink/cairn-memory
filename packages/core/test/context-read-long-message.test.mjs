@@ -60,7 +60,8 @@ function found(query, body) {
   return { words: new Set(held).size, matches: held.length };
 }
 
-/** The best excerpt a slow search finds: it measures the text from each match on, and from 160 characters before it. */
+/** The best excerpt a slow search finds: it measures the text from each match on, and from 160 characters before it.
+ * It counts 1,600 characters from each of these starts first, so it reads at least `reads` in all. */
 function exact(query, text) {
   const terms = new Set(tokenizeT1(query)), starts = new Set([0]);
   for (const { 0: word, index } of text.matchAll(/\p{Script=Han}|[\p{L}\p{N}]+/gu)) {
@@ -80,7 +81,8 @@ function exact(query, text) {
     const body = text.slice(start, end), { words, matches } = found(query, body), score = words * 10000 + matches;
     if (!best || score > best.score || (score === best.score && start < best.start)) best = { start, body, score, words, matches };
   }
-  return { ...best, starts: starts.size };
+  const reads = [...starts].reduce((sum, start) => sum + Math.min(1600, text.length - start), 0);
+  return { ...best, starts: starts.size, reads };
 }
 
 /** @param {number} state */
@@ -115,18 +117,21 @@ test("a message that fits is given whole", async () => {
 });
 
 test("a message without any whole word of the question gives its beginning", async () => {
-  const [item] = (await read("ferr", ["ferryboat港 leaves early. ".repeat(80)])).items;
-  assert.match(item.body, /^ferryboat港 leaves early\./u);
+  const [item] = (await read("ferr", ["Monday: " + "ferryboat港 leaves early. ".repeat(80)])).items;
+  assert.match(item.body, /^Monday: ferryboat港 leaves early\./u);
 });
 
 test("the excerpt of a message with many matches holds as much as the best one", async () => {
   const boat = "The boat was late. ", table = "Harbor. " + boat.repeat(39) + "Ferry 1: 09:15\n".repeat(30);
+  const ships = "船舶".repeat(100), long = ("a".repeat(60) + " ").repeat(20);
   /** @type {[string, string][]} */
   const texts = [
     // Both words fit in one excerpt only from the first character on.
     ["harbor ferry", table],
     // The same two words come many times just too far from each other before that.
     ["harbor ferry", ("Harbor. " + boat.repeat(40) + "Ferry. " + boat.repeat(40)).repeat(8) + table],
+    // The same again, but here the estimate is too high for the only place that fits, and right for the others.
+    ["harbor ferry", ("Harbor " + ships + " Ferry " + ships + " ").repeat(20) + "Harbor " + long + "🦉".repeat(57) + " Ferry. " + boat.repeat(40)],
     // The best place is next to text that needs many tokens.
     ["ferry", "ferry " + boat.repeat(35) + "The " + "船舶".repeat(80) + "ferry ".repeat(25) + "north ".repeat(150)],
     ["ferry", " ".repeat(45) + "🦉".repeat(66) + "ferry ".repeat(20) + "north ".repeat(150)],
@@ -156,20 +161,48 @@ test("matches at the end of a long message do not make Cairn count all of it", a
   const { items, counted } = await read("ferry", [text]);
   assert.match(items[0].body, /ferry $/u);
   assert.ok(counted < text.length / 2, String(counted));
-  // The slow search sees a Chinese word behind a Latin one as one word, so it finds few places here.
+  // That search sees a Chinese word behind a Latin one as one word, so it finds few places here.
   const mixed = "international ".repeat(120) + "Cairn的記憶會保存在本機。".repeat(1200) + "international ".repeat(14) + "記憶。 ".repeat(16);
   assert.ok((await read("記憶", [mixed])).counted < mixed.length / 2);
 });
 
-test("a message with few matches is cut as before: the exact best of all windows", async () => {
+test("where every place is as good as the next, Cairn measures one", async () => {
+  const text = "天".repeat(3000);
+  const { items, counted } = await read("天天", [text]);
+  assert.match(items[0].body, /^天{200}$/u);
+  // Its steps are 3,000 characters. The rest is one window, and the excerpt when the answer is put together.
+  assert.ok(counted < 8000, String(counted));
+});
+
+test("Chinese that follows other letters directly is one word for the slow search, so no excerpt starts in there", async () => {
+  const text = "international ".repeat(120) + "天天 ".repeat(20) + "international ".repeat(120) + "Cairn" + "天".repeat(5000);
+  assert.deepEqual((await read("天天", [text])).items.map(item => item.body), [exact("天天", text).body]);
+});
+
+test("no message costs more than with the slow search", async () => {
+  const pick = picker(20411), rows = [];
+  while (rows.length < 40) {
+    const word = pick(["stone ", "of ", "international ", "船"]), gaps = [pick([2, 9, 12, 20]), pick([3, 11, 14, 23])];
+    const text = word.repeat(pick([1, 11, 30])) + Array.from({ length: pick([17, 18, 20, 40]) }, () =>
+      pick(["harbor ", "ferry ", "ferry "]) + word.repeat(pick(gaps))).join("") + word.repeat(pick([3, 15, 60]));
+    const { starts, reads } = exact("harbor ferry", text);
+    // The excerpt is counted a few more times when the answer is put together.
+    if (starts > 32 && reads > 2 * text.length + 1600 * 13) rows.push([reads, (await read("harbor ferry", [text])).counted, text]);
+  }
+  for (const [reads, counted, text] of rows) assert.ok(counted <= reads + 2000, `${counted} of ${reads}: ${text}`);
+});
+
+test("a message with few matches, or few for its length, is cut as before: the exact best of all windows", async () => {
   const pick = picker(73195), terms = ["harbor", "ferry", "cedar"];
   const texts = Array.from({ length: 24 }, () =>
     Array.from({ length: 500 }, (_, at) => at % 40 === 7 ? pick(terms) : pick(["a", "north", "of", "stone"])).join(" "));
   // Also where that search counts a word that the end of its excerpt, after 1,600 characters, cuts out of a longer one.
   texts.push("ferry ".repeat(3) + "international ".repeat(112) + "morning harboring " + "international ".repeat(100) + "ferry ".repeat(4));
+  // The same with more matches, in a text so long that this search has less to read than a look at the whole text.
+  texts.push("ferry ".repeat(10) + "international ".repeat(109) + "morning harboring " + "international ".repeat(3000) + "ferry ".repeat(12));
   for (const text of texts) {
-    const { starts, body } = exact("harbor ferry cedar", text);
-    assert.ok(starts <= 32);
+    const { starts, reads, body } = exact("harbor ferry cedar", text);
+    assert.ok(starts <= 32 || reads < text.length);
     assert.deepEqual((await read("harbor ferry cedar", [text])).items.map(item => item.body), [body]);
   }
 });
