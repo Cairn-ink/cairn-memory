@@ -67,7 +67,8 @@ for (const length of [63, 64, 200, 1_500]) {
   });
 
   test(`a text of ${length} sentences goes with a forgotten one that had something masked`, async () => {
-    for (const [said, stored] of [[`The header is ${bearer} today.`, "The header is [REDACTED] today."], [`Send it. ${bearer} Then call Ann.`, "Send it. [REDACTED] Then call Ann."]]) {
+    for (const [said, stored] of [[`The header is ${bearer} today.`, "The header is [REDACTED] today."], [`Send it. ${bearer} Then call Ann.`, "Send it. [REDACTED] Then call Ann."],
+      [`Send it.\n${bearer}\nThen call Ann.`, "Send it.\n[REDACTED]\nThen call Ann."]]) {
       for (const text of [said, stored]) {
         const facts = [await forgotten(text)];
         for (const copy of [said, stored]) {
@@ -86,6 +87,12 @@ test("a long list in which every line has something masked can be read", async (
   assert.equal(await verdict(facts, lines.join("\n")), false);
   assert.equal(await verdict(facts, [...lines, lamp].join("\n")), true);
   assert.equal(await verdict(facts, Array.from({ length: 300 }, () => "- [REDACTED]").join("\n")), false);
+  // One line is nothing but the marker, and that is what was forgotten.
+  for (const line of [bearer, "[REDACTED]"]) {
+    assert.equal(await verdict([await forgotten(bearer)], [...lines, line, ...lines].join("\n")), true);
+    assert.equal(await verdict(facts, [...lines, line, ...lines].join("\n")), false);
+  }
+  assert.equal(await verdict([await forgotten(bearer)], lines.join("\n")), false);
 });
 
 test("a forgotten text is found where its own marks are spelled differently", async () => {

@@ -578,7 +578,7 @@ async function scanRawText(query, scope, {
 
 /** @param {LedgerMessage & Parameters<SourceMatch>[0] & {applied: {text: string} | null,
  * steps: import("../../core/src/ports/raw-corrections.d.ts").VersionedRawCorrectionStep[]}} row */
-function* rawTextVersions(row) {
+export function* rawTextVersions(row) {
   yield row;
   if (row.applied) yield { ...row, content: row.applied.text };
   for (let k = 1; k <= row.steps.length; k++) {
