@@ -1,0 +1,8 @@
+iso integrations/codex/test/running-host.test.mjs
+iso integrations/codex/test/running-host-darwin.test.mjs
+iso integrations/codex/test/program-turns-mac.test.mjs
+iso integrations/codex/test/unclear-runs.test.mjs
+iso integrations/codex/test/installed-turns.test.mjs
+setup packages/setup/test/codex-macos.test.mjs
+setup packages/setup/test/handoff-helper.test.mjs
+setup packages/setup/test/handoff-install.test.mjs
