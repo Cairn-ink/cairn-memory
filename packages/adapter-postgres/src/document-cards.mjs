@@ -9,6 +9,7 @@ import { hasMarkedCardFacts } from "./masked-judgment.mjs";
 import { copyArray, inputText, invalid, pgText } from "./memory-input.mjs";
 import { advanceIndex } from "./memory-rows.mjs";
 import { resolvePurgeAddresses } from "./raw-purge.mjs";
+import { savedDocumentSql } from "./raw-session.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
 /** @import { DocumentCardAmendment, DocumentCardHideOptions, DocumentCardStore, Scope, StoredDocumentCardRecord, Tx } from "../../core/src/ports/index.d.ts" */
@@ -149,16 +150,22 @@ export async function deleteImportCards(query, owner, sessions, memoryIds) {
   return { cardsDeleted: cards.rows.length, amendmentsDeleted: amendments.rows.length };
 }
 
-/** @param {Query} query @param {string} owner @param {readonly Selector[] | undefined} selectors
- * @param {{id?: string, purge?: boolean, lock?: boolean, sources?: PurgeAddresses, textMatches?: string[]}} [options] */
-async function selectAffected(query, owner, selectors, { id, purge = false, lock = false, sources = [], textMatches = [] } = {}) {
+const DOCUMENT_CARD = savedDocumentSql("c.user_id", "c.source_client", "c.source_session_id");
+
+/** With `wholeDocuments`, the card of a document stays when one of its memories goes.
+ * @param {Query} query @param {string} owner @param {readonly Selector[] | undefined} selectors
+ * @param {{id?: string, purge?: boolean, lock?: boolean, sources?: PurgeAddresses, textMatches?: string[],
+ *   wholeDocuments?: boolean | undefined}} [options] */
+async function selectAffected(query, owner, selectors,
+  { id, purge = false, lock = false, sources = [], textMatches = [], wholeDocuments = false } = {}) {
   /** @type {unknown[]} */
   const args = [owner];
   const addresses = [...sources];
   const cardMatches = [];
   for (const selector of selectors ?? []) {
     if (selector.sourceMemoryId !== undefined) {
-      cardMatches.push(`c.source_memories @> $${args.push(JSON.stringify([{ id: selector.sourceMemoryId }]))}::jsonb`);
+      const lists = `c.source_memories @> $${args.push(JSON.stringify([{ id: selector.sourceMemoryId }]))}::jsonb`;
+      cardMatches.push(wholeDocuments ? `(${lists} AND ${DOCUMENT_CARD} IS NOT TRUE)` : lists);
     } else {
       addresses.push(selector.sourceMessage ?? selector.session);
     }
@@ -234,7 +241,7 @@ async function readAmendments(query, owner, ids, purge) {
 /** @param {DocumentCardOptions} [options] */
 export function createPostgresDocumentCardStore(options = {}) {
   const visibility = createCardVisibility(options);
-  const { originalText = false } = options;
+  const { originalText = false, wholeDocuments } = options;
 
   /** @param {Query} query @param {string} owner @param {Iterable<string>} ids */
   async function visibilityRows(query, owner, ids) {
@@ -260,7 +267,7 @@ export function createPostgresDocumentCardStore(options = {}) {
     const owner = personalOwner(tx, scope, true);
     const why = nonempty(reason);
     return runOperation(tx, async (query, run) => {
-      const affected = await selectAffected(query, owner, selectors, { id, purge, lock: true });
+      const affected = await selectAffected(query, owner, selectors, { id, purge, lock: true, wholeDocuments });
       const result = await hideSelection(query, owner, affected, why, purge);
       if (result.changed) await advanceIndex(query, owner, run, perCall);
       return { hidden: result.hidden };
@@ -279,7 +286,8 @@ export function createPostgresDocumentCardStore(options = {}) {
       const records = [];
       for (const row of rows) {
         const card = readCard(row, owner);
-        if (card && await reader.stored(card, id === undefined ? reader.checkOriginal : undefined, true)) records.push({ ...card, amendments: [] });
+        const sourceMemories = card && await reader.stored(card, id === undefined ? reader.checkOriginal : undefined, true);
+        if (sourceMemories) records.push({ ...card, sourceMemories, amendments: [] });
       }
       /** @type {Map<string, DocumentCardAmendment[]>} */
       const amendments = new Map(records.map(({ id }) => [id, []]));
@@ -301,7 +309,7 @@ export function createPostgresDocumentCardStore(options = {}) {
       const textMatches = [];
       if (memoryId !== undefined) {
         const { rows } = await query(`SELECT c.id, c.title, c.body FROM document_cards c
-          WHERE ${PERSONAL_CARD} AND NOT c.tombstoned`, [owner]);
+          WHERE ${PERSONAL_CARD} AND NOT c.tombstoned${wholeDocuments ? ` AND ${DOCUMENT_CARD} IS NOT TRUE` : ""}`, [owner]);
         if (rows.length) {
           const matches = await visibility(query, scope).erasedMemoryText(memoryId);
           for (const { id, title, body } of rows) if (await matches(title) || await matches(body)) textMatches.push(id);
@@ -309,7 +317,8 @@ export function createPostgresDocumentCardStore(options = {}) {
       }
       const selectors = memoryId === undefined ? [] : [{ sourceMemoryId: memoryId }];
       const addresses = await resolvePurgeAddresses(query, scope, sources);
-      const affected = await selectAffected(query, owner, selectors, { sources: addresses, textMatches, purge: true, lock: true });
+      const affected = await selectAffected(query, owner, selectors,
+        { sources: addresses, textMatches, purge: true, lock: true, wholeDocuments });
       const reason = memoryId === undefined ? "raw_deleted" : "source_memory_forgotten";
       if ((await hideSelection(query, owner, affected, reason, true)).changed) await advanceIndex(query, owner, run, perCall);
     },
@@ -440,7 +449,7 @@ export function createPostgresDocumentCardStore(options = {}) {
       const evidence = { actionId: action?.actionId ?? "", factIds: action?.factIds.slice() ?? [],
         forgetTexts: action?.forgetTexts };
       return runOperation(tx, async query => {
-        const affected = await selectAffected(query, owner, selection, { purge: true });
+        const affected = await selectAffected(query, owner, selection, { purge: true, wholeDocuments });
         const reader = visibility(query, { owner, namespace: null }, evidence);
         const rows = await readAmendments(query, owner, affected.map(({ id }) => id), true);
         const byCard = new Map();
@@ -570,7 +579,7 @@ export function createPostgresDocumentCardStore(options = {}) {
         // An uncertain original still needs a transient masked verdict.
         const evidence = reader.input(card, false);
         const input = await (options?.throwOnError ? evidence : evidence.catch(() => null));
-        if (!input || documentCardStaleness({ card, memoryStates: input.memoryStates })) return null;
+        if (!input || documentCardStaleness({ card: { ...card, sourceMemories: input.card.sourceMemories }, memoryStates: input.memoryStates })) return null;
         const verdict = await reader.checkFileable(input);
         if ("disposition" in verdict && (verdict.disposition === "masked-only" || verdict.disposition === "unavailable")) {
           options?.skipped?.add(card.id);

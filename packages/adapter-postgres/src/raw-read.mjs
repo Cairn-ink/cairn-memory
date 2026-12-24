@@ -98,7 +98,9 @@ function pageAfter(cursor) {
 
 /** @param {RawReadOptions} options */
 export function createPostgresRawReads(options) {
-  const readVisibility = createRawVisibility(options);
+  // What is brought along unasked says nothing forgotten, not even a document.
+  const [readVisibility, unaskedVisibility] = [options.wholeDocuments, false].map(wholeDocuments =>
+    createRawVisibility({ ...options, wholeDocuments }));
 
   /** @type {RawCandidates["raw"]} */
   async function raw(tx, scope, queryText, intent, options) {
@@ -118,7 +120,7 @@ export function createPostgresRawReads(options) {
     }
     if (!selection.keys.includes(null) || !tokenizeT1(text).length) return page([]);
     return runOperation(tx, async query => {
-      const visibility = await readVisibility(query, selection.owner, selection.clients);
+      const visibility = await (intent === "context" ? unaskedVisibility : readVisibility)(query, selection.owner, selection.clients);
       const segments = [];
       /** @type {Map<string, string>} */
       const witnesses = new Map();

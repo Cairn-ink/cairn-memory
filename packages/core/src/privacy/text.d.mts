@@ -18,6 +18,13 @@ export declare function keptOriginal(content: string, original: unknown): string
 export declare function displayText(content: string, original: unknown, mask?: (text: string) => string): string;
 /** NFKC, lowercase, collapse whitespace, then trim. */
 export declare function normalizeForHash(text: string): string;
+
+/** A normalized text without the marks at its end. */
+export declare function withoutLastMark(text: string): string;
+/** A sentence with each other last mark, and without one. Only a forgotten text may match these. */
+export declare function lastMarkSpellings(text: string): string[];
+/** What a saved document is as a whole: its text with and without the title, and as a memory of the same text would be stored. */
+export declare function wholeDocumentTexts(text: string): string[];
 /** New-content pipeline: clean, NFKC, mask, collapse whitespace, then trim. */
 export declare function prepareCoreText(raw: string): string;
 export declare function receiptExcerpt(text: string): string;
@@ -40,3 +47,5 @@ export declare function maskedComparisonTexts(
 ): string[] | null;
 export declare function normalizeMemoryText(raw: string): string;
 export declare function prepareMemoryText(raw: string): string;
+/** What the earlier mask versions made of a new memory, where that differs from `text`. */
+export declare function earlierMemoryTexts(raw: string, text: string): string[];

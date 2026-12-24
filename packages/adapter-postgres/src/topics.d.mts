@@ -12,6 +12,8 @@ export type PostgresTopicOptions = {
   fingerprintKeys?: import("./raw-visibility.mjs").RawReadOptions["fingerprintKeys"];
   /** For a store that one job makes for itself: see `createKeptFacts`. */
   keptFacts?: import("./index.mjs").KeptFacts;
+  /** See the capture options. A memory of a saved document then stays in its topics, whatever else the document says. */
+  wholeDocuments?: boolean;
   documentCards?: {
     readFileableCards(query: Query, owner: string, ids: readonly string[], sources?: Map<string, Links>,
       transient?: { skipped?: Set<string>; throwOnError?: boolean; originalCards?: Set<string>;

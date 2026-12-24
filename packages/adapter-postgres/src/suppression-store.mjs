@@ -11,8 +11,9 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
 /** @typedef {Pick<FactMatchPolicy, "hashSessionKey" | "vectorSuppression"> &
  * Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
- *   textMarks?: boolean, sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string
- * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories">} SuppressionOptions */
+ *   textMarks?: boolean, sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string,
+ *   explicitSaveGraceMs?: number
+ * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories" | "wholeDocuments">} SuppressionOptions */
 
 const HEX64 = /^[0-9a-f]{64}$/u;
 const CREATED_AT_US = "trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us";
@@ -23,9 +24,13 @@ const ADVANCE_OWNER = `INSERT INTO core_owner_state (user_id, fact_epoch, index_
   index_revision = core_owner_state.index_revision + 1 RETURNING fact_epoch::text, index_revision::text`;
 const ADVANCE_FACT_EPOCH = `UPDATE core_owner_state SET fact_epoch = fact_epoch + 1
   WHERE user_id = $1 RETURNING fact_epoch::text`;
-const INSERT_FACT = `INSERT INTO core_suppression_facts (
+const insertFact = (/** @type {string} */ body) => `INSERT INTO core_suppression_facts (
     user_id, fact_id, slot, slot_hash, incarnation, action_id, epoch, origin, kind, mode, body, embedding, shingles, key_id
-  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING ${CREATED_AT_US}`;
+  ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, ${body}, $12, $13, $14) RETURNING ${CREATED_AT_US}`;
+const INSERT_FACT = insertFact("$11");
+// People ask for the new text first, and then for the old one to be forgotten. The database's clock decides, as for created_at.
+const INSERT_FORGET = insertFact(`$11::jsonb || jsonb_build_object('explicitSaveExemptAfterUs',
+    (trunc(EXTRACT(EPOCH FROM clock_timestamp()) * 1000000) - 1000 * $15::bigint)::text)`);
 const INSERT_DIGESTS = `INSERT INTO core_fact_digests (user_id, fact_id, alg, value, pipeline, redaction_version, key_id, label)
   SELECT $1, $2, * FROM unnest($3::text[], $4::text[], $5::text[], $6::integer[], $7::text[], $8::text[])`;
 
@@ -103,9 +108,12 @@ export async function storeFact(query, run, stored, incarnation, options = {}, f
   // A new fact always gets its own epoch. Its index advance is shared with ordinary writes.
   const epoch = await advanceFactEpoch(query, run, owner);
   const factId = crypto.randomUUID();
-  const { rows: [inserted] } = await query(INSERT_FACT, [
+  const { fact } = stored, { explicitSaveGraceMs = 0 } = options;
+  const early = explicitSaveGraceMs > 0 && fact.kind === "text" && fact.origin === "forget" && fact.mode === "full" &&
+    fact.explicitSaveExemptAfterUs === undefined;
+  const { rows: [inserted] } = await query(early ? INSERT_FORGET : INSERT_FACT, [
     owner, factId, slot, slotHash, incarnation, stored.actionId, epoch.toString(), stored.origin,
-    stored.kind, stored.mode, stored.body, stored.embedding, stored.shingles, stored.keyId,
+    stored.kind, stored.mode, stored.body, stored.embedding, stored.shingles, stored.keyId, ...(early ? [explicitSaveGraceMs] : []),
   ]);
   const createdAtMs = readCreatedAtMs(inserted?.created_at_us);
   if (stored.kind === "text") {

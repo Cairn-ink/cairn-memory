@@ -81,7 +81,10 @@ type SessionHashOptions = Pick<FactMatchPolicy, "hashSessionKey">;
 export function createPostgresSuppressionStore(
   options?: SessionHashOptions & Pick<FactMatchPolicy, "vectorSuppression"> &
     Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> &
-    Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories"> & {
+    Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories" | "wholeDocuments"> & {
+      /** A memory that somebody asked to save this many milliseconds before a forget, or fewer, counts as saved after it.
+       * The forget then hides it only when it is the same text. Default: 0. */
+      explicitSaveGraceMs?: number;
       textMarks?: boolean;
       sessionRefs?: "plain" | "hashed";
       allowNonNullNamespace?: boolean;
@@ -98,7 +101,7 @@ export function createPostgresMemoryStore(
     & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
-export function createPostgresContextReadStore(config: { textMarks?: boolean; storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys">>): ContextReadStore;
+export function createPostgresContextReadStore(config: { textMarks?: boolean; storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys" | "wholeDocuments">>): ContextReadStore;
 export interface HostedContextReadInput {
   query: string;
   maxItems: number;
@@ -142,7 +145,7 @@ export function backfillPostgresHostedDigests(uow: UnitOfWork, owner: string, op
   redactionVersion: number;
   macForText: (text: string) => string | Promise<string>;
 }): Promise<number>;
-export type RawReadOptions = Pick<CaptureOptions, "lineageSecret" | "hashSessionKey"> & {
+export type RawReadOptions = Pick<CaptureOptions, "lineageSecret" | "hashSessionKey" | "wholeDocuments"> & {
   onLineageOverflow?: (sessions: number) => void;
   /** The owner's readable keys, active key first. */
   fingerprintKeys?: (owner: string) => readonly FingerprintKey[] | Promise<readonly FingerprintKey[]>;

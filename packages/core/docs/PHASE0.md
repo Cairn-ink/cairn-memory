@@ -1174,11 +1174,15 @@ that cutoff.
 Any full text fact may use `infinity` to keep vector matching enabled at every
 timestamp. Exact digests and any containment checks enabled by the caller
 still apply. When the field is absent, full text matching follows the caller's
-existing policy.
+existing policy. An adapter may set the field to the time at which it stored the
+fact.
 
-On writes, legacy cutoff facts apply the full policy. Write-side parity with
-the hosted explicit-save exemption is deferred. Core can therefore block a
-new save that the read policy would show if the hosted writer had stored it.
+On writes, an explicit save skips vector matching with every full text fact, except
+one with the cutoff `infinity`. Digests and containment still apply. A new save can
+therefore be about the same thing as a forgotten memory, but it cannot be the same
+text. Another last mark, or none, does not make it another text. Without a key, only
+the Postgres store finds those spellings. The old wording of a corrected memory is
+compared as it is. Captures apply the full policy.
 
 The Postgres batch copy merges rows that share a slot and have identical matching
 evidence at the latest cutoff. A slot with differing evidence yields no copied
@@ -2097,3 +2101,63 @@ the first line, or the part of it that was kept, differs from the converted
 title and converts exactly to it. The title is checked for secrets again on its
 own, because a cut can end it where it looks like one. Sentence offsets index
 into the converted `body`. A purge erases both forms.
+
+## Addendum 60 — Documents judged as a whole (2026-12-24)
+
+By default core withholds a captured message when one of its sentences is
+forgotten. That is right for a conversation. A document that somebody asked to
+save often says the same as another one, such as an earlier version. Core could
+then not save it.
+
+`SourceFilter.judgesWhole` is an optional method (`src/ports/capture.d.ts:101`).
+The adapter returns true for a source that is such a document. Core then withholds
+the message only if a forgotten text is the whole message, with or without the
+title and with any last mark (`src/service/capture.mjs:169`). A title is a first
+line that does not end in a full stop and has an empty line after it. The forgotten
+text can have contact details masked that the message says in full
+(`src/privacy/text.mjs:62`). Any other document goes to the model, to the archive
+and to its card as it is.
+
+Core still compares each memory of the document with every forgotten text and
+vector, like any other captured memory. One that matches, or has a forgotten text
+as one of its sentences (`src/service/capture.mjs:1213`), is not stored. It no longer
+takes the message with it (`src/service/capture.mjs:862`). The time at which the
+document came in does not matter.
+
+Without the method, nothing changes.
+
+## Addendum 62 — Second version of the memory mask rules (2026-12-24)
+
+`MEMORY_MASK_RULES` has two versions (`src/privacy/text.mjs`). Version 1 is
+unchanged. It takes the opening bracket before a whole date for a part of a
+phone number, so `Dentist (2026-12-30)` became `Dentist [REDACTED]`. New
+memories use version 2. It finds the phones of version 1 and leaves out every
+whole date that directly follows an opening bracket, with its time. The end of
+a range is left out too if no other digits follow it: in
+`(2026-12-24 - 23 456 789)`, 23 is the start of a phone and not a day. Of the
+digits next to such a date, seven or more in a row stay masked and fewer are
+kept. Eight digits without separators, as in `(20261224)`, and a date before an
+extension are masked as in version 1, because a phone can look the same.
+Everything else is as in version 1. A memory that was stored with `[REDACTED]`
+is not changed.
+
+**Forgetting.** A memory from before this change is known by its version 1
+spelling only, so:
+
+- a message is compared with what each version makes of it. The second version
+  does not count toward the limit of comparison work, so no message is newly
+  withheld for its length;
+- a memory that a capture extracts, or that is saved with the source kind
+  `import`, is refused if any version's spelling was forgotten;
+- what a person asks to save or correct is refused if its original or its new
+  spelling was forgotten, and not for the version 1 spelling alone. After
+  forgetting a memory because its date was masked, they can save the same
+  sentence with the date.
+
+`importMemories` compares what it did before.
+
+**Limits.** A program that has version 1 only and works with the same store does
+not find the message of a forgotten memory that has both such a date and a mask,
+and a memory that such a program forgets is hidden from its message in programs
+with version 2 only. After forgetting a masked memory, a capture with another
+date in the same words is refused, as before.

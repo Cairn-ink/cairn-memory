@@ -58,9 +58,11 @@ export interface SuppressionStore {
    * and namespace scope the text facts. Client, session and time candidates govern
    * `blockedSession` and `blockedMessages`. `candidates.edit` marks an edit of a visible memory:
    * a conversation withheld only because another of its memories was forgotten does not block it.
+   * `candidates.otherMarks` is the text with other last marks. A store that leaves out exact facts also returns
+   * those that match one of these. Without that, such a text can come back if there is no key.
    * Uncertain or unbounded → throws ineligible (fail closed).
    */
-  snapshot(tx: Tx, scope: Scope, candidates: { client?: string; sessionId?: string; occurredAtMs?: ReadonlyArray<number | null>; passages?: readonly PassageFingerprint[]; edit?: boolean }): Promise<SuppressionSnapshot>;
+  snapshot(tx: Tx, scope: Scope, candidates: { client?: string; sessionId?: string; occurredAtMs?: ReadonlyArray<number | null>; passages?: readonly PassageFingerprint[]; otherMarks?: readonly PassageFingerprint[]; edit?: boolean }): Promise<SuppressionSnapshot>;
   /**
    * Checks a receipt against source withholding and tombstones. Before a capture archives its
    * admitted source, the optional message supplies the evidence to check when a Raw row is absent.

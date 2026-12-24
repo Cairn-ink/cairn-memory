@@ -215,6 +215,40 @@ show what is a copy: a message with the same ID and another text is not one. Thi
 no option. A host that admits messages with its own SQL calls `withholdForgottenMessages`
 first, in the same transaction.
 
+A document is a text that somebody asked to save. Its session ID begins with
+`mcp-save:`, and its original is stored. By default it is treated like a
+conversation. One forgotten sentence hides all of it, and a forget deletes its
+text. Set `wholeDocuments: true` on every store, on the write hook port and in
+`reconcilePostgresForgottenSources` to judge a document as a whole:
+
+- It is hidden only when all of its text is forgotten, with or without the title and
+  with any last mark. The text is kept, so a host can still erase the document by its
+  session. Only one that still waits to be captured is emptied.
+- One that says something forgotten among other things stays, and so does its card.
+  The card no longer lists a memory that is forgotten or hidden, and it gets no more
+  amendments.
+- Every other memory that was made of a document and has the forgotten text in it word
+  for word is hidden, unless somebody asked to save it (`source_kind` is `mcp` or `web`).
+  A save that ends as `duplicate` does not change the kind. A memory that is only alike
+  can say something else, such as another day. Its vector decides, as for any memory.
+- It can also be saved after the forget. A memory of it that matches the forgotten
+  text is not stored, whenever the document came in. An import still refuses it.
+- `raw` with the intent `context` leaves such a document out, because nobody asked
+  for it.
+- A mark that an earlier forget made still hides its document.
+- Without a key, a forget finds the same text or the same sentences, but not a line of
+  a list. A sentence inside a longer text needs the same last mark too.
+
+A forget erases the documents that the forgotten memory cites. A host that wants to
+keep one of them has to delete the receipt and clear the source of the memory
+first. Set `forgottenDocuments` on `createPostgresRawPorts` to the session IDs of
+the documents that the forget is also about. It searches them like a conversation.
+`onDocuments` gets the session IDs of the other documents that say the forgotten
+text, or something very much like it, and stay. A host can use it to tell people that
+these documents may still say it. It is called once for each forget that has
+a text to look for, and again if the transaction is retried. The list can be empty, and
+it leaves out documents that a mark hides.
+
 The helper returns validated facts with the supplied owner and `actionId: "legacy"`.
 The copy supplies storage IDs and epochs. A read matches a legacy edit by
 physical `text_hash` equality alone. Full legacy facts also use digest and
@@ -222,10 +256,24 @@ vector matching on reads. For `forget`, `correct`, and `backfill`, physical
 `mcp` and `web` rows with a server creation time strictly after the cutoff skip
 vector matching. A cutoff of `-infinity` exempts later timestamps, while
 `infinity` keeps vector matching enabled at every timestamp. Null-origin text
-suppressions use `infinity`.
+suppressions use `infinity`. A full `forget` fact without a cutoff uses the time
+at which it was stored.
 
-On writes, legacy cutoff facts apply the full policy. Write-side parity with
-the hosted explicit-save exemption is deferred.
+A legacy row whose `text_hash` starts with `hmac:` is for a text with a secret in it.
+No memory can be compared with it, so it hides every memory. It is left out when a core
+fact covers it: the same action on the same text, with a vector for a `forget`, and not
+more than a minute older than the row.
+
+People often save the new text first and then forget the old one. Set
+`explicitSaveGraceMs` on `createPostgresSuppressionStore` to give each new forget a
+cutoff that is so much earlier. A host that also writes a legacy row for the forget
+has to write it with the same earlier time, because the latest cutoff applies.
+
+On writes, an explicit save skips vector matching, unless the cutoff is `infinity`.
+Digests and containment apply as before. A text that is not longer than 600 units is
+also refused when only its last mark differs from the forgotten one: none, or one or
+more of `.`, `。`, `!` and `?`. A forgotten text that ends in several marks is compared
+only as it is.
 
 The slot helper and insert builder in `src/facts.mjs` snapshot the fact before
 running core validation and the adapter's storage checks. They derive all

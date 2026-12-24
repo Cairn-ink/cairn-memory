@@ -20,7 +20,7 @@ const expectedTrace = [
   SELECT legacy, pending, fact_id, action_id, incarnation, epoch, created_at_us, kind, origin, mode, slot, (COALESCE(kind, body->>'kind') = 'text') AS needs_digests, (COALESCE(kind, body->>'kind') = 'text' AND CASE WHEN legacy THEN (body->>'text_hash') ~ '^(?:sha256:)?[0-9a-f]{64}$'
     ELSE jsonb_path_exists(body, '$.text.digests[*] ? (@.alg == "sha256")') END) AS needs_text, (COALESCE(kind, body->>'kind') IN ('session', 'window')) AS needs_source, (COALESCE(kind, body->>'kind') = 'window') AS needs_window, (COALESCE(kind, body->>'kind') = 'text' AND CASE WHEN legacy THEN (body->>'origin') IS DISTINCT FROM 'edit' AND COALESCE(jsonb_typeof(body->'embedding'), 'null') <> 'null'
     ELSE mode = 'full' AND COALESCE(jsonb_typeof(body #> '{text,embedding}'), 'null') <> 'null' END) AS needs_vector, (COALESCE(kind, body->>'kind') = 'text' AND CASE WHEN legacy THEN body->>'origin' IN ('forget', 'correct', 'backfill')
-    ELSE body->>'explicitSaveExemptAfterUs' IS NOT NULL END) AS needs_physical_source,
+    ELSE body->>'explicitSaveExemptAfterUs' IS NOT NULL OR (origin = 'forget' AND mode = 'full') END) AS needs_physical_source,
       many AS brief, CASE WHEN many AND kind = 'text' THEN body #- '{text,embedding}' #- '{text,shingles}' ELSE body END AS body
     FROM (SELECT false AS legacy, false AS pending, fact_id, action_id, incarnation, epoch::text, body || '{}'::jsonb AS body,
   trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us, kind, origin, mode, slot
@@ -45,7 +45,10 @@ const expectedTrace = [
     trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text, NULL, NULL, NULL, NULL
     FROM suppressions WHERE user_id = $1
       AND (NOT false OR kind = 'text' OR (NOT false AND NOT COALESCE((SELECT ready FROM owner_state), false)))
-      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)
+      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false) AND id <> ALL (ARRAY(SELECT s.id FROM suppressions s JOIN core_suppression_facts f ON f.user_id = s.user_id AND f.kind = 'text'
+        AND f.origin = s.origin AND f.shingles = s.shingles AND f.body ->> 'namespace' IS NULL
+        AND (f.origin = 'edit' OR f.embedding IS NOT NULL AND f.created_at >= s.created_at - interval '1 minute')
+      WHERE s.user_id = $1 AND s.kind = 'text' AND s.text_hash LIKE 'hmac:%'))
       AND (NOT false OR (
         kind IN ('session', 'window') AND NULL::text IS NULL
         OR kind = 'session' AND client = NULL::text AND session_id <> NULL::text

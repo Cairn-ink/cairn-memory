@@ -118,7 +118,7 @@ function sourceDates(receipts) {
 export function createPostgresMemoryReads(options = {}) {
   const visibleRawRows = "lineageSecret" in options ? createRawRefReader(options) : undefined;
   const receiptProofs = "lineageSecret" in options ? createCaptureProofs(options.lineageSecret) : undefined;
-  const fingerprintKeys = "lineageSecret" in options ? options.fingerprintKeys : undefined;
+  const { fingerprintKeys, wholeDocuments } = "lineageSecret" in options ? options : /** @type {Partial<import("./raw-visibility.mjs").RawReadOptions>} */ ({});
   const visibleAppliedRows = "lineageSecret" in options ? createRawAppliedRefReader(options) : undefined;
   // Raw delivery accepts mixed scopes and returns only personal raw refs.
   const { hashSessionKey, textMarks = false, allowNonNullNamespace = visibleRawRows !== undefined } = options;
@@ -158,7 +158,8 @@ export function createPostgresMemoryReads(options = {}) {
             if (roles.size === 2) break;
             if (roles.has(receipt.role)) continue;
           }
-          if (await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys)) {
+          if (await retainedReceiptVisible(query, memory.scope, receipt, receiptProofs, hashSessionKey, readFact, fingerprintKeys,
+            undefined, wholeDocuments)) {
             roles.add(receipt.role);
             latestAtMs = Math.max(latestAtMs, at);
           }
@@ -247,7 +248,7 @@ export function createPostgresMemoryReads(options = {}) {
           if (visibility && deliverReceipts) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
             const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);
             const batch = await retainedReceipts(query, { owner: tx.owner, namespace }, ids, visibility,
-              { signer: receiptProofs, hashSessionKey, fingerprintKeys });
+              { signer: receiptProofs, hashSessionKey, fingerprintKeys, wholeDocuments });
             for (const [id, sources] of batch.receipts) receipts.set(id, sources);
           }
           if (intent === "read") {

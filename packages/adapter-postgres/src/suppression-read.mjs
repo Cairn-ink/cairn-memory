@@ -131,6 +131,8 @@ function copyCandidates(candidates) {
   });
   const evidence = field(candidates, "passages");
   const passages = evidence === undefined ? undefined : copyList(evidence, copyPassage, 4096);
+  const otherMarks = field(candidates, "otherMarks");
+  if (passages && otherMarks !== undefined) passages.push(...copyList(otherMarks, copyPassage, 4096));
   return { client, sessionId, occurredAtMs, passages, edit: field(candidates, "edit") === true };
 }
 
@@ -213,6 +215,7 @@ export function createSuppressionReads({ textMarks = false, hashSessionKey, allo
       try {
         // A text-only retry does not spend its fact budget on legacy windows or sessions.
         const readFact = visibilityFactReader(tx, run);
+        // The host's rows come first: a row can be left out because of its core fact, so that has to be read afterwards.
         const legacy = await legacyFacts(query, scoped, readFact, textOnly);
         const { rows } = await query(SNAPSHOT_FACTS, [
           scoped.owner, scoped.namespace, session !== undefined, occurredAtMs.length > 0,

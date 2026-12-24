@@ -9,7 +9,7 @@ import { createPostgresUnitOfWork, runOperation } from "./uow.mjs";
 /** @import { StoredFact } from "../../core/src/index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { MessageAddress } from "./raw-purge.mjs" */
-/** @typedef {Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {dryRun?: boolean}} ReconcileOptions */
+/** @typedef {Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys" | "wholeDocuments"> & {dryRun?: boolean}} ReconcileOptions */
 /** @typedef {{legacy: boolean, fact_id: string, payload_bytes: number}} FactKey */
 
 const OWNER_PAGE = 128;
@@ -92,7 +92,7 @@ async function reconcileOwner(query, owner, options) {
 /** Run after the forgotten-source table is deployed. Each owner is committed independently.
  * @param {ConnectionSource} source @param {ReconcileOptions} [options] */
 export async function reconcilePostgresForgottenSources(source, options = {}) {
-  const { dryRun = false, fingerprintKeys } = options;
+  const { dryRun = false, fingerprintKeys, wholeDocuments } = options;
   if (typeof dryRun !== "boolean" || (fingerprintKeys !== undefined && typeof fingerprintKeys !== "function")) {
     throw new CoreError("invalid_input");
   }
@@ -105,7 +105,7 @@ export async function reconcilePostgresForgottenSources(source, options = {}) {
     if (!owners.length) return counts;
     for (const owner of owners) {
       const result = await uow.run(owner, { readOnly: dryRun }, tx => runOperation(tx, async (query, run) => {
-        const result = await reconcileOwner(query, owner, { dryRun, fingerprintKeys });
+        const result = await reconcileOwner(query, owner, { dryRun, fingerprintKeys, wholeDocuments });
         if (!dryRun && result.denialsAdded) await advanceIndex(query, owner, run);
         return result;
       }));
