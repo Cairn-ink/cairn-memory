@@ -503,6 +503,7 @@
       "node:crypto",
       "node:fs",
       "node:fs/promises",
+      "node:os",
       "node:path"
     ],
     "integrations/client/raw/bounds.mjs": [
@@ -558,6 +559,12 @@
       "integrations/client/file-lock.mjs",
       "integrations/client/pairing.mjs",
       "integrations/client/private-state.mjs",
+      "node:os",
+      "node:path"
+    ],
+    "integrations/codex/running-host-darwin.mjs": [
+      "node:child_process",
+      "node:fs/promises",
       "node:path"
     ],
     "packages/adapter-sqlite/src/context-lexical.mjs": [
@@ -1266,6 +1273,7 @@
     ],
     "packaging/core-local/capture-codex-qualification.mjs": [
       "integrations/client/private-state.mjs",
+      "integrations/codex/running-host-darwin.mjs",
       "node:crypto",
       "node:fs/promises",
       "node:path"
@@ -1373,9 +1381,9 @@
     "integrations/client/control-state.mjs": "8664a54da21f5168b9168e8a76d902f8d1df59ee7e299e61ca4cfccd811e4be1",
     "integrations/client/file-lock.mjs": "42535bd8d6d96e89819e2669c7c671f1136fb753c3ffd2153919f3eb3c8e46b6",
     "integrations/client/hosted-contract.mjs": "f44b7fb2595d367fd61f403a21d3698afa69db75dab0a3edb1e575a21c73168c",
-    "integrations/client/hosted-schemas.mjs": "18613252e07d4ccd2c5341bdb585ae9582d42cb285d43181ba736cafc91a543c",
+    "integrations/client/hosted-schemas.mjs": "df86bef894d51afdd0da093777baf7f0454a775b308c5e34df3e99bd9d7057c2",
     "integrations/client/pairing.mjs": "46a3cc1bb1e88ad1ab06c0096fb9c1dbee0d34b19b4c1435c9c07b496065af3c",
-    "integrations/client/private-state.mjs": "14a576ec9f24c568e15cefff540f3771ecb2b974248ef73b4cee5124c83c365e",
+    "integrations/client/private-state.mjs": "e294d2257a6c41f505acb8760e6b3ab7e2bd6d9a72eaa546f7c7566448dcbc61",
     "integrations/client/raw/bounds.mjs": "0a59bb7b9655ab3fe8a90704c4cb2f6cb802beb7d5e70c19561eaaffc8ff61f2",
     "integrations/client/raw/local-host-preparation.mjs": "c5e2cd4bcf85b82fdd522a3796f8981dc320ecc7688abbb20759c82c3dc7b4c9",
     "integrations/client/raw/local-host-profile.mjs": "4dd9e8cd5a022c1802e5a62470b8584ab93ebb399b59f4993b6eca99e64413c6",
@@ -1384,7 +1392,8 @@
     "integrations/client/raw/local-setup-input.mjs": "e4f2cf1031897b25d3e16f6f65696bfab62afee758e82fe8e8d148785029cb6a",
     "integrations/client/raw/protocol.mjs": "b8bc52c7af71a945fc470188a51cd63b2904bea6898eec84b30805aefc98fb94",
     "integrations/client/source-time.mjs": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401",
-    "integrations/client/state-lock.mjs": "a7dbbf6c805fce74039a224f19e720d5740506c1fcd41129bea8ecb6a60c7c84",
+    "integrations/client/state-lock.mjs": "30d2c3c605196656022c6345f290d7bdc0aab4afa135cb0f88cf0a81e4672ee6",
+    "integrations/codex/running-host-darwin.mjs": "fc0a2251e644a6a57634c03daa3b3b6fa2ee18e07e6dc5962d304238967dfd92",
     "packages/adapter-sqlite/src/context-lexical.mjs": "9c246fc46a8e579781406d4b5ef418dc901236bcc3adc11f5d419de946782830",
     "packages/adapter-sqlite/src/context-read-state.mjs": "8f3c659303722c965c496521f55e41573c7acfc075dd78c25ecb22e373e613fc",
     "packages/adapter-sqlite/src/document-card-rows.mjs": "6ada67414dc63b3683ef6f63e1931358fad3da172aee8c07f682f1c29e3114eb",
@@ -1418,7 +1427,7 @@
     "packages/adapter-sqlite/src/raw-facts.mjs": "c112527b37471dd3582706fb11f590e62f08fd54a36c23ae54d6e3ef67fc17ac",
     "packages/adapter-sqlite/src/raw-lineage.mjs": "e635f23842430aebbc0c06921681ad188bba0199b1aaa7fb9b5a183f317821de",
     "packages/adapter-sqlite/src/raw-purge.mjs": "bca8f3721cfc01ae99c8ad328e14fce5bc144f2bbdeb25f11013bcdb6ab4f1fc",
-    "packages/adapter-sqlite/src/raw-rows.mjs": "68e0bd9df36ba1334212c30646ae1df8b62ca7ce493dbc140c0a21e37ed756d3",
+    "packages/adapter-sqlite/src/raw-rows.mjs": "8dca705cce09692a7021109d502a5458a47dbd3cfbc6d9d51ecd264d44c66f64",
     "packages/adapter-sqlite/src/read-memo.mjs": "17e163898ec25a1c20aec4d2e99b384cc8b1afedcf60008c9a3532d6bb93f097",
     "packages/adapter-sqlite/src/receipt-identity.mjs": "555cfbdc77fc0c48e7b3793539fb8e37caf94a12e14ee4caa85c1c1c6596a137",
     "packages/adapter-sqlite/src/receipt-read-safety.mjs": "a99a87b582213fdd9859bd74ceda053032ebb4c3f03e40ea08a3e74b143f9bb8",
@@ -1460,7 +1469,7 @@
     "packages/core/src/privacy/pause.mjs": "02b0f7615a67fda1f80ef499c490726f61ef050d3854c390526a71dcb6b3c830",
     "packages/core/src/privacy/redact.mjs": "9c8cdfbaf60978e4272c196d6b53f477883d2a4a7d825b24b1cb5dc2b8542ce5",
     "packages/core/src/privacy/streaming-sha256.mjs": "3541963fb152b146e54d1f1da25fc6503e77ad2367e58fc69b76fc014f89bd75",
-    "packages/core/src/privacy/text.mjs": "79818854cee6beaf7d46cd7cf3d8e7efdd5c5008856d0079d3b00b650f679faf",
+    "packages/core/src/privacy/text.mjs": "502b2deb8570638072b54fc39e4d0aa47d584caf6b58fa584312f6e2c26648aa",
     "packages/core/src/privacy/withholds.mjs": "3994c6651f8fb7c8787e071b24f1e48330d3bf959e0cf33cdddf40fcc7c0c48f",
     "packages/core/src/rationale/decision-context.mjs": "99986127071d34d83d39f460eab2115aeeb11193e91cf344a27577ddb7b29c99",
     "packages/core/src/rationale/generated/prompt.mjs": "ae19a5cb10f294cc8aba3b3bd097880010227393c678126294dd6bb06be604da",
@@ -1504,7 +1513,7 @@
     "packages/core/src/topics/wire.mjs": "8683d13857df9716ea83bdee3ba7bd305c2c6f0e64b9402a5f144176916a258c",
     "packages/core/src/utf8.mjs": "fa464162e80801ea62e83dda9ebd60132cedec86004c8e7d2ee28d51c9e6e4e4",
     "packaging/core-local/capture-binding.mjs": "5d3191b9b8822560bdedc7f1e456d97e95dbe590134eb024359d0e121a212bca",
-    "packaging/core-local/capture-codex-qualification.mjs": "e92b328b45addc709b2f1b7bf10bb4bc7173b7ff7fa101cb00d7c9fc845b662a",
+    "packaging/core-local/capture-codex-qualification.mjs": "e356970bfd87723c514dd04ca3182ffb170383226a7ddb9511d45dc377a03acb",
     "packaging/core-local/capture-input.mjs": "0a41889a450e1616d0707787cceb38e37d75fcfa5e569bee974c9555cc9bcd91",
     "packaging/core-local/capture-lock.mjs": "e119a92fe41230329c5d5ffe639dd4886caf116e1f98ab8f9daffb34abfc46b1",
     "packaging/core-local/provider-config.mjs": "6972185a97f63effe517dd74c4ba3e024a59462288cfc26742d891ef8d78ebb4",

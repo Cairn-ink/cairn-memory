@@ -27,6 +27,8 @@ jobs:
           - local-capture-wire --baseline
           - local-capture-wire --candidate
           - local-capture-wire --installed-upgrade
+          - local-capture-decision --known
+          - local-sharing-hosted-parity
     steps:
       - uses: actions/checkout@v4
         with:

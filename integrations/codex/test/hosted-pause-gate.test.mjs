@@ -64,12 +64,14 @@ test('a fully received newer paused generation survives a lock timeout and block
         if (pauseRequests === 2) {
           // The server snapshots generation 0 before it processes the pause.
           delayedResponse = response; events.push('B: old second response snapshotted'); secondRequest.resolve();
-        } else { events.push(pauseRequests === 1 ? 'B: first response g0' : 'A: full paused g1 response'); reply(response, pauseRequests === 1 ? active : paused); }
+        } else { events.push(pauseRequests === 1 ? 'earlier hook: response g0' : 'A: full paused g1 response'); reply(response, pauseRequests === 1 ? active : paused); }
       } else {
         let bytes = ''; request.on('data', x => { bytes += x; });
         request.on('end', () => { recalls.push(JSON.parse(bytes)); events.push('B: recall query sent'); reply(response, { memories: [] }); });
       }
     });
+    // A recall asks once, right before its query leaves. An earlier hook made the first request.
+    assert.equal((await start(t, childRunner, ['observe', observer, f.root, f.endpoint]).completed).code, 0);
     const b = start(t, childRunner, ['recall', lifecycle, f.root, f.endpoint]);
     await secondRequest.promise;
     const initialControl = await readControlState(f.root);

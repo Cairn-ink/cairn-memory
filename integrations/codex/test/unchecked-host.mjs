@@ -8,7 +8,7 @@ import { policyPath } from '../../client/automatic-policy.mjs';
 import { privateWrite } from '../../client/private-state.mjs';
 import { resolveClient } from '../../client/pairing.mjs';
 import { hostedTargetId } from '../../client/transport-hosted.mjs';
-import { clientOptions, writeCredential } from '../installed-state.mjs';
+import { clientOptions, withAccount, writeCredential } from '../installed-state.mjs';
 import { observeHostedPause } from '../hosted-lifecycle.mjs';
 import { cursorPath, readCursor } from '../cursor.mjs';
 import { binaryIdentity, qualifyBinary } from '../qualification.mjs';
@@ -49,7 +49,7 @@ export async function unchecked(t) {
     await f.onCapture?.();
     return Response.json({duplicate:false,memoryCount:1});
   });
-  await observeHostedPause(config,'synthetic');
+  await observeHostedPause(await withAccount(config,'synthetic'),'synthetic');
   const start = header({source:'cli',cli_version:hostVersion});
   await writeFile(transcript,start);
   const cp = cursorPath(root,hostedTargetId(config),session);
@@ -70,9 +70,9 @@ export async function unchecked(t) {
       const input = {hook_event_name:event,session_id:session,transcript_path:transcript,cwd:path,prompt:'Hello',...extra};
       return invoke(event,input,options);
     },
-    async stop(event = 'Stop',extra = {}) {
+    async stop(event = 'Stop',extra = {},options = {}) {
       let handoff;
-      await f.hook(event,extra,{launch:async (_,config,content) => { handoff = JSON.parse(content); }});
+      await f.hook(event,extra,{...options,launch:async (_,config,content) => { handoff = JSON.parse(content); }});
       return handoff && (() => invoke('worker',handoff));
     },
     async turn(text) {

@@ -2,11 +2,12 @@ import { parseOptions, selectEndpoint, validEndpoint } from './options.mjs';
 export { validEndpoint } from './options.mjs';
 import { detectLanguage, translator } from './messages.mjs';
 import { dispatchClient, parseClient, spawnClient } from './codex.mjs';
-import { terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
+import { screen, terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
 import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { routeLocalMode, localStatus, writeLocalResume } from './local-mode.mjs';
 import { boundedJSON } from './local-descriptor.mjs';
 import { localClientEnvironment } from './local-client-environment.mjs';
+import { trustPersonalFolder } from '../runtime/integrations/client/private-state.mjs';
 import { setupDetected } from './clients.mjs';
 import { spawn } from 'node:child_process';
 import { writeSync, readFileSync } from 'node:fs';
@@ -188,13 +189,13 @@ async function openBrowser(write, url, signal, t = translator(detectLanguage()))
 }
 
 export async function main(argv, {
-  write = line => writeSync(1, `${line}\n`), prompt = ask,
+  write = line => screen(`${line}\n`, writeSync), prompt = ask,
   interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
   browse = openBrowser, nodeVersion = process.versions.node, authOptions = {},
   env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale,
   coordinated = false, pairingConsent, claudeDeclined, inspectCodex, identityPlan, endpointChoice,
   forceReauthorize = false, expectedCodex, hostsStopped, progress = {}, disableLocalMode = false, platform = process.platform,
-  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment,
+  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment, toolsOnly = false,
 } = {}) {
   const rawWrite = write;
   const rawPrompt = prompt;
@@ -259,6 +260,8 @@ export async function main(argv, {
       if (!coordinated && ['setup', 'status'].includes(selection.argv[0]))
         write(t(selection.argv[0] === 'status' ? 'status_header' : 'installer_version', { version: installerVersion }));
     };
+    // Codex's files there are protected by the permissions of the person's own folder. Elsewhere it stays without automatic memory.
+    if (process.platform === 'win32') try { trustPersonalFolder(); } catch { /* setup for Codex says so */ }
     // Can Cairn save with this Node? Opening any file tells: one that every Windows has, and one of setup's own.
     if (process.platform === 'win32' && ['setup', 'status'].includes(selection.argv[0])) {
       for (const path of [`${process.env.SystemRoot}\\System32\\cmd.exe`, fileURLToPath(new URL('../package.json', import.meta.url))]) {
@@ -286,8 +289,8 @@ export async function main(argv, {
         if (options.argv.includes('--dry-run')) { write(t('handoff_dry')); return 0; }
         if (!interactive) throw new SetupError('tty_required', 2);
         const clients = desktopOnly ? progress.handoffClients : selected ?? [...(progress.handoffClients ?? [])];
-        // Codex automatic memory has no native Windows runtime. The separate
-        // handoff registration does not need the automatic memory daemon.
+        // On Windows, a Codex folder outside the personal folder gets no automatic
+        // memory. The separate handoff registration does not need it.
         if (progress.handoffWindows) clients.push('codex');
         if (!clients.length) return 0;
         try {
@@ -339,7 +342,7 @@ export async function main(argv, {
     const dispatch = await dispatchClient(options.argv, { write, prompt, interactive, browse: launchBrowser,
       nodeVersion, supportedNode, SetupError, validEndpoint, t, endpointOverride, dailyCap:options.dailyCap,
       captureExec:options.captureExec, verbose, authOptions, signal, pairingConsent,
-      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform });
+      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform, toolsOnly });
     if (dispatch.handled) return await finishCloud(Math.max(localStatusCode, dispatch.code));
     argv = dispatch.argv;
     const [action, ...flags] = argv;
@@ -458,6 +461,7 @@ export async function main(argv, {
     }
     if (!entries.every(entry => entry.enabled === true)) {
       write(t('plugin_disabled'));
+      progress.claudeDisabled = true;
       return 0;
     }
     const config = await configuration(run);

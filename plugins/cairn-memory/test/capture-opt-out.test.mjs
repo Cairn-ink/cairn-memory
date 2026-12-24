@@ -257,7 +257,8 @@ for (const [mode, preloads] of [['ordinary', []], ['portable hosted', ['--import
       assert.equal(marker.hostedGeneration, 0);
       assert.match(marker.hostedTarget, /^[a-f0-9]{64}$/);
     } else {
-      assert.deepEqual(marker, { firstPromptAt: instant });
+      assert.match(marker.hostedAccount, /^[a-f0-9]{64}$/);
+      assert.deepEqual(marker, { hostedAccount: marker.hostedAccount, firstPromptAt: instant });
     }
     assert.equal(enabled.code, 0);
     assert.equal(enabled.stderr.length, 0);

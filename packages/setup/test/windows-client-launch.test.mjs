@@ -119,7 +119,7 @@ test('an ordinary Codex settings file does not stop setup on Windows', { skip: !
   const result = await runSetup(pc);
   assert.equal(result.code, 0, result.stdout + result.stderr);
   assert.equal(result.state.tokenReceived, true);
-  assert.match(result.stdout, /not supported for Codex on Windows yet/u);
+  assert.match(result.stdout, /This Codex version does not support automatic memory/u);
 });
 
 test('the MCP list of an npm-installed Codex can be read', async t => {

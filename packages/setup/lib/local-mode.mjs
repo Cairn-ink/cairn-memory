@@ -929,7 +929,7 @@ export async function localStatus(detection, { write, t, env = process.env, plat
       write(t('local_status_client', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
       const state = registration(states[client]);
       write(t('local_status_registration', { state: t('local_registration_' + state) }));
-      await captureStatus(root, client, { write, t, env, platform });
+      await captureStatus(root, client, { write, t, env, platform, previousEngine: !descriptor?.migration?.cutover });
     }
     if (!descriptor) return;
     if (uninstalled) write(t(clientNames.every(client => registration(states[client]) === 'missing') ?

@@ -151,7 +151,12 @@ export async function openStorage(database, localAuthority,
       const { scope, schedule } = lexicalWarmup;
       sweep = createCardVectorSweep({ ...sweepStorage, scope, schedule, hasMemories: hasMemories(scope) });
     }
-    return { service, storage, recall, sweep, async close() {
+    // Whether a read that found nothing may answer from the saved conversations at once: only while nothing was ever
+    // forgotten or corrected here.
+    const conversations = { now: () => localClock.monotonicMs(), mayAnswer: ({ owner, ...readSet }) => storage.uow.run(owner,
+      { readOnly: true }, async tx => await storage.contextRead.raw.nothingForgotten(tx, owner) &&
+        storage.contextRead.raw.hasMessages(tx, { owner, ...readSet })) };
+    return { service, storage, recall, sweep, conversations, async close() {
       await sweep?.close();
       try { encoding.free(); } finally { await storage.close(); }
     } };

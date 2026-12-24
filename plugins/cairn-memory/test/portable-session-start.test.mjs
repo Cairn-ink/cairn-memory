@@ -335,6 +335,6 @@ test('Linux and macOS keep their own start rule', async t => {
   const state = await f.state();
   assert.equal(state.startPending, true);
   assert.equal(Object.hasOwn(state, 'startHostedGeneration'), false);
-  assert.equal(Object.hasOwn(state, 'hostedAccount'), false);
+  assert.match(state.hostedAccount, /^[a-f0-9]{64}$/u);
   await missing(readFile(seenPath(f)));
 });

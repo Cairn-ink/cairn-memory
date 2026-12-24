@@ -30,3 +30,5 @@ export declare function maskedComparisonTexts(
 ): string[] | null;
 export declare function normalizeMemoryText(raw: string): string;
 export declare function prepareMemoryText(raw: string): string;
+/** What the earlier mask versions made of a new memory, where that differs from `text`. */
+export declare function earlierMemoryTexts(raw: string, text: string): string[];
