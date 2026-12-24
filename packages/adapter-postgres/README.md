@@ -147,6 +147,15 @@ run over the same facts and sources adds zero. The host can also call
 `reconcilePostgresForgottenSources(source, { fingerprintKeys, dryRun })`
 from a cutover script.
 
+On keyed deployments, earlier versions also denied long turns that have a
+redaction marker and more than about 36 sentences, even if they do not say what
+was forgotten. `reviewPostgresForgottenSources(source, { fingerprintKeys })`
+compares the archived turns of those denials again, with every text that the
+owner has forgotten. It returns counts and changes nothing. With
+`dryRun: false` it removes the denials it counts as `restorable`, and leaves
+every denial that a forget did not record itself, whose turn is no longer
+archived, or that it cannot decide.
+
 Use `legacySuppressionsToFacts(rows, owner)` to convert an owner's legacy rows
 before writing them into `core_suppression_facts`. The batch helper calls
 `legacySuppressionToFact(row, owner)`, which the live read union also uses.

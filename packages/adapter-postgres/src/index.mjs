@@ -5,6 +5,7 @@ export { readSourceKind, requireEmbedding, storedSourceKind } from "./memory-met
 export { applyMigrations } from "./migrate.mjs";
 export { certifyPostgresLegacyTopicTitles } from "./certify-legacy-topic-titles.mjs";
 export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
+export { reviewPostgresForgottenSources } from "./review-forgotten-sources.mjs";
 export { canonicalDigests, factSlot } from "./facts.mjs";
 export { legacySuppressionToFact, legacySuppressionsToFacts, readVisibility } from "./memory-visibility.mjs";
 export { selectMemory } from "./memory-rows.mjs";

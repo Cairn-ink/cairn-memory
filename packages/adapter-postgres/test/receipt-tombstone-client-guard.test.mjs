@@ -14,6 +14,10 @@ const allowlist = [
     clause: "r.session_id = target.session_id", reason: "Lineage: retain import ledger sessions by exact client." },
   { file: "reconcile-forgotten-sources.mjs", start: 'SELECT p.client, p."sessionId", p."messageId"',
     clause: "FROM public.core_forgotten_sources d", reason: "Identity: count exact storage keys for insertion." },
+  { file: "review-forgotten-sources.mjs", start: 'SELECT r.id, d.client, d.session_id AS "sessionId"',
+    clause: "LEFT JOIN raw_messages r", reason: "Identity: compare the turn at one exact storage key; a turn at an alias counts as missing." },
+  { file: "review-forgotten-sources.mjs", start: "DELETE FROM core_forgotten_sources d",
+    clause: "USING jsonb_to_recordset", reason: "Identity: remove the exact storage keys that were just compared." },
 ];
 
 // Caller-requested client selection, not a tombstone match. Only this exact text is removed, so any other
