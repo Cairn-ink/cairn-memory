@@ -26,7 +26,7 @@ Nothing else of a tool call or its result is sent. A menu or plan is sent only w
 
 Also from 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not sent. Claude Code writes into every record what started it, so when a person and a program use the same conversation, only the person's turns are sent.
 
-Also from 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not sent: your message, the answer and everything in between, also when the call fails. What was sent before that call stays; see [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).
+Also from 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not sent: your message, the answer and everything in between, also when the call fails. When you sent several messages while Claude was still answering and they began this turn together, those before the last one are still sent. What was sent before that call stays; see [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).
 
 Cairn Memory's own skill turns (`status`, `pause`, `resume`, and future skills in
 the same plugin namespace) are withheld from invocation through the next submitted
