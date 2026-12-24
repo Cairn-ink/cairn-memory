@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { assemblyClock, fixtureCount, formatAssembly } from "@cairn-ink/conformance/context-assembly";
-import { fingerprintLegacyCapture } from "../../core/src/index.mjs";
+import { fingerprintLegacyCapture, userFingerprintKey } from "../../core/src/index.mjs";
 import { createMemoryService } from "../../core/src/service/index.mjs";
 import * as pg from "../src/index.mjs";
 import { raceFixture } from "./capture-race-fixture.mjs";
@@ -24,6 +24,7 @@ const documents = {
   travel: `Travel notes\n\nThings to tell a hotel.\n- ${diet}\n- ${room}`,
 };
 const lines = content => content.split("\n").filter(line => line.startsWith("- ")).map(line => line.slice(2));
+const sha = text => createHash("sha256").update(text.toLowerCase()).digest("hex");
 const axis = (index, more = {}) => Object.assign(Array(1536).fill(0), { [index]: 1, ...more });
 
 async function open(t, { keyed = true, readsKey = keyed, removesCards = false, ...rule } = {}) {
@@ -374,7 +375,7 @@ test("a document that says nothing but a sentence that was forgotten under the f
   await f.save("alone", dentist);
   await f.save("titled", `Teeth\n\n${dentist}`);
   assert.equal((await f.rows("UPDATE memories SET text = $2, text_hash = $3 WHERE user_id = $1 AND text = $4 RETURNING id",
-    [masked, createHash("sha256").update(masked.toLowerCase()).digest("hex"), dentist])).length, 1);
+    [masked, sha(masked), dentist])).length, 1);
   await f.forget(masked);
   const { originals, memories } = await f.shown();
   assert.deepEqual([originals, memories], [["list"], [calls]]);
@@ -390,13 +391,77 @@ test("a row that a host writes for a forget counts in the same way", dbTest, asy
   const { shingles, text_hmac, key_id } = await fingerprintLegacyCapture(diet, f.key, pg.HOSTED_FINGERPRINT_LABELS);
   await f.rows(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding, shingles, text_hmac, key_id, redaction_version)
     VALUES (gen_random_uuid(), $1, 'text', 'forget', $2, $3, $4, $5, $6, 2)`,
-  [createHash("sha256").update(diet.toLowerCase()).digest("hex"), JSON.stringify(axis(0)), shingles, text_hmac, key_id]);
+  [sha(diet), JSON.stringify(axis(0)), shingles, text_hmac, key_id]);
   const { originals, memories, cards } = await f.shown();
   // A conversation is still hidden for one sentence.
   assert.deepEqual([originals, memories], [["about", "chat", "travel"], [calls, cats, room].sort()]);
   assert.deepEqual(cards, { about: [calls, cats].sort(), travel: [room] });
   await f.save("later", `Later\n\nMore about me.\n- ${diet}\n- ${alike}\n- Mornings are best.`);
   assert.deepEqual((await f.shown()).cards.later, ["Mornings are best."]);
+});
+
+// Texts were once stored with the keys in them. A host's row for such a text has no plain digest, so no memory can be compared with it.
+const label = `The label says ${["sk", "abcdefghijklmnopqrstuv"].join("-")} today.`;
+async function withdrawLabel(t, origin) {
+  const f = await open(t);
+  await f.save("list", `Labels\n\nFor the workshop.\n- ${diet}\n- ${alike}\n- ${calls}`);
+  await f.say("talk", `The parcel came. ${label} Nobody read it.`);
+  await f.say("chat", "The train leaves at noon.");
+  const [{ id, revision, embedding }] = await f.rows(`UPDATE memories SET text = $2, text_hash = $3 WHERE user_id = $1 AND text = $4
+    RETURNING id, revision, embedding::text`, [label, sha(label), diet]);
+  if (origin === "forget") await f.forget(label);
+  else assert.equal((await f.service.correct(f.scope, id, revision, room, author)).status, "saved");
+  f.hostRow = async ({ ago = 0, text = label, key = f.key, hash, vector = embedding } = {}) => {
+    const { shingles, text_hmac, key_id } = await fingerprintLegacyCapture(text, key, pg.HOSTED_FINGERPRINT_LABELS);
+    await f.rows(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding, shingles, text_hmac, key_id, redaction_version, created_at)
+      VALUES (gen_random_uuid(), $1, 'text', $2, $8, $3, $4, $5, $6, 1, clock_timestamp() - $7 * interval '1 ms')`,
+    [origin, vector, shingles, text_hmac, key_id, ago, hash ?? `hmac:${text_hmac}`]);
+  };
+  return f;
+}
+
+for (const origin of ["forget", "edit"]) test(`a host's row for a text with a key in it hides nothing else, ${origin}`, dbTest, async t => {
+  const views = [];
+  // A host can give its row an earlier time, for what somebody saves first. With more than 64 vectors, the database compares them.
+  for (const { rows = [], many = 0 } of [{}, { rows: [{}] }, { rows: [{ ago: 10 * 60_000 }], many: 70 }]) {
+    const f = await withdrawLabel(t, origin);
+    for (const row of rows) await f.hostRow(row);
+    for (let i = 0; i < many; i++) {
+      const text = `something else, number ${i}.`;
+      await f.hostRow({ text, hash: sha(text), vector: JSON.stringify(axis(1000 + i)) });
+    }
+    const shown = await f.shown();
+    await f.save("later", `Later\n\nFor the trip.\n- ${cats}`);
+    await f.save("again", label);
+    await f.say("again too", label);
+    const { status } = await f.service.save(f.scope, "Mornings are best.", author, "fact");
+    views.push({ status, shown, later: await f.shown(), found: await f.found("train"), remembered: await f.remembered() });
+  }
+  assert.deepEqual(views.slice(1), [views[0], views[0]]);
+  // What is like a corrected text stays.
+  const stays = origin === "forget" ? [calls] : [room, calls, alike];
+  assert.deepEqual([views[0].status, views[0].shown.memories, views[0].remembered], ["saved", stays, [...stays, "Mornings are best.", cats].sort()]);
+  assert.deepEqual([views[0].later.originals, views[0].later.cards.later], [["chat", "later", "list", ...(origin === "forget" ? [] : ["talk"])], [cats]]);
+});
+
+test("a host's row for a text with a key in it hides everything unless a fact covers it", dbTest, async t => {
+  const f = await withdrawLabel(t, "forget");
+  const another = await userFingerprintKey("another secret of the host", f.owner, pg.HOSTED_FINGERPRINT_LABELS);
+  const [fact] = await f.rows("SELECT embedding::text, body, origin, slot FROM core_suppression_facts WHERE user_id = $1 AND kind = 'text'");
+  const change = ({ embedding, body, origin, slot }) => f.rows(`UPDATE core_suppression_facts SET embedding = $2, body = $3, origin = $4, slot = $5
+    WHERE user_id = $1 AND kind = 'text'`, [embedding, JSON.stringify(body), origin, slot]);
+  for (const [name, { row, other = {}, seen = [] }] of Object.entries({
+    "the same": { seen: [calls] }, "another text": { row: { text: label.replace("today", "now") } }, "another key": { row: { key: another } },
+    "a later forget": { row: { ago: -5 * 60_000 } }, "no vector": { other: { embedding: null } },
+    "an edit": { other: { origin: "edit", body: { ...fact.body, origin: "edit" } } },
+    "a team": { other: { body: { ...fact.body, namespace: "team" }, slot: fact.slot.replace("[null,", '["team",') } },
+  })) {
+    await change({ ...fact, ...other });
+    assert.ok((await f.remembered()).includes(calls), name);
+    await f.hostRow(row);
+    assert.deepEqual(await f.remembered(), seen, name);
+    await f.rows("DELETE FROM suppressions WHERE user_id = $1");
+  }
 });
 
 for (const waits of [true, false]) test(`a forget leaves a document of more than 20,000 units, ${waits ? "waiting" : "stored"}`, dbTest, async t => {
@@ -415,8 +480,10 @@ for (const waits of [true, false]) test(`a forget leaves a document of more than
 for (const keyed of [true, false]) test(`another memory that says the forgotten text is hidden, ${keyed ? "keyed" : "keyless"}`, dbTest, async t => {
   const f = await open(t, { keyed });
   await f.save("about", documents.about);
-  const longer = `I work as a designer. ${diet}`;
-  await f.save("travel", `Travel notes\n\nThings to tell a hotel.\n- ${longer}\n- ${room}`);
+  const longer = `I work as a designer. ${diet}`, heard = `The cook knows it. ${diet}`;
+  await f.save("travel", `Travel notes\n\nThings to tell a hotel.\n- ${longer}\n- ${room}\n- ${diet.slice(0, -1)}\n- ${heard}`);
+  // This one was made of a conversation first. The document only says it too.
+  assert.equal((await f.rows(`UPDATE memories SET source_client = 'capture', source_session_id = 'talk' WHERE user_id = $1 AND text = $2 RETURNING id`, [heard])).length, 1);
   // What somebody asked for in other words stays.
   const { item } = await f.service.save(f.scope, `Tell the cook: ${diet}`, author, "fact");
   await f.rows(`INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role)
@@ -510,7 +577,7 @@ test("a document that the host names is forgotten, with an address in the text",
   const [{ text }] = await f.rows("SELECT text FROM memories WHERE user_id = $1 AND text LIKE 'Ask %'");
   assert.notEqual(text, ask);
   await f.forget(text, "letter", "draft");
-  assert.deepEqual((await f.stored()).requests, ["list"]);
+  assert.deepEqual(await f.stored(), { originals: ["list"], requests: ["list"], marked: ["draft", "letter"] });
   assert.equal(await f.store("draft"), "done");
   assert.deepEqual((await f.shown()).originals, ["list"]);
   assert.deepEqual(f.reported, ["mcp-save:list"]);
@@ -529,7 +596,7 @@ test("an amendment from a document does not say the forgotten text", dbTest, asy
   await f.save("about", documents.about);
   await f.save("menu", `Menu\n\nIdeas for the week.\n- ${room}`);
   const [{ id }] = await f.rows("SELECT id FROM document_cards WHERE user_id = $1 AND source_session_id = 'mcp-save:menu'");
-  for (const [amendmentId, sentence] of [["diet", diet], ["cats", cats]]) {
+  for (const [amendmentId, sentence] of [["diet", diet], ["told", `The hotel heard: ${diet.slice(0, -1)} at all.`], ["cats", cats]]) {
     assert.deepEqual(await f.storage.uow.run(f.owner, { pauseLock: true }, tx => f.storage.documentCards.amend(tx, f.scope, id, {
       amendmentId, date: "2026-12-24", sentence, quote: sentence,
       sourceMessage: { client: "mcp", sessionId: "mcp-save:about", messageId: "mcp-save:about" } })), { status: "inserted" });
@@ -621,6 +688,28 @@ test("looking for missing marks again leaves documents", dbTest, async t => {
     await pg.reconcilePostgresForgottenSources(f.source, { wholeDocuments, fingerprintKeys: () => [f.key] });
     assert.deepEqual((await f.stored()).marked, marked);
   }
+});
+
+test("a conversation is judged by its sentences, whether documents are judged as a whole or not", dbTest, async t => {
+  const views = [];
+  for (const wholeDocuments of [true, undefined]) {
+    const f = await open(t, { wholeDocuments });
+    const event = { client: "capture", sessionId: "waiting", eventId: "waiting" };
+    await f.service.save(f.scope, diet, author, "fact");
+    await f.say("before", `The hotel asked.\n- ${diet}\n- ${calls}`);
+    assert.equal(await f.admit("waiting", `The cook asked.\n- ${diet}\n- ${room}`, event), "accepted");
+    await f.forget(diet);
+    f.sent.length = 0;
+    const statuses = [await f.store("waiting", event)];
+    for (const [name, text] of [["after", `The guide asked.\n- ${diet}\n- ${cats}`], ["other", "- The train leaves at noon."]]) {
+      const later = { client: "capture", sessionId: name, eventId: name };
+      statuses.push(await f.admit(name, text, later), await f.store(name, later));
+    }
+    views.push({ statuses, sent: [...f.sent], ...await f.stored(), remembered: await f.remembered() });
+  }
+  assert.deepEqual(views[0], views[1]);
+  assert.deepEqual([views[0].sent, views[0].requests, views[0].remembered],
+    [["- The train leaves at noon."], ["other"], ["The train leaves at noon."]]);
 });
 
 test("documents are judged like conversations by default", dbTest, async t => {

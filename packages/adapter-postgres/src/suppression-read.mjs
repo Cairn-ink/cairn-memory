@@ -215,6 +215,7 @@ export function createSuppressionReads({ textMarks = false, hashSessionKey, allo
       try {
         // A text-only retry does not spend its fact budget on legacy windows or sessions.
         const readFact = visibilityFactReader(tx, run);
+        // The host's rows come first: a row can be left out because of its core fact, so that has to be read afterwards.
         const legacy = await legacyFacts(query, scoped, readFact, textOnly);
         const { rows } = await query(SNAPSHOT_FACTS, [
           scoped.owner, scoped.namespace, session !== undefined, occurredAtMs.length > 0,

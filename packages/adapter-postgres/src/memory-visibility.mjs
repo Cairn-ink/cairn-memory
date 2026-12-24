@@ -281,6 +281,14 @@ const OWNER_STATE = `owner_state AS (
     FROM core_owner_state WHERE user_id = $1
   )`;
 const LEGACY_LIVE = "NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)";
+// A host adds a row of its own for each forget and edit. For a text with a secret in it, that row has only a keyed digest that no
+// memory has, so it would hide them all. The core fact that was written with it says the same and can be compared.
+// The row can be a moment later than its fact, but a later forget hides what somebody asked to save in between.
+// The list is read once: with a condition for every row, the planner expects so much work that it compiles the statement.
+const COVERED_BY_FACT = `SELECT s.id FROM suppressions s JOIN core_suppression_facts f ON f.user_id = s.user_id AND f.kind = 'text'
+        AND f.origin = s.origin AND f.shingles = s.shingles AND f.body ->> 'namespace' IS NULL
+        AND (f.origin = 'edit' OR f.embedding IS NOT NULL AND f.created_at >= s.created_at - interval '1 minute')
+      WHERE s.user_id = $1 AND s.kind = 'text' AND s.text_hash LIKE 'hmac:%'`;
 
 /** CTEs that end in forgotten, every live forgotten vector. A core fact keeps its vector in a column as well.
  * At unit length, even tiny numbers keep their direction in single precision.
@@ -369,7 +377,7 @@ export function visibilityFactsSql({
     ${CREATED_AT_US}::text, NULL, NULL, NULL, NULL
     FROM suppressions WHERE user_id = $1${only("id = ANY($3::text[])")}
       AND (NOT ${textOnly} OR kind = 'text' OR (NOT ${allowPendingLegacy} AND NOT COALESCE((SELECT ready FROM owner_state), false)))
-      AND ${LEGACY_LIVE}${forget}
+      AND ${LEGACY_LIVE}${forget} AND id <> ALL (ARRAY(${COVERED_BY_FACT}))
       AND (NOT ${hasSource} OR (
         kind IN ('session', 'window') AND ${namespace}::text IS NULL
         OR kind = 'session' AND client = ${client}::text AND session_id <> ${sessionId}::text

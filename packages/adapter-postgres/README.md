@@ -238,6 +238,11 @@ vector matching. A cutoff of `-infinity` exempts later timestamps, while
 suppressions use `infinity`. A full `forget` fact without a cutoff uses the time
 at which it was stored.
 
+A legacy row whose `text_hash` starts with `hmac:` is for a text with a secret in it.
+No memory can be compared with it, so it hides every memory. It is left out when a core
+fact covers it: the same action on the same text, with a vector for a `forget`, and not
+more than a minute older than the row.
+
 People often save the new text first and then forget the old one. Set
 `explicitSaveGraceMs` on `createPostgresSuppressionStore` to give each new forget a
 cutoff that is so much earlier. A host that also writes a legacy row for the forget

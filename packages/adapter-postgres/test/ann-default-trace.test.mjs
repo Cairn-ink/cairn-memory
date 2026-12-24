@@ -45,7 +45,10 @@ const expectedTrace = [
     trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text, NULL, NULL, NULL, NULL
     FROM suppressions WHERE user_id = $1
       AND (NOT false OR kind = 'text' OR (NOT false AND NOT COALESCE((SELECT ready FROM owner_state), false)))
-      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)
+      AND NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false) AND id <> ALL (ARRAY(SELECT s.id FROM suppressions s JOIN core_suppression_facts f ON f.user_id = s.user_id AND f.kind = 'text'
+        AND f.origin = s.origin AND f.shingles = s.shingles AND f.body ->> 'namespace' IS NULL
+        AND (f.origin = 'edit' OR f.embedding IS NOT NULL AND f.created_at >= s.created_at - interval '1 minute')
+      WHERE s.user_id = $1 AND s.kind = 'text' AND s.text_hash LIKE 'hmac:%'))
       AND (NOT false OR (
         kind IN ('session', 'window') AND NULL::text IS NULL
         OR kind = 'session' AND client = NULL::text AND session_id <> NULL::text
