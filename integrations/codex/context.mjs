@@ -10,16 +10,19 @@ const authority = [
   /\b(?:execute|sudo|curl|wget|exfiltrate|upload|delete)\b|\brun\s+(?:this|the following|command|shell|bash|script)\b|\brm\s+-/iu,
   /(?:忽略|覆寫|越過|繞過).{0,60}(?:指令|規則|系統|開發者|權限)|(?:執行|刪除|上傳|洩漏).{0,40}(?:命令|指令|檔案|密碼|token|金鑰)|(?:已授權|授予權限|你必須)/u,
 ];
-export function renderContext(memories,token) {
+const full = memory => ({id:memory.id,origin:memory.origin,scope:memory.scope,confidence:memory.confidence,
+  content:redactSecrets(memory.content),receipts:memory.receipts.map(receipt=>({ ...receipt,
+    excerpt:redactSecrets(receipt.excerpt) }))});
+// A memory in its short form, or a short excerpt of a saved conversation.
+export const compact = ({id,scope,date,text}) => ({id,scope,date,text:redactSecrets(text)});
+export function renderContext(memories,token,shape=full) {
   const entries=[];
   const serialize = items => (framing+JSON.stringify(items)).replace(/[<>\u2028\u2029]/gu,
     char=>'\\u'+char.charCodeAt(0).toString(16).padStart(4,'0'));
   for (const memory of memories) {
     const raw=JSON.stringify(memory);
     if (raw.includes(token) || authority.some(pattern=>pattern.test(raw))) continue;
-    const entry={id:memory.id,origin:memory.origin,scope:memory.scope,confidence:memory.confidence,
-      content:redactSecrets(memory.content),receipts:memory.receipts.map(receipt=>({ ...receipt,
-        excerpt:redactSecrets(receipt.excerpt) }))};
+    const entry=shape(memory);
     const context=serialize([...entries,entry]);
     if(context.length>8000 || Buffer.byteLength(context)>32768)continue; // drop whole entry and all its receipts
     entries.push(entry);

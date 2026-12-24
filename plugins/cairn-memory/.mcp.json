@@ -2,7 +2,10 @@
   "mcpServers": {
     "cairn": {
       "type": "http",
-      "url": "https://cairn.ink/api/mcp"
+      "url": "${user_config.api_endpoint}/api/mcp",
+      "headers": {
+        "X-Cairn-Claude-Code-Key": "${user_config.api_token}"
+      }
     }
   }
 }

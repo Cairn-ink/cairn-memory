@@ -8,7 +8,7 @@ import { delimiter, join, resolve, dirname, basename } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolveCLI, qualifyBinary, cachedQualification } from '../runtime/integrations/codex/qualification.mjs';
 import { readInstallation, readCredential } from '../runtime/integrations/codex/installed-state.mjs';
-import { setupInstalledCodex, installedStatus, savesNow, controlCodex } from './codex-runtime.mjs';
+import { setupInstalledCodex, installedStatus, savesNow, controlCodex, startsNow, inOwnFolder } from './codex-runtime.mjs';
 
 // Keep routing and all Codex behavior here; browser authorization can supply
 // credentials at the prompt seam without changing the config transaction.
@@ -104,9 +104,8 @@ function fallback(write, t) {
   write(t('codex_env_explanation'));
 }
 
-function automaticStatus(write, t, platform) {
-  if (platform === 'darwin') return; // codex_macos has said it.
-  write(t('codex_automatic'));
+function automaticStatus(write, t, off = 'codex_automatic') {
+  write(t(off));
   write(t('codex_explicit_only'));
 }
 
@@ -161,14 +160,16 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
   SetupError, validEndpoint, t, endpointOverride, authOptions, signal, inspectOnly = false, pairingConsent, claudeDeclined, dailyCap,
     captureExec, verbose, identityPlan, endpointChoice,
   expectedCodex, hostsStopped, coordinated, progress = {}, inspection = {}, clientEnvironment = process.env,
-  platform = process.platform }) {
+  platform = process.platform, toolsOnly = false }) {
   const fail = message => new SetupError(message);
-  if (process.platform === 'win32') {
+  const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
+  // Windows protects these files by the permissions of the person's own folder alone.
+  if (process.platform === 'win32' && !(await Promise.all([home, join(home, 'sessions'), join(home, 'cairn')]
+    .map(path => canonicalInspectionPath(path).then(inOwnFolder, () => false)))).every(Boolean)) {
     if (inspectOnly) return { qualified: false, reason: 'codex_windows' };
-    write(t('codex_windows'));
+    write(t('codex_windows', { folder: home }));
     fallback(write, t); automaticStatus(write, t); return 0;
   }
-  const home = resolve(process.env.CODEX_HOME || join(homedir(), '.codex'));
   if (action === 'setup' && !flags.includes('--dry-run') && endpointOverride && !flags.includes('--reauthorize')) {
     const path = join(home, 'cairn/installation.json');
     const previous = await readInstallation(path).catch(error => { if (error.code !== 'ENOENT') throw error; });
@@ -177,7 +178,6 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     }
   }
   if (['disable','uninstall','pause','resume','prompt-recall-off','prompt-recall-on','config'].includes(action)) {
-    if (platform === 'darwin' && ['resume','prompt-recall-on','config'].includes(action)) write(t('codex_macos'));
     const neutral = await realpath(await mkdtemp(join(tmpdir(), 'cairn-codex-control-')));
     try {return await controlCodex({action,home,write,t,snapshot,unchanged,neutral,SetupError,dailyCap,captureExec,progress,platform});}
     finally {await rm(neutral,{recursive:true,force:true});}
@@ -230,8 +230,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         !await supports(['mcp', 'get'], /--json\b/u)) {
       write(t('codex_update_required'));
       if (inspectOnly) return { qualified: false };
-      if (platform === 'darwin') write(t('codex_macos'));
-      fallback(write, t); automaticStatus(write, t, platform); return 0;
+      fallback(write, t); automaticStatus(write, t); return 0;
     }
     const getArgs = ['mcp', 'get', 'cairn', '--json'];
     const get = async (options, allowAbsent = false) => {
@@ -285,22 +284,26 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
         Object.keys(transport?.http_headers??{}).length || Object.keys(transport?.env_http_headers??{}).length ||
         /(?:bearer_token_env_var|http_headers|env_http_headers|oauth|headers_helper)\s*(?:=|\])/u.test(before.text));
       return {qualified:hostVerdict.status==='qualified' && hostVerdict.version===hostVersion,
-        saves:platform!=='darwin' && await savesNow(installation,snapshot,hostVerdict),
+        saves:await savesNow(installation,snapshot,hostVerdict,platform),starts:await startsNow(installedConfig,platform,Boolean(usable && existing.enabled)),
         endpoint:usable?new URL(transport.url).origin:undefined,installed:installedConfig,before,hostVersion,
         hasAuth,canSwitch:hostVersion==='0.160.1' && !hasAuth,
         verify:async()=>{if(!unchanged(before,await snapshot(configPath)))throw new SetupError('codex_concurrent',2);}};
     }
-    if (hostVerdict.status==='qualified' && hostVerdict.version===hostVersion) {
+    // The check can pass now although it did not when the question was asked: whoever agreed to
+    // the memory tools alone did not agree to automatic memory.
+    const passed = hostVerdict.status==='qualified' && hostVerdict.version===hostVersion;
+    const off = passed ? 'codex_automatic_ready' : 'codex_automatic';
+    if (!toolsOnly && passed) {
       return await setupInstalledCodex({action,flags,home,hostVersion,write,prompt,interactive,browse,
         SetupError,t,endpointOverride,authOptions,signal,before,configPath,existing,usable,
         neutral,get,snapshot,unchanged,cliHost,hostVerdict,pairingConsent,claudeDeclined,dailyCap,captureExec,verbose,identityPlan,
-        endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform,credential});
+        endpointChoice,expectedCodex,hostsStopped,coordinated,progress,platform});
     }
     // Setup changes the hooks only for a program that passed its check. Hooks that are there
     // stop when the format changed, and go on saving with a program that was not checked.
     // Status reports the actual observed app-server separately from this CLI.
     const saves=await installedStatus({home,hostVersion,write,t,snapshot,cliHost,hostVerdict,verbose,platform,dryRun:flags.includes('--dry-run')});
-    const automatic=() => { if (!saves) automaticStatus(write, t, platform); };
+    const automatic=() => { if (!saves) automaticStatus(write, t, off); };
     if (action === 'status' || flags.includes('--dry-run')) {
       if (flags.includes('--dry-run')) {
         write(t('dry_run'));
@@ -314,8 +317,8 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     if (existing && (!usable || !existing.enabled || (!credential &&
         (envName || transport.http_headers_helper || Object.keys(transport.http_headers || {}).length ||
           Object.keys(transport.env_http_headers || {}).length)))) {
-      write(t('codex_repair'));
-      automatic(); return 0;
+      if (!saves) write(t(off));
+      write(t('codex_repair')); return 0;
     }
     if (credential && usable) {
       write(t('codex_credential_kept'));
@@ -337,7 +340,7 @@ export async function setupCodex({ action, flags, write, prompt, interactive, br
     await mkdir(home, { recursive: true, mode: 0o700 });
     const homeStat = await lstat(home);
     if (!homeStat.isDirectory() || homeStat.isSymbolicLink() ||
-        (process.getuid && homeStat.uid !== process.getuid()) || (homeStat.mode & 0o022)) {
+        (process.getuid && (homeStat.uid !== process.getuid() || (homeStat.mode & 0o022)))) {
       throw fail('codex_directory');
     }
     const endpoint = await selectEndpoint({ endpointOverride, existingEndpoint: existing ? transport.url.slice(0, -8) : undefined,
@@ -462,7 +465,8 @@ export async function withCodexInspectionEnvironment({ env = process.env, home =
       let usable = true;
       for (let directory = neutral; ; directory = dirname(directory)) {
         const path = join(directory, '.codex/config.toml');
-        if (path === plannedConfigPath) { usable = false; break; }
+        // On Windows that is the same file: what setup writes there is the person's own settings, too.
+        if (path === plannedConfigPath && platform !== 'win32') { usable = false; break; }
         if (!inspected || await resolved(path) !== inspected) try { await lstat(path); usable = false; break; }
         catch (error) { if (error.code !== 'ENOENT') throw error; }
         if (directory === dirname(directory)) break;

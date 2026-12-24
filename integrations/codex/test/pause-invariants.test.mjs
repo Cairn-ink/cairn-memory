@@ -186,6 +186,8 @@ test('second hosted observation still durably pauses and blocks recall dispatch'
     observations++;
     return Response.json({ paused: observations === 2, generation: observations === 2 ? 1 : 0, enforced: true });
   });
+  // A recall asks once, right before its query leaves. The first observation is an earlier hook's.
+  await (await import('../../client/hosted-pause.mjs')).observeHostedPause(f.config, 'synthetic-token');
   assert.equal(await recallContext({ prompt: 'Synthetic question', session_id: 's' }, f.config,
     'synthetic-token', 'synthetic-project-id', new AbortController().signal, async () => true), '');
   assert.equal(observations, 2); assert.equal(recalls, 0);
@@ -207,7 +209,7 @@ test('successful recall coalesces status after fetch and refreshes the observati
   assert.equal(await withWriteObserver(event => writes.push(event), () => recallContext(
     { prompt: 'Synthetic question', session_id: 's' }, f.config, 'synthetic-token',
     'synthetic-project-id', new AbortController().signal, async () => true)), '');
-  assert.equal(observations, 2);
+  assert.equal(observations, 1);
   assert.deepEqual(atFetch, { state: 'not yet observed' }, 'available_status_not_before_fetch');
   assert.equal(writes.filter(event => event.kind === 'write' && event.path.includes('/hosted-pause-status/')).length, 1);
   assert.ok(writes.some(event => event.kind === 'write' && event.path.endsWith('.available.json')),

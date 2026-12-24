@@ -150,6 +150,28 @@ const WRAPPED_AMOUNT = new RegExp(`${OPEN}[0０]${DOT}${DIGIT}{3,4}${CLOSE}${LIT
 const COUNTING_GROUPS = /^[0-9０-９]{1,2}(?: +[0-9０-９]{1,2}){3,}$/u;
 const WHOLE_LITERAL = new RegExp(LITERAL_TOKEN, "iyu");
 const AFTER_PHONE = new RegExp(`${CLOSE}?(?:${EXTENSION})`, "iyu");
+// Version 1 takes the opening bracket before a whole date for the start of a phone, or for a part of one.
+// Eight digits without separators are no date here, because a phone can look the same.
+// Only the first date and its time may stand before a phone. In every longer form the last digits could be the first ones of
+// the phone, as in "2026-12-24 - 23 456 789", so no other digits may follow.
+const LAST_DIGITS = `(?!(?:\\s|${TIGHT}|[~～〜至到+＋]|to)*${OPEN}?${DIGIT})`;
+const DATE_END = `${CALENDAR_END}(?!${CLOSE}?${EXTENSION})`;
+const WHOLE_DATE = `(?:${DATE_SEPARATORS.map(separator => `(?:[1１][7-9７-９]|[2２][01０１])${DIGIT}{2}${separator}${MONTH}${separator}${DAY}|` +
+  `(?:${MONTH}${separator}${DAY}|${DAY}${separator}${MONTH})${separator}${YEAR}`).join("|")}|[1１]${DIGIT}{2}${SLASH}${MONTH_DAY})`;
+const WHOLE_CLOCK = `${DIGIT}{1,2}${COLON}${DIGIT}{2}(?:${COLON}${DIGIT}{2})?`;
+const CLOCK_AFTER_DATE = `(?:(?:T|${SPACE})${WHOLE_CLOCK})?`;
+const CLOCKS_AFTER_DATE = `(?:(?:T|${SPACE})${WHOLE_CLOCK}(?:${RANGE}${WHOLE_CLOCK}|Z|${SIGN}${DIGIT}{2}${COLON}?${DIGIT}{2})?)?`;
+const DATE_IN_BRACKETS = `${OPEN}(?:(?:${[
+  `${WHOLE_DATE}${CLOCK_AFTER_DATE}(?:${RANGE}|\\s*${SLASH}\\s*)${WHOLE_DATE}`,
+  SHORT_DATE_RANGE,
+  `${FULL_DATE}(?:${RANGE}${DAY})?`,
+  `${MONTH_DAY}${RANGE}${MONTH_DAY}(?:${SLASH}${YEAR})?`,
+  `${YEAR_MONTH}${RANGE}${YEAR_MONTH}`,
+  `${MONTH_YEAR}${RANGE}${MONTH_YEAR}`,
+].join("|")})${CLOCKS_AFTER_DATE}${LAST_DIGITS}${DATE_END}|(?:${WHOLE_DATE}${CLOCK_AFTER_DATE}|${MONTH_DAY_BEFORE_DATE_OR_PHONE})${DATE_END})`;
+const DATES_IN_BRACKETS = new RegExp(DATE_IN_BRACKETS, "giu");
+// Every date in brackets starts like this. What follows it does not count here: an e-mail address after it is masked first.
+const HAS_DATE_IN_BRACKETS = new RegExp(`${OPEN}(?:${WHOLE_DATE}|${FULL_DATE}|${MONTH_DAY}|${YEAR_MONTH}|${MONTH_YEAR})`, "iu");
 const WHITESPACE = /\s+/gu;
 const MIN_PHONE_DIGITS = 7;
 const PHONE_DIGITS = new RegExp(`${DIGIT}{${MIN_PHONE_DIGITS}}`, "u");
@@ -418,25 +440,71 @@ function* phones(text, from, to) {
   if (previous) yield previous;
 }
 
-/** @param {string} text @returns {Iterable<ContactSpan>} */
-export function* contactSpans(text) {
+/** @param {string} text */
+const digitsIn = text => text.replace(/\P{Nd}/gu, "").length;
+
+/** Where the first closing bracket without an opening one stands.
+ * @param {string} text
+ */
+function unopenedBracket(text) {
+  let open = 0;
+  for (const { 0: bracket, index } of text.matchAll(/[()（）]/gu)) {
+    open += /[(（]/u.test(bracket) ? 1 : -1;
+    if (open < 0) return index;
+  }
+  return -1;
+}
+
+/** The phones of version 1 without the dates in brackets. Seven or more digits next to such a date
+ * stay masked, also where version 1 would keep them on their own.
+ * @param {string} text @param {number} from @param {number} to @returns {Iterable<ContactSpan>}
+ */
+function* phonesV2(text, from, to) {
+  const chunk = text.slice(from, to);
+  const dates = new RegExp(DATES_IN_BRACKETS);
+  let date = dates.exec(chunk);
+  if (!date) return yield* phones(text, from, to);
+  for (const span of phones(text, from, to)) {
+    while (date && from + dates.lastIndex <= span.start) date = dates.exec(chunk);
+    if (!date || from + date.index >= span.end) {
+      yield span;
+      continue;
+    }
+    let { start } = span;
+    while (start < span.end) {
+      const rest = text.slice(start, date ? Math.min(from + date.index, span.end) : span.end);
+      const digits = /(?:[+＋]\s*)?[(（]?\p{Nd}.*[\p{Nd})）]/su.exec(rest);
+      if (digits && digitsIn(digits[0]) >= MIN_PHONE_DIGITS) {
+        const first = start + digits.index;
+        // What follows the last digit of a span, as in "ext. 5", belongs to it, but not the closing bracket of the date.
+        const last = start + rest.length === span.end ? span.end : first + digits[0].length;
+        const closing = unopenedBracket(text.slice(first, last));
+        yield { start: first, end: closing >= 0 && digitsIn(text.slice(first + closing, last)) < MIN_PHONE_DIGITS ? first + closing : last };
+      }
+      if (!date || from + date.index >= span.end) break;
+      start = from + dates.lastIndex;
+      if (start < span.end) date = dates.exec(chunk);
+    }
+  }
+}
+
+/** @param {string} text @param {typeof phones} [phonesOf] @returns {Iterable<ContactSpan>} */
+export function* contactSpans(text, phonesOf = phones) {
   let offset = 0;
   for (const span of emails(text)) {
-    yield* phones(text, offset, span.start);
+    yield* phonesOf(text, offset, span.start);
     yield span;
     offset = span.end;
   }
-  yield* phones(text, offset, text.length);
+  yield* phonesOf(text, offset, text.length);
 }
 
-/** Frozen version 1, including its contact and secret rules. Add a new version for rule changes.
- * @param {string} text
- */
-function maskMemoryTextV1(text) {
+/** @param {string} text @param {typeof phones} phonesOf */
+function maskContactsAndSecrets(text, phonesOf) {
   for (;;) {
     const masks = memorySecretMasks(text);
     const credentials = urlCredentialMasks(text);
-    for (const { start, end } of contactSpans(text)) {
+    for (const { start, end } of contactSpans(text, phonesOf)) {
       // The password and host together would otherwise look like an email.
       if (!credentials.some(([from, to]) => from <= start && start < to)) masks.push([start, end]);
     }
@@ -446,16 +514,41 @@ function maskMemoryTextV1(text) {
   }
 }
 
-/** @type {readonly Readonly<{version: number, mask: (text: string) => string, triggers: readonly RegExp[]}>[]} */
-export const MEMORY_MASK_RULES = Object.freeze([Object.freeze({
-  version: 1,
-  mask: maskMemoryTextV1,
-  triggers: Object.freeze([
-    Object.freeze(new RegExp(EMAIL_AT, "u")),
-    Object.freeze(new RegExp(DIGIT, "u")),
-    ...MEMORY_SECRET_TRIGGERS_V1,
-  ]),
-})]);
+/** Frozen version 1, including its contact and secret rules. Add a new version for rule changes.
+ * @param {string} text
+ */
+function maskMemoryTextV1(text) {
+  return maskContactsAndSecrets(text, phones);
+}
+
+/** Frozen version 2: version 1 without the dates in brackets. It is version 1 for a text without such a date.
+ * @param {string} text
+ */
+function maskMemoryTextV2(text) {
+  return maskContactsAndSecrets(text, phonesV2);
+}
+
+/** Whether version 2 can leave more of this text than version 1.
+ * @param {string} text
+ */
+function mayDifferInVersion2(text) {
+  return HAS_DATE_IN_BRACKETS.test(text) && PHONE_CANDIDATE.test(text);
+}
+
+const TRIGGERS = Object.freeze([
+  Object.freeze(new RegExp(EMAIL_AT, "u")),
+  Object.freeze(new RegExp(DIGIT, "u")),
+  ...MEMORY_SECRET_TRIGGERS_V1,
+]);
+
+/** Oldest first. New text uses the last version. What was stored or forgotten under
+ * an earlier version is still compared with that version.
+ * @type {readonly Readonly<{version: number, mask: (text: string) => string, triggers: readonly RegExp[]}>[]}
+ */
+export const MEMORY_MASK_RULES = Object.freeze([
+  Object.freeze({ version: 1, mask: maskMemoryTextV1, triggers: TRIGGERS }),
+  Object.freeze({ version: 2, mask: maskMemoryTextV2, triggers: TRIGGERS }),
+]);
 
 /** @param {string} text */
 export function maskMemoryText(text) {
@@ -529,8 +622,9 @@ function hasPossibleV1Mask(text) {
 function canSkipComparisonMasks(text, source, sentences, remaining) {
   // With no cleaning or preserved fullwidth stops, source is NFKC. Its
   // substrings remain NFKC, and collapsing whitespace cannot add any of the
-  // necessary mask syntax tested here.
-  if (MEMORY_MASK_RULES.length !== 1 || MEMORY_MASK_RULES[0].mask !== maskMemoryTextV1 || source.includes("．") || cleanContent(text) !== text ||
+  // necessary mask syntax tested here. Version 2 needs the same syntax.
+  if (MEMORY_MASK_RULES.length !== 2 || MEMORY_MASK_RULES[0].mask !== maskMemoryTextV1 || MEMORY_MASK_RULES[1].mask !== maskMemoryTextV2 ||
+      source.includes("．") || cleanContent(text) !== text ||
       hasPossibleV1Mask(text) || (source !== text && hasPossibleV1Mask(source))) return false;
   if (remaining === undefined) return true;
 
@@ -563,18 +657,21 @@ function comparisonSpellings(text, wholeSpellings, remaining) {
   /** @type {Set<string>} */
   const spellings = new Set();
   const read = wholeSpellings instanceof ReadSpellings ? wholeSpellings : undefined;
-  const masks = MEMORY_MASK_RULES.map(({ mask, triggers, version }) =>
+  const cleaned = cleanContent(text);
+  // Without a date in brackets, version 2 gives what version 1 gave.
+  const versions = mayDifferInVersion2(text) || mayDifferInVersion2(cleaned.normalize("NFKC")) ? MEMORY_MASK_RULES : MEMORY_MASK_RULES.slice(0, 1);
+  const masks = versions.map(({ mask, triggers, version }) =>
     (/** @type {string} */ input) => {
       if (mask === maskMemoryTextV1 && !/[@＠\p{Nd}]/u.test(input) && !mayHaveMemorySecretV1(input)) return input;
       if (!triggers.some(trigger => trigger.test(input))) return input;
-      // Charge even on a hit. Phone matching can depend on the entire input.
-      charge(input);
+      // Charge even on a hit. Phone matching can depend on the entire input. A later version masks
+      // the inputs that version 1 was charged for, so the limit bounds its work as well.
+      if (mask === maskMemoryTextV1) charge(input);
       // Only the memory comparison spelling uses this mask. Digest aliases
       // (core, hosted-v1 and engine-legacy) run in separate pipelines.
       if (!read || mask !== maskMemoryTextV1) return mask(input);
       return read.v1.apply(input, mask, version, "memory-comparison", read.scopeKey);
     });
-  const cleaned = cleanContent(text);
   for (const mask of masks) {
     const rawMasked = mask(text);
     spellings.add(rawMasked);
@@ -599,7 +696,7 @@ function comparisonSpellings(text, wholeSpellings, remaining) {
       charge(run);
       if (runs.has(run)) continue;
       runs.add(run);
-      for (const mask of masks) {
+      for (const mask of masks.length > 1 && !mayDifferInVersion2(normalized) ? masks.slice(0, 1) : masks) {
         const { first, collapsed, second } = normalizedMemoryMaskPasses(normalized, mask, unmasked);
         if (second !== run && (first !== normalized || second !== collapsed)) spellings.add(second);
       }
@@ -619,4 +716,16 @@ export function prepareMemoryText(raw) {
 /** @param {string} raw */
 export function normalizeMemoryText(raw) {
   return memoryMaskPasses(raw, maskMemoryText).second;
+}
+
+/** What the earlier versions made of a new memory, where that differs from `text`. Something that was
+ * forgotten under one of them is known by that spelling only.
+ * @param {string} raw @param {string} text The new memory, as `prepareMemoryText` gives it.
+ */
+export function earlierMemoryTexts(raw, text) {
+  const cleaned = cleanContent(raw);
+  if (!mayDifferInVersion2(cleaned.normalize("NFKC"))) return [];
+  const texts = new Set(MEMORY_MASK_RULES.slice(0, -1).map(({ mask }) => memoryMaskPasses(cleaned, mask).second));
+  texts.delete(text);
+  return [...texts];
 }

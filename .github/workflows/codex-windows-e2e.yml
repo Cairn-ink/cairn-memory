@@ -1,0 +1,63 @@
+name: codex windows end to end
+# Temporary. The installer is packed once, on Linux as for a release, and used on both kinds of Windows machine.
+on:
+  push:
+    branches: [ci/codex-windows-e2e]
+permissions:
+  contents: read
+concurrency:
+  group: codex-windows-e2e
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  pack:
+    name: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24.22.1 }
+      - run: |
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
+          mkdir "$RUNNER_TEMP/packed"
+          (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packed" | tail -1)
+          mv "$RUNNER_TEMP"/packed/*.tgz "$RUNNER_TEMP/packed/new.tgz"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: installer, path: '${{ runner.temp }}/packed/new.tgz', retention-days: 1 }
+  use:
+    name: ${{ matrix.os }} ${{ matrix.account }}
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, account: '' }
+          - { os: windows-11-arm, account: '' }
+          # Real accounts whose names have other letters.
+          - { os: windows-latest, account: '小明' }
+          - { os: windows-latest, account: 'Ann Lee' }
+          - { os: windows-latest, account: "O'Brien" }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24.22.1 }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: installer, path: packed }
+      - name: programs
+        run: |
+          npm install -g @openai/codex@0.180.0 | tail -1
+          (cd packed && npm pack @cairn-ink/memory@0.7.8 | tail -1 && mv cairn-ink-memory-*.tgz old.tgz && ls)
+          python -m pip install -q pywinpty; python --version
+      - name: run
+        env: { PROBE_OTHER: '1', E2E_NAME: '${{ matrix.account }}' }
+        run: |
+          native=$(cygpath -w "$(find "$(npm root -g)/@openai" -type f -name codex.exe | head -1)"); tgz=$(cygpath -w "$PWD/packed/new.tgz"); old=$(cygpath -w "$PWD/packed/old.tgz"); bin=$(cygpath -w "$(npm prefix -g)"); python=$(cygpath -w "$(command -v python)")
+          if [ -z "$E2E_NAME" ]; then node --no-warnings windows-e2e/run.mjs "$tgz" "$old" "$bin" "$native" "$python"
+          else powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File windows-e2e/named.ps1 "$(cygpath -w "$(command -v node)")" "$tgz" "$old" "$bin" "$native" "$python" "$(cygpath -w "$PWD/windows-e2e")"; fi
