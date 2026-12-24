@@ -137,7 +137,9 @@ for (const action of ['capture', 'capture-detached']) test(`native ${action} leg
   remote = paused;
   await run(t, f, action); // Validated pause on A, without tagging the legacy cursor.
   assert.equal(f.counts.pause, 1);
-  assert.deepEqual(JSON.parse(await readFile(cursorPath, 'utf8')), legacy);
+  const cursor = JSON.parse(await readFile(cursorPath, 'utf8'));
+  assert.match(cursor.hostedAccount, /^[a-f0-9]{64}$/);
+  assert.deepEqual(cursor, { ...legacy, hostedAccount: cursor.hostedAccount });
   await appendFile(f.transcript, JSON.stringify({ type: 'user', uuid: 'private',
     message: { content: 'SYNTHETIC_PAUSED_PERIOD' } }) + '\n');
   remote = { ...paused, paused: false }; // Resume A before switching profile to B.

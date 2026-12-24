@@ -27,7 +27,7 @@ test('hosted pause blocks a session window; resumed EOF precedes correctly timed
   assert.deepEqual(body.window, {
     id: createHash('sha256').update(JSON.stringify([f.sessionId, Buffer.byteLength(skipped)])).digest('hex'),
     slice: 1, slices: 1, initial: false,
-    start: 137, end: 276, final: true, parser: 1,
+    start: 137, end: 276, final: true, parser: 1, marked: true,
   });
   assert.equal(body.messages[0].occurred_at, time);
   assert.ok(Date.parse(body.sent_at) >= before && Date.parse(body.sent_at) <= after);
@@ -119,7 +119,7 @@ test('pending start loses authority after another hosted pause and resume', { ti
   assert.equal((await f.state()).offset, Buffer.byteLength(transcript));
 });
 
-test('SessionStart while local control is paused cannot authorize a missing transcript', { timeout: 20000 }, async t => {
+test('SessionStart while local control is paused cannot authorize a missing transcript; the first prompt records the beginning instead', { timeout: 20000 }, async t => {
   const h = await resumedHost(t), { f } = h;
   h.remote({ ...active, paused: true, generation: 3 }); await h.observe();
   await setPaused(f.dataDir, true);
@@ -128,11 +128,11 @@ test('SessionStart while local control is paused cannot authorize a missing tran
   await setPaused(f.dataDir, false);
   h.remote({ ...active, generation: 4 }); await h.observe();
   await f.run('recall'); await f.write(row('paused-start-turn', new Date().toISOString())); await f.run('capture');
-  assert.deepEqual(ids(f), []);
+  assert.deepEqual(ids(f), ['paused-start-turn']);
 });
 
-test('missing SessionStart after hosted resume stays conservative', { timeout: 20000 }, async t => {
+test('missing SessionStart after hosted resume leaves the beginning to the first prompt', { timeout: 20000 }, async t => {
   const { f } = await resumedHost(t);
   await f.run('recall'); await f.write(row('unknown-start', new Date().toISOString())); await f.run('capture');
-  assert.deepEqual(ids(f), []);
+  assert.deepEqual(ids(f), ['unknown-start']);
 });

@@ -54,9 +54,9 @@ Setup first asks: where should your memory live?
 | --- | --- | --- |
 | Account | None | A [cairn.ink](https://cairn.ink) account, one browser sign-in |
 | Where memory lives | A SQLite database on this computer | cairn.ink |
-| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux and WSL; on macOS, Claude Code only for now) | Your conversations, which cairn.ink turns into memories (Codex on Linux and WSL only for now) |
+| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux, WSL and macOS) | Your conversations, which cairn.ink turns into memories |
 | Saving a memory | Your agent saves one when you ask | Automatic, or ask your agent |
-| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt (Codex on Linux and WSL only for now) |
+| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt |
 | Other computers | Not synced | The same memory wherever you sign in |
 | Price | Free | See [pricing](https://cairn.ink/pricing) |
 
@@ -90,7 +90,7 @@ If your agent does not reach for the memory tools, name them: “use the
 cairn-local memory tools”.
 
 Local mode also saves your conversations as you work, so you can ask about them
-later (on Linux and WSL, and for Claude Code on macOS; see [Status](#status)):
+later (on Linux, WSL and macOS; see [Status](#status)):
 
 ```text
 What did we decide about the database migration last week?
@@ -122,7 +122,7 @@ stones of a cairn.
 
 | Layer | What it holds | Local mode | Cloud mode |
 | --- | --- | --- | --- |
-| **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux and WSL; Claude Code on macOS) | Sent to cairn.ink |
+| **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux, WSL and macOS) | Sent to cairn.ink |
 | **Memories** | The preferences, decisions and facts worth keeping, each with its Source Receipt | Saved when you or your agent ask | Extracted from your conversations automatically, or saved on request |
 | **Cards** | Searchable pages built from what you saved | Built on your computer from selected saved messages by the current local engine | Topic pages that pull related memories together into the map you browse on cairn.ink |
 
@@ -146,12 +146,18 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory runs on Linux and WSL for now. Cairn checks every
+- **Codex.** Automatic memory runs on Linux, WSL, macOS and Windows. Cairn checks every
   new Codex version by itself and goes on saving while it checks. If Codex
   changed something that Cairn reads, saving stops, and Codex tells you to update
-  Cairn. `npx @cairn-ink/memory status` shows how it stands. On macOS only the
-  memory tools are supported: nothing is saved or recalled automatically.
-  Automated `codex exec` runs are not saved unless you opt in.
+  Cairn. `npx @cairn-ink/memory status` shows how it stands. Codex inside the
+  ChatGPT desktop app isn't supported yet. If you set up Codex on a Mac or on
+  Windows before that was supported, run setup once more: it asks before
+  automatic memory starts. Automated `codex exec` runs are not saved unless you
+  opt in.
+- **On Windows,** the permissions of your personal folder protect what Cairn keeps
+  on your computer, and Codex's folder has to be inside it. Claude Code and Codex
+  use the same account there, but each keeps its own memories of a project, and
+  you pause each of them on its own.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.
@@ -167,9 +173,10 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   in `memory.sqlite.raw-search`. Nothing is
   sent to Cairn, and no Cairn account is involved. Setup downloads the engine's
   packages from npm.
-- **Saved conversations.** On Linux and WSL, Local mode saves the text of your
-  Claude Code and Codex conversations into that database automatically, up to
-  200 MB. On macOS it saves Claude Code conversations. Saving the conversation
+- **Saved conversations.** On Linux, WSL and macOS, Local mode saves the text of
+  your Claude Code and Codex conversations into that database automatically. The
+  database has no size limit; the previous engine, which some installations
+  still use, stops saving at 200 MB. Saving the conversation
   itself needs no account, no key and no model calls. Outside a pending upgrade, turn saving off with
   `npx @cairn-ink/memory setup --local --no-capture` or
   `npx @cairn-ink/memory config --local-capture off`. Both work after upgrading.
@@ -360,11 +367,11 @@ This is a developer preview. Know these limits before you rely on it:
   Histories of about 50,000 messages or more may never finish indexing.
 - **Local recall is on request.** Local mode does not add memories to your
   prompts by itself. Your agent searches when you ask.
-- **Platforms.** Automatic saving runs on Linux and WSL, and for Claude Code
-  on macOS (since installer 0.6.7). Codex automatic saving on macOS isn't
-  supported yet; the memory tools work there. To set up only Claude Code, run
-  `npx @cairn-ink/memory setup --local --client claude`. On native Windows
-  `setup --local` refuses to run, so use WSL or the
+- **Platforms.** Automatic saving runs on Linux, WSL and macOS, for Claude Code
+  and Codex. Codex inside the ChatGPT desktop app isn't supported yet. On macOS,
+  a Codex conversation isn't saved while Cairn can't tell whether you or a
+  program started Codex; `npx @cairn-ink/memory status` says how many there were.
+  On native Windows `setup --local` refuses to run, so use Cloud mode, WSL or the
   [source-checkout guide for PowerShell](docs/windows-install.md).
 - **Homebrew Node on macOS.** Setup records Node's versioned path, so rerun
   setup after `brew upgrade` updates Node.

@@ -154,7 +154,8 @@ export async function serveStdio(input, output, options, { shared, closed = () =
                 if (runtime.sweep) await runtime.sweep.waitForWarmup();
                 if (closed()) break;
                 const limited = contextReads.has(tool.name) ? { deadlineMs: READ_LIMIT_MS, ...args } : args;
-                result = await callTool(runtime.service, scope, handles, tool.name, limited, shared?.checkpointForget, runtime.recall, linkedCards);
+                result = await callTool(runtime.service, scope, handles, tool.name, limited, shared?.checkpointForget, runtime.recall, linkedCards,
+                  runtime.conversations);
               } finally {
                 await release?.(result !== undefined && tool.name === 'forget_memory');
               }

@@ -1,3 +1,9 @@
+// A Windows terminal reads the bytes that a program writes to it in the code page of that computer, and Chinese or a ✓
+// comes out as other signs. Node's own stream hands it the characters. Everywhere else a line is out before the next step.
+export const screen = (text, writeSync) => {
+  if (process.platform === 'win32' && process.stdout.isTTY) process.stdout.write(text);
+  else writeSync(1, text);
+};
 // Same display-width rule as the approved proposal's src/check.mjs.
 export const columns = text => [...text.replace(/\x1b\[[0-9;]*m/gu, '')].reduce((n, c) =>
   n + (/[ᄀ-ᅟ⺀-꓏가-힣豈-﫿︰-﹏＀-｠￠-￦]/u.test(c) ? 2 : 1), 0);

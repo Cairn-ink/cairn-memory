@@ -228,7 +228,8 @@ test("detached capture survives after its short-lived launcher exits", async (t)
   const exitCode = await new Promise((resolve) => launcher.on("exit", resolve));
   assert.equal(exitCode, 0);
 
-  for (let attempt = 0; attempt < 50 && !received; attempt += 1) {
+  // The save waits up to three seconds for the answer that the hook named.
+  for (let attempt = 0; attempt < 500 && !received; attempt += 1) {
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   assert.equal(received.messages[0].content, "Remember detached capture.");

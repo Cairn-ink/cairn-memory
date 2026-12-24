@@ -66,6 +66,7 @@ jobs:
       - run: node integrations/client/testing/run.mjs --isolated-host packages/setup/test/local-capture-interrupted.test.mjs
       - run: node integrations/client/testing/run.mjs --isolated-host integrations/client/test/local-process.test.mjs
       - run: npm run test:local-host
+      - run: node integrations/client/testing/run.mjs --isolated-host integrations/codex/test/running-host*.test.mjs
       - name: Test engine storage on macOS
         shell: bash
         run: |
@@ -94,6 +95,7 @@ jobs:
           CAIRN_SETUP_TEST_NETWORK: '1'
         run: node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/setup-engine-cache"
       - run: node tools/testing/run.mjs packages/setup/test/local-uninstall-daemon-stop.test.mjs packages/setup/test/local-daemon-command.test.mjs packages/setup/test/local-cutover-darwin.test.mjs packages/setup/test/local-cutover-darwin-active.test.mjs
+      - run: node tools/testing/run.mjs packages/setup/test/codex-mac.test.mjs packages/setup/test/codex-mac-tools.test.mjs packages/setup/test/codex-unclear-runs.test.mjs packages/setup/test/codex-windows.test.mjs
       - name: Test installer capture
         env:
           CAIRN_SETUP_TEST_GROUP: local
@@ -132,6 +134,8 @@ jobs:
       - run: node --test packaging/test/build-command.test.mjs packaging/test/windows-preview.test.mjs
       # Fake clients in a scratch folder; no network, keys or real home.
       - run: node --test packages/setup/test/windows-client-launch.test.mjs
+      # Private files, conversations and the running Codex, as Windows itself shows them.
+      - run: node --test integrations/client/test/windows-private.test.mjs integrations/codex/test/running-host-windows.test.mjs
 
   live-evidence-offline:
     runs-on: ubuntu-latest

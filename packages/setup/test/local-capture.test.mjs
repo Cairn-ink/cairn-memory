@@ -262,12 +262,11 @@ test('fixture client guard rejects leaked Node bin and escaping clients before e
 
 for (const interactive of [false, true]) test(`packed legacy default capture, notice once, idempotence and status (${interactive ? 'interactive' : 'noninteractive'})`, { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
-  const clients = process.platform === 'darwin' ? ['claude'] : ['claude', 'codex'];
-  const f = await fixture(t, { interactive, codex:clients.includes('codex') });
+  const clients = ['claude', 'codex'];
+  const f = await fixture(t, { interactive });
   const output = await f.setup();
   assert.equal(output.match(/Conversation text from this tool/g)?.length, clients.length);
-  if (clients.includes('codex')) assert.match(output, /Codex: approve.*\/hooks/);
-  else t.diagnostic('Codex default-on assertions require Linux host qualification; Claude capture runs on macOS.');
+  assert.match(output, /Codex: approve.*\/hooks/);
   for (const client of clients) {
     const settings = await f.native(client);
     assert.ok(settings.hooks.SessionStart); assert.ok(settings.hooks.Stop); assert.ok(settings.hooks.PreCompact);
@@ -283,14 +282,14 @@ for (const interactive of [false, true]) test(`packed legacy default capture, no
   assert.doesNotMatch(await f.setup(['setup']), /Conversation text from this tool/);
   assert.deepEqual(await Promise.all(clients.map(client => f.native(client))), before);
   assert.deepEqual(await Promise.all(clients.map(client => readFile(join(f.root, 'capture', client, 'identity.key')))), keys);
-  const probeCount = clients.includes('codex') ? (await readFile(f.calls.codex, 'utf8')).split('\n').filter(line => line.includes('generate-json-schema')).length : 0;
+  const probeCount = (await readFile(f.calls.codex, 'utf8')).split('\n').filter(line => line.includes('generate-json-schema')).length;
   const status = await f.setup(['status']);
-  assert.match(status, /Claude Code local capture: on/); if (clients.includes('codex')) assert.match(status, /Codex local capture: on/);
+  assert.match(status, /Claude Code local capture: on/); assert.match(status, /Codex local capture: on/);
   assert.match(status, /200,000,000/);
-  if (clients.includes('codex')) assert.equal((await readFile(f.calls.codex, 'utf8')).split('\n').filter(line => line.includes('generate-json-schema')).length, probeCount);
+  assert.equal((await readFile(f.calls.codex, 'utf8')).split('\n').filter(line => line.includes('generate-json-schema')).length, probeCount);
 });
 
-test('packed legacy Codex zero-history off/on and engine qualification status never probes', { timeout: 150000, skip: process.platform === 'darwin' && 'Codex automatic saving requires Linux /proc host qualification.' }, async t => {
+test('packed legacy Codex zero-history off/on and engine qualification status never probes', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t); await f.setup(['setup', '--local', '--no-capture']);
   await f.setup(['config', '--local-capture', 'on', '--client', 'codex']);
@@ -329,7 +328,7 @@ test('packed legacy Traditional Chinese notice appears once and describes contro
   assert.doesNotMatch(await f.setup(['setup', '--local', '--lang', 'zh']), /明文 Raw/);
 });
 
-test('packed legacy failed Codex qualification keeps setup usable, reports waiting, status never probes', { timeout: 150000, skip: process.platform === 'darwin' && 'Codex automatic saving requires Linux /proc host qualification.' }, async t => {
+test('packed legacy failed Codex qualification keeps setup usable, reports waiting, status never probes', { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, { failedQualification: true });
   assert.match(await f.setup(), /Codex capture waits for format qualification/);
@@ -408,11 +407,11 @@ test('packed legacy Claude transcript created after SessionStart captures its fi
 });
 
 for (const mode of [
-  { name: 'native', codex: process.platform !== 'darwin', platform: process.platform },
+  { name: 'native', codex: true, platform: process.platform },
   { name: 'linux Claude-only, Codex absent', codex: false, platform: 'linux', claudeOnly: true },
   { name: 'darwin Claude-only, Codex absent', codex: false, platform: 'darwin', claudeOnly: true },
   { name: 'darwin Claude-only, Codex present', codex: true, platform: 'darwin', claudeOnly: true },
-  { name: 'darwin both registered, Codex capture blocked', codex: true, platform: 'darwin', setupCode: 2 },
+  { name: 'darwin both registered', codex: true, platform: 'darwin' },
 ]) test(`packed legacy hook → raw list → preview → delete → MCP empty → re-sent copies fenced (${mode.name})`, { timeout: 150000 }, async t => {
   if (!needCache(t)) return;
   const f = await fixture(t, mode); await f.setup(['setup', '--local', '--owner', 'synthetic-raw-owner', '--project', 'synthetic-raw-project',
@@ -591,16 +590,4 @@ for (const action of ['setup-opt-out', 'config-off']) test(`packed legacy ${acti
   const status = await f.setup(['status']);
   for (const client of ['Claude Code', 'Codex']) assert.ok(status.includes(`${client} local capture: off (off)`));
   assert.doesNotMatch(status, /local capture: blocked|approve the new entries/);
-});
-
-for (const lang of ['en', 'zh']) test(`packed legacy macOS Codex stays unavailable with the Claude setup hint (${lang})`, {
-  timeout:150000, skip:process.platform !== 'darwin' && 'Requires the real macOS installer and engine.'
-}, async t => {
-  if (!needCache(t)) return;
-  const f = await fixture(t);
-  const output = await f.setup(['setup', '--local', '--lang', lang], { expected:2 });
-  assert.match(output, /npx @cairn-ink\/memory setup --local --client\s+claude/);
-  assert.match(output.trimEnd().split('\n').at(-1), /qualification_required/);
-  const status = await f.setup(['status', '--lang', lang]);
-  assert.match(status, /qualification_required/);
 });

@@ -9,14 +9,20 @@ In Claude Code you can also turn on **automatic memory**, which a new install le
 
 ## What's included
 
-- **Cairn connector** (`https://cairn.ink/api/mcp`), in claude.ai, Cowork and Claude Code. Its four
-  tools run only when you ask:
+- **Cairn tools** in Claude Code. If you ran `npx @cairn-ink/memory setup`, they work at once, with
+  the account you set up there. In claude.ai and Cowork, add the connector
+  `https://cairn.ink/api/mcp` instead. Saving
+  and forgetting are for when you ask. Claude searches when you ask, and may also search when your
+  question depends on something you saved. The four memory tools:
   - `save_to_cairn`: saves the text Claude sends as a private memory, or as a card when it has a
     title or is long. It saves only that text, never the chat history.
   - `find_in_cairn`: searches your memories and your collections' cards.
   - `read_from_cairn`: opens one item in full.
-  - `forget_in_cairn`: forgets a memory, or deletes a card in your own private collection. A team
-    card can be removed only by its author or the team owner.
+  - `forget_in_cairn`: forgets a memory or deletes a card, with no undo. The longer text or saved
+    conversation it came from, the cards made from that text, the memories linked to a card, and any
+    team card you wrote that says nearly the same thing go with it. Your own card is deleted even
+    when it is in a public collection of yours. A team card is removed for the whole team, and only
+    its author or the team owner can remove it.
 - **Cairn skill**: tells Claude which tool fits a request such as "remember this" or "what did I
   save about…".
 - **Automatic memory hooks** (Claude Code, off by default): see below.
@@ -32,8 +38,9 @@ In Claude Code you can also turn on **automatic memory**, which a new install le
    /plugin install cairn-memory@cairn-memory
    ```
 
-2. Connect the Cairn connector: open the plugin's **Connectors** tab, or run `/mcp` in Claude Code.
-   You sign in to Cairn.ink in your browser and approve the connection. A free Cairn account works.
+2. Run `npx @cairn-ink/memory setup` and restart Claude Code. You sign in to Cairn.ink in your
+   browser and approve the connection. A free Cairn account works. This also turns on automatic
+   memory (see below). To use only the tools, run `/mcp` in Claude Code instead and sign in there.
 3. Ask Claude to remember something.
 
 ## Try it
@@ -57,7 +64,12 @@ off.
 
 Signing out of Claude Code deletes the token, and signing in again does not bring it back. Claude
 Code then tells you, at most once a day, that conversations are not being saved. Run
-`npx @cairn-ink/memory setup` again and restart Claude Code to turn saving back on.
+`npx @cairn-ink/memory setup` again and restart Claude Code to turn saving back on. Claude Code on the
+web does not show this, because setup cannot run there.
+
+If you sign in with `/mcp` as well, the tools use that account, and automatic memory keeps the one
+from setup. When that sign-in ends, the tools go back to the account from setup. The reply to every
+save says which account it went to.
 
 While it is on:
 
@@ -65,9 +77,13 @@ While it is on:
   protocol's length limit, is sent to Cairn to find related memories, which Claude Code adds to the
   context.
 - **After each turn and before compaction**, the text of your messages and Claude's replies from
-  that turn, with known credential formats masked, is sent to Cairn to be saved. Tool calls and
-  tool results are not sent. Text you paste into a message, such as file contents or terminal
-  output, is part of the message and is sent.
+  that turn, with known credential formats masked, is sent to Cairn to be saved. This includes what
+  you type while Claude is working, your answers in Claude's menus with the question, and plans you
+  approve or send back. Other tool calls and tool results are not sent. Text you paste into a
+  message, such as file contents or terminal output, is part of the message and is sent.
+- **Runs that a program starts** (`claude -p` or the Agent SDK) are not saved.
+- **The turn in which Claude forgets or deletes something in Cairn** is not saved. An earlier turn in
+  which it asked whether to do it can be.
 - The project's folder path is hashed on your computer into an opaque id and only that id is sent.
 - Content-free usage events (event name, plugin version, platform and a random install id) are
   sent unless you turn off **Anonymous product telemetry**.
@@ -75,9 +91,12 @@ While it is on:
 Everything goes only to the Cairn endpoint in the plugin's settings (`https://cairn.ink` by
 default) over HTTPS. Use `/cairn-memory:pause` and `/cairn-memory:resume` to stop and restart it,
 and `/cairn-memory:status` to see whether it is on. To skip capture for one session, start Claude
-Code with `CAIRN_MEMORY_CAPTURE=off`. Hooks never block Claude Code: if Cairn is slow or down, the
-turn goes on without memory. A turn that could not be saved is saved with the next turn, or when you
-start a new conversation in the same folder.
+Code with `CAIRN_MEMORY_CAPTURE=off`. What you type while saving is off or paused is not sent later,
+also not when you turn saving on again in the same conversation (while it is off, this needs Claude
+Code 2.1.196 or later). Hooks never block Claude Code: if Cairn is slow or down, the
+turn goes on without memory. A turn that could not be saved is normally saved with the next turn, or
+when you start a new conversation in the same folder, unless you paused memory or changed the account
+in between.
 
 How capture, pause and multi-client pairing work in detail is in
 [Claude plugin details](https://github.com/Cairn-ink/cairn-memory/blob/main/docs/claude-plugin-details.md).

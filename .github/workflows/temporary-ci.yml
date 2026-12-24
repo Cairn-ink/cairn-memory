@@ -1,0 +1,202 @@
+name: CI
+
+on:
+  push:
+    branches: [ci/codex-windows-linux]
+
+permissions:
+  contents: read
+
+jobs:
+  artifact-runtime-census:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24.22.2'
+          cache: npm
+          cache-dependency-path: |
+            adapters/mcp/package-lock.json
+            adapters/openai/package-lock.json
+      - name: Inspect dependency directories
+        run: |
+          if [ -e adapters/mcp/node_modules ] || [ -L adapters/mcp/node_modules ]; then ls -ld adapters/mcp/node_modules; fi
+          if [ -e adapters/openai/node_modules ] || [ -L adapters/openai/node_modules ]; then ls -ld adapters/openai/node_modules; fi
+      - run: npm ci --prefix adapters/mcp
+      - run: npm ci --prefix adapters/openai
+      - run: node tools/testing/run.mjs --script packaging/verify-clean-cache.mjs
+      - run: node tools/testing/run.mjs --script packaging/prepare-cache.mjs
+      - name: Attribute artifact runtime residue per test
+        run: node tools/testing/run.mjs --script tools/testing/artifact-runtime-census.mjs
+
+  windows-preview:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm ci --prefix adapters/mcp --ignore-scripts
+      # The POSIX suite runner is unsupported here. This focused native test
+      # owns its scratch and never reads provider keys or makes model calls.
+      - run: node --test packaging/test/build-command.test.mjs packaging/test/windows-preview.test.mjs
+      # Fake clients in a scratch folder; no network, keys or real home.
+      - run: node --test packages/setup/test/windows-client-launch.test.mjs
+      # Private files, conversations and the running Codex, as Windows itself shows them.
+      - run: node --test integrations/client/test/windows-private.test.mjs integrations/codex/test/running-host-windows.test.mjs
+
+  live-evidence-offline:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm ci --prefix adapters/openai
+      - run: npm ci --prefix adapters/mcp
+      - run: npm run test:workspace-lifecycle
+      - run: npm ci --prefix evaluation/context-read-qualification/counter-deps --ignore-scripts
+      - run: npm run test:qualification-inputs
+      - run: npm run test:live-evidence-offline
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: npm test
+      - run: npm run validate
+      - run: npm run test:local-transport-import
+      - run: npm run test:local-host-import
+
+  pairing:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # The golden comparison reads the released 0.1.1 client from history (3a1c17d9).
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      # The decision tables, the seeded sequence generator and the interruption fixtures.
+      - run: npm run test:pairing
+      # Parity with the released 0.1.1 client (checked-in fixture plus its sources at 3a1c17d9).
+      - run: npm run test:pairing:golden
+
+  client-pause:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: [20, 22, '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      # Hosted pause gate client suites: nothing is sent or shown while paused.
+      - run: npm run test:client-pause
+
+  codex:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+      # CX-3: parser, cursor/worker decision table, history oracle, interruptions and gates A1/A4/A5/A9.
+      - run: npm run test:codex
+      # CX-1's shared-client parity and fixture-generator tests.
+      - run: npm run test:client
+      # Internal producer coverage stays explicit; automatic hooks still use v1.
+      - run: npm run test:raw-producer
+
+  core-shard-24-22-1:
+    name: core-shard-24-22-1 (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    uses: ./.github/workflows/core-shard.yml
+    with:
+      node-version: '24.22.1'
+      node-key: '24-22-1'
+      shard: ${{ matrix.shard }}
+
+  openai-offline:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: adapters/openai/package-lock.json
+      - run: npm ci --prefix adapters/openai
+      - run: npm run test:openai
+      - run: npm run demo:openai-offline
+      - run: npm run test:local
+      - run: npm run test:local-transport
+      # Explicit local-v2 worker remains opt-in; no installed client hook is enabled.
+      - run: npm run test:local-worker
+      # Explicit owner-operated foreground entry; automatic hooks stay unchanged.
+      - run: npm run test:local-host
+      # Installed hook entry: headless skip and hook payload handling.
+      - run: npm run test:local-hook
+
+  mcp:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['22.16.0', '24.22.2']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: adapters/mcp/package-lock.json
+      - run: npm ci --prefix adapters/mcp
+      - run: npm ci --prefix adapters/openai
+      - run: npm run test:mcp
+      - name: Required role receipt measurements with installed tokenizer
+        run: CAIRN_REQUIRE_ROLE_TOKENIZER=1 node tools/testing/run.mjs core/test/task-receipt-measurement.test.mjs core/test/role-observations.test.mjs core/test/role-context.test.mjs core/test/context-read-dated.test.mjs core/test/context-read-assembly.test.mjs
+      - run: node tools/testing/run.mjs --script packaging/verify-clean-cache.mjs
+      - run: node tools/testing/run.mjs --script packaging/prepare-cache.mjs
+      - run: npm run test:artifact
+      - name: Installed rationale experiment with synthetic HTTP only
+        run: CAIRN_RATIONALE_INSTALLED_OFFLINE=1 node tools/testing/run.mjs evaluation/live/test/rationale-pilot.test.mjs
+
+  plugin-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: tools/plugin-validation/package-lock.json
+      - run: npm ci --prefix tools/plugin-validation
+      - name: Validate marketplace and plugin
+        run: npm run validate --prefix tools/plugin-validation

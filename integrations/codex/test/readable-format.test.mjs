@@ -80,8 +80,8 @@ function exercise(label, document, parent, key, { optional = false, other = fals
     }
   });
 }
-for (const [event, extra] of [['session-start', ['source']], ['user-prompt-submit', ['prompt', 'agent_id', 'agent_type']],
-  ['stop', []], ['pre-compact', ['agent_id', 'agent_type']]]) {
+for (const [event, extra] of [['session-start', ['source']], ['user-prompt-submit', ['prompt', 'turn_id', 'agent_id', 'agent_type']],
+  ['stop', ['turn_id']], ['pre-compact', ['turn_id', 'agent_id', 'agent_type']]]) {
   const doc = base.hooks[event + '.command.input'];
   for (const key of ['hook_event_name', 'session_id', 'cwd', 'transcript_path', ...extra]) {
     exercise(event, doc, doc.properties, key);

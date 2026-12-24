@@ -71,6 +71,14 @@ export const HOSTED_SCHEMAS = {
               "description": "Optional record timestamp, preserved exactly by the client.",
               "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$",
               "$comment": "Pattern is an approximation: sourceTimestamp in source-time.mjs additionally requires a real calendar date, bounded time and offset fields, and finite Date.parse."
+            },
+            "during_turn": {
+              "enum": [
+                "interjection",
+                "choice",
+                "plan"
+              ],
+              "description": "How the person said this while a turn was running: typed in between, chosen in a menu, or the answer to a plan. Absent on the message that opened the turn, and on every assistant message."
             }
           }
         }
@@ -124,8 +132,18 @@ export const HOSTED_SCHEMAS = {
             "type": "integer",
             "minimum": 1,
             "maximum": 1000
+          },
+          "marked": {
+            "const": true,
+            "description": "The client marks what was said during a turn. In a window without it, a user message can be either."
           }
         }
+      },
+      "boundary": {
+        "enum": [
+          "PreCompact"
+        ],
+        "description": "This last batch was saved before a compaction, in the middle of a turn. It is not the end of the turn."
       }
     }
   },

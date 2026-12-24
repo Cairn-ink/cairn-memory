@@ -1,22 +1,33 @@
 import { spawn } from 'node:child_process';
-import { join } from 'node:path';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveClient, clientProjectId } from '../client/pairing.mjs';
 import { automaticPolicy, automaticGuard } from '../client/automatic-policy.mjs';
 import { readControlState } from '../client/control-state.mjs';
 import { hostedTargetId } from '../client/transport-hosted.mjs';
-import { handleHook, readHookInput, validateHook, workerFromHandoff } from './hook.mjs';
+import { handleHook, readHookInput as readInput, validateHook, workerFromHandoff } from './hook.mjs';
 import { tellingInput } from './parser.mjs';
 import { withHookScan, bindingId, fileId, establishPauseBoundary, seenSource, stopped, stopCapture } from './worker.mjs';
-import { cursorPath, readCursor } from './cursor.mjs';
+import { cursorPath, leaveTurnOut, readCursor } from './cursor.mjs';
 import { codexControl } from './tripwire.mjs';
 import { detectRunningHost, savingAllowed, cachedQualification, observeHost, qualifyBinary, validHost, boundBinary,
   scheduleQualification, finishQualification, readableCreator } from './qualification.mjs';
-import { readInstallation, readCredential, clientOptions, childEnvironment, promptRecallEnabled } from './installed-state.mjs';
+import { readInstallation, readCredential, withAccount, clientOptions, childEnvironment, windowsEnvironment, promptRecallEnabled } from './installed-state.mjs';
 import { observeHostedPause, installedTransport, recallContext } from './hosted-lifecycle.mjs';
 import { captureStopNotice, pendingCaptureNotice, recordQualificationAttempt } from './installed-state.mjs';
 import { sessionSource } from './session-source.mjs';
+import { trustPersonalFolder } from '../client/private-state.mjs';
 import { FORMAT } from './parser.mjs';
+import { recordUnclearRun } from './unclear-runs.mjs';
+
+// On Windows, Codex sometimes puts \\?\ in front of a path. It means the same place.
+async function readHookInput(stream,options) {
+  const input=await readInput(stream,options);
+  if(process.platform==='win32' && input && typeof input==='object')for(const name of ['transcript_path','cwd'])
+    if(typeof input[name]==='string')input[name]=input[name].replace(/^\\\\\?\\(?=[a-z]:\\)/iu,'');
+  return input;
+}
 
 // No --version/schema subprocess on the hook path. Ancestor detection and
 // identity-keyed cache reads are the only host work before capture/recall.
@@ -37,7 +48,7 @@ export async function currentHost(configPath,{detect=detectRunningHost,launch=la
 }
 function launchQualification(configPath,host) {
   const child=spawn(process.execPath,[fileURLToPath(new URL('./entry.mjs',import.meta.url)),configPath,'qualify'],{
-    detached:true,env:{HOME:'/tmp',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',
+    detached:true,windowsHide:true,env:{HOME:'/tmp',PATH:'/usr/bin:/bin',LANG:'C.UTF-8',...windowsEnvironment(homedir()),
       ...(process.env.TMPDIR?{TMPDIR:process.env.TMPDIR}:{})},stdio:['pipe','ignore','ignore']});
   return new Promise((resolve,reject)=>{
     child.once('error',reject);child.stdin.once('error',reject);
@@ -59,7 +70,7 @@ async function promptBoundary(binding, file) {
 function launchWorker(configPath, config, content) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [join(config.runtime,'integrations/codex/entry.mjs'),
-      configPath, 'worker'], { detached: true, cwd: config.home,
+      configPath, 'worker'], { detached: true, windowsHide: true, cwd: config.home,
       env: childEnvironment(config.home), stdio: ['pipe','ignore','ignore'] });
     child.once('error', reject);
     child.stdin.once('error', reject);
@@ -73,6 +84,7 @@ function launchWorker(configPath, config, content) {
 
 export async function runInstalled(configPath, event, stream, { signal, launch = launchWorker,
   detectHost = detectRunningHost, launchProbe = launchQualification, deliver, recallDeadline, slowAt, noticeOptions = {} } = {}) {
+  trustPersonalFolder(); // Windows only: there the person's own folder protects these files
   const gateDeadline = recallDeadline ?? performance.now() + (event === 'worker' ? 62500 : 2000);
   const config = await readInstallation(configPath);
   if (!config.enabled || signal.aborted) return '';
@@ -114,6 +126,13 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     } else {
       const host = await detectHost();
       if (!await boundBinary(host)) return '';
+      // A program goes on with a conversation of the person. Nothing is saved now, and what it
+      // writes stays out later, too, also when saving is stopped at the moment.
+      if (host.execSession === true && config.captureExec !== true) {
+        const hook = validateHook(input);
+        if (hook.event !== event) return '';
+        await leaveTurnOut(cursorPath(config.root, hostedTargetId(config), hook.sessionId), input.turn_id);
+      }
       try {
         // This record is diagnostic. On a slow disk it must not hold up recall or capture.
         qualification=await currentHost(configPath,{detect:async () => host, launch:launchProbe,
@@ -160,8 +179,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     // automation. Resume appends to the old rollout without replacing its source
     // header; the trusted native ancestor's exec marker denies exec resume of an
     // interactive thread.
-    if (!session || ((!session.interactive || qualification.host.execSession === true) &&
-        config.captureExec !== true) || signal.aborted) return '';
+    const automatic = (!session?.interactive || qualification.host.execSession === true) && config.captureExec !== true;
+    // Status says how many conversations were not saved because of an unclear host. The end of
+    // such a turn starts a worker like any other. It counts, unless there is another reason.
+    const unclear = automatic && ['Stop', 'worker'].includes(event) && session?.interactive && qualification.host.unclear === true;
+    if (!session || (automatic && !unclear) || signal.aborted) return '';
     const options = clientOptions(config);
     const resolved = await resolveClient(options);
     if (!resolved.enabled || resolved.root !== config.root || signal.aborted) return '';
@@ -170,12 +192,20 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
     const targetId = hostedTargetId(config);
     if (event === 'worker') {
       const token = await readCredential(configPath, config.endpoint);
-      const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
+      const own = await withAccount(config, token);
+      const remote = await observeHostedPause(own, token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
+      if (unclear) {
+        // Saving has the same condition: since the end of the turn nothing was paused and nothing
+        // was forgotten. Both change this number.
+        const control = await readControlState(config.root);
+        if (control.generation === input.generation) await recordUnclearRun(dirname(configPath), input.sessionId);
+        return '';
+      }
       const { unread, release, ...handoff } = input;
       const guard = automaticGuard(config.root, config.endpoint, policy);
       // Another check of this program can end while the worker is still sending.
-      const transport = installedTransport(config, token, remote.generation, { allowed: async () =>
+      const transport = installedTransport(own, token, remote.generation, { allowed: async () =>
         savingAllowed(configPath, await cachedQualification(configPath, qualification.host)) });
       await workerFromHandoff(handoff, { clientOptions: options, targetId, transport, guard,
         unread, mode: 'hosted', overallMs: 60000, deadlineMs: gateDeadline, signal, release,
@@ -193,11 +223,11 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       await promptBoundary({ root: config.root, targetId, projectId, sessionId: hook.sessionId, path: hook.path }, file);
       if (qualification.status !== 'qualified' || !await promptRecallEnabled(configPath) || signal.aborted) return '';
       const token = await readCredential(configPath, config.endpoint);
-      return await recallContext(input, config, token, projectId, signal, async () => await promptRecallEnabled(configPath) && Boolean(await boundBinary(qualification.host)), publishHost, deliver, { deadlineMs: recallDeadline });
+      return await recallContext(input, await withAccount(config, token), token, projectId, signal, async () => await promptRecallEnabled(configPath) && Boolean(await boundBinary(qualification.host)), publishHost, deliver, { deadlineMs: recallDeadline });
     }
     if (event === 'SessionStart') {
       const token = sessionToken;
-      const remote = await observeHostedPause(config, token, signal, { deadlineMs: gateDeadline });
+      const remote = await observeHostedPause(await withAccount(config, token), token, signal, { deadlineMs: gateDeadline });
       if (remote.paused || signal.aborted) return '';
       if (hook.path) await establishPauseBoundary({ root: config.root,targetId,projectId,
         sessionId: hook.sessionId,path: hook.path });
@@ -222,6 +252,10 @@ export async function runInstalled(configPath, event, stream, { signal, launch =
       await hand({ client: 'codex', parser: FORMAT, sessionId: hook.sessionId, path: hook.path, cwd: hook.cwd,
         generation: control.generation, byteEnd: seen.size, endIntent: event === 'SessionEnd', release: seen.file });
     };
+    if (unclear) {
+      if (seen) await late();
+      return '';
+    }
     const timer = seen && setTimeout(() => { late().catch(() => {}); }, Math.max(0, slowAt - performance.now()));
     try {
       const { output, status } = await withHookScan(summary, () => handleHook(input, { clientOptions: options, targetId,
