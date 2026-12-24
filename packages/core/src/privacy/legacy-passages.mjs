@@ -189,22 +189,27 @@ async function candidateRuns(parts, key, { grams, short, exhaustive }) {
     offsets.push(joined.length);
     joined += text;
   }
-  // A Core fact can also carry prefixed MAC aliases or shingles of the
-  // unredacted spelling. They are not proof about a transformed preimage.
-  if (grams.size && (joined.includes("[redacted]") || joined.includes(coreFingerprintLabels.legacyExactPrefix))) {
-    exhaustive = true;
-  }
+  // A Core fact can also carry prefixed MAC aliases, which its shingles do not spell.
+  if (grams.size && joined.includes(coreFingerprintLabels.legacyExactPrefix)) exhaustive = true;
+  // Its shingles can also be those of the unredacted spelling. That spelling has everything
+  // around a marker word for word, so only a gram that touches a marker proves nothing. Next
+  // to a marker, a sigma can have another lowercase form than next to the secret.
+  const known = joined.includes("[redacted]") ?
+    joined.replace(/\[redacted\]|[σς]/gu, part => "\0".repeat(part.length)) : joined;
   // Every complete sentence of at least four code points contributes its
   // first and last grams to the writer's set. A miss cuts off all longer runs
   // from that start. Short fragments need the gram crossing their boundary.
-  const starts = !exhaustive && grams.size ? offsets.map(offset => Array.from(joined.slice(offset, offset + 8)).slice(0, 4).join("")) : [];
-  const tails = starts.length ? parts.map(({ text }) => {
-    const last = Array.from(text.slice(-8)).slice(-4);
+  const starts = !exhaustive && grams.size ? offsets.map(offset => Array.from(known.slice(offset, offset + 8)).slice(0, 4).join("")) : [];
+  const tails = starts.length ? parts.map(({ text }, index) => {
+    const end = offsets[index] + text.length;
+    const last = Array.from(known.slice(Math.max(offsets[index], end - 8), end)).slice(-4);
     return last.length === 4 ? last.join("") : "";
   }) : [];
   const distinct = [...new Set([...starts, ...tails.filter(gram => gram.length > 0)])];
-  const signed = distinct.length ? await signShingleGrams(distinct, key, coreFingerprintLabels) : [];
-  const possible = new Set(distinct.filter((_, index) => grams.has(signed[index])));
+  const unproven = distinct.filter(gram => gram.includes("\0"));
+  const checked = distinct.filter(gram => !gram.includes("\0"));
+  const signed = checked.length ? await signShingleGrams(checked, key, coreFingerprintLabels) : [];
+  const possible = new Set([...unproven, ...checked.filter((_, index) => grams.has(signed[index]))]);
   const lastStart = lastDistinctStart(parts);
   return (function* () {
     // Try shorter runs first. For legacy facts this prioritizes single
