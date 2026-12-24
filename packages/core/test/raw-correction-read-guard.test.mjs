@@ -23,6 +23,7 @@ const allowed = [
   "adapter-postgres/src/raw-visibility.mjs:visibleBatch:readPostgresCorrectionHistory",
   "adapter-postgres/src/receipt-source.mjs:flush:selectPostgresCorrectionHistory",
   "adapter-postgres/src/receipt-source.mjs:visible:decodePostgresCorrectionHistory",
+  "adapter-postgres/src/review-forgotten-sources.mjs:reviewOwner:selectPostgresCorrectionHistory",
   "core/src/service/raw-correction-reads.mjs:countRawCorrections:countBySessions",
   "core/src/service/raw-correction-reads.mjs:countRawCorrections:exportPage",
   "core/src/service/raw-correction-reads.mjs:exportRawCorrections:exportPage",
