@@ -1,0 +1,94 @@
+name: codex windows, the try on a real computer
+# Temporary. The installer is packed once, on Linux as for a release, and used on both kinds of Windows machine.
+on:
+  push:
+    branches: [ci/codex-windows-real11]
+permissions:
+  contents: read
+concurrency:
+  group: codex-windows-real11
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  pack:
+    name: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24.22.1 }
+      - run: |
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
+          mkdir "$RUNNER_TEMP/packed"
+          (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/packed" | tail -1)
+          for arch in x64; do KIT_ARCH=$arch bash windows-e2e/make-kit.sh "$RUNNER_TEMP"/packed/*.tgz "$RUNNER_TEMP/kit-$arch"; tar -czf "$RUNNER_TEMP/$arch.tar.gz" -C "$RUNNER_TEMP" "kit-$arch"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: installer, path: '${{ runner.temp }}/*.tar.gz', retention-days: 1 }
+  use:
+    name: ${{ matrix.os }} ${{ matrix.account }}
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, account: '' }
+          - { os: windows-11-arm, account: '' }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24.22.1 }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: installer, path: packed }
+      - name: unpack the kit into a folder with a long name, as on a person's computer
+        run: |
+          arch=x64; tar -xzf "packed/$arch.tar.gz"; mv "kit-$arch" 'kit 試試看'; ls 'kit 試試看'
+      - name: no way to the internet for the programs of the try, and a list of what is stopped
+        shell: pwsh
+        run: |
+          $kit = (Get-Item 'kit 試試看').FullName; $n = 0
+          Get-ChildItem -LiteralPath $kit -Recurse -Filter *.exe | ForEach-Object { New-NetFirewallRule -DisplayName "try $n" -Direction Outbound -Action Block -Program ('C:\cairn-try' + $_.FullName.Substring($kit.Length)) | Out-Null; $n++ }
+          Set-NetFirewallProfile -All -Enabled True -LogBlocked True -LogAllowed False -LogMaxSizeKilobytes 16000; "RULES $n"
+          # The control: the same node.exe at the same place, straight to the internet. With the rule it must be stopped and be in the list; without the rule it must get through.
+          $node = 'C:\cairn-try\node\node.exe'; New-Item -ItemType Directory 'C:\cairn-try\node' | Out-Null; Copy-Item (Join-Path $kit 'node\node.exe') $node
+          $say = "const s=require('net').connect({host:'1.1.1.1',port:443});s.on('connect',()=>{console.log('got through');process.exit()});s.on('error',e=>{console.log('stopped '+e.code);process.exit()});setTimeout(()=>{console.log('stopped, no answer');process.exit()},8000)"
+          "CONTROL with the rule: $(& $node -e $say)"
+          $rule = Get-NetFirewallRule -DisplayName 'try *' | Where-Object { ($_ | Get-NetFirewallApplicationFilter).Program -eq $node }; $rule | Disable-NetFirewallRule; "CONTROL without the rule: $(& $node -e $say)"; $rule | Enable-NetFirewallRule
+          Start-Sleep 5; "CONTROL in the list: $(@(Get-Content "$env:SystemRoot\System32\LogFiles\Firewall\pfirewall.log" -ErrorAction SilentlyContinue | Where-Object { $_ -match ' DROP ' -and $_ -match ' 1\.1\.1\.1 ' }).Count)"
+          Remove-Item -Recurse -Force 'C:\cairn-try'
+      - name: from the first line to the last
+        shell: cmd
+        run: |
+          chcp 65001 >nul
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%CD%\kit 試試看\try.ps1" -Yes
+      - name: what the firewall stopped
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $log = "$env:SystemRoot\System32\LogFiles\Firewall\pfirewall.log"; Start-Sleep 3
+          $sent = @(Get-Content $log -ErrorAction SilentlyContinue | Where-Object { $_ -match ' DROP ' -and $_ -match ' SEND' })
+          "STOPPED $($sent.Count)"; $sent | ForEach-Object { $f = $_ -split ' '; "$($f[3]) to $($f[5]) port $($f[7])" } | Group-Object | ForEach-Object { "  $($_.Count) $($_.Name)" }
+      - name: what it found, and what is left
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Get-Content -LiteralPath 'kit 試試看/result.txt' -Encoding utf8 | Select-String '^(SYSTEM|ACCOUNT|CASE|RESULT|SCREEN|AGAIN|OUTSIDE)' | ForEach-Object { $_.Line.Substring(0, [Math]::Min(330, $_.Line.Length)) }
+          $left = @(Get-LocalUser | Where-Object Name -eq 'cairn-try').Count + @(Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*cairn-try*').Count + [int](Test-Path C:\cairn-try) + [int](Test-Path C:\Users\cairn-try)
+          "LEFT $left"; if ($left) { exit 1 }
+      - name: stopped in the middle, then only removed
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [Text.Encoding]::UTF8
+          $file = Join-Path (Get-Location) 'kit 試試看\try.ps1'
+          $p = Start-Process powershell.exe -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$file`"", '-Yes'; Start-Sleep 75; "STILL RUNNING $(-not $p.HasExited)"; Stop-Process -Id $p.Id -Force
+          "BEFORE accounts $(@(Get-LocalUser | Where-Object Name -eq 'cairn-try').Count), folder $(Test-Path C:\cairn-try)"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File $file -Remove; "REMOVED exit $LASTEXITCODE"
+          $left = @(Get-LocalUser | Where-Object Name -eq 'cairn-try').Count + @(Get-CimInstance Win32_UserProfile | Where-Object LocalPath -like '*cairn-try*').Count + [int](Test-Path C:\cairn-try) + [int](Test-Path C:\Users\cairn-try)
+          "LEFT $left"; if ($left) { exit 1 }

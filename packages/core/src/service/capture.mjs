@@ -486,9 +486,12 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
     const historical = prepareCoreText(raw);
     if (!content || historical === "[REDACTED]" || historical.length > 600) throw new CoreError("invalid_model_output");
     if (exceedsMaskedMemoryLimit(raw)) return null;
-    const { query, passages, before, originalPassages } =
+    const { query, passages, before, earlier, originalPassages } =
       await prepareMaskedWrite(raw, content, fingerprintKey, text => clock.sha256Hex(text), digesters);
-    const spellings = [...new Set([raw, historical, content, normalizeForHash(content)])];
+    const spellings = [...new Set([raw, historical, ...[content, ...earlier.map(({ text }) => text)].flatMap(text =>
+      [text, normalizeForHash(text)])])];
+    // The spelling before the mask, and what earlier mask versions stored. Something forgotten can be known by one of them only.
+    const otherQueries = [...(before ? [before] : []), ...earlier.map(({ query }) => query)];
     const sentenceEvidence = await prepareSentenceEvidence(spellings, fingerprintKey, digesters);
     const { textHash, digests } = query;
     const receipts = candidate.sourceIndices.map(index => {
@@ -498,7 +501,7 @@ function prepareCaptureCandidates(candidates, messages, { client, sessionId }, f
     const times = receipts.map(receipt => receipt.occurredAtMs).filter(time => time !== null);
     const sourceTime = times.length ? { createdAtMs: Math.min(Math.max(0, ...times), clock.nowMs()) } : {};
     return { item: { content, kind, confidence, textHash, ...(digests && { digests }), receipts, ...sourceTime },
-      raw, spellings, sentenceEvidence, passages, before, originalPassages };
+      raw, spellings, sentenceEvidence, passages, before, otherQueries, originalPassages };
   }));
 }
 
@@ -1431,7 +1434,7 @@ export function captureMethods(deps) {
           const fingerprintKey = candidates.length ? await keys.userKey(owner) : null;
           const preparedByPosition = await prepareCaptureCandidates(candidates, messages, key, fingerprintKey, clock, digesters);
           const prepared = preparedByPosition.filter(candidate => candidate !== null);
-          if (digesters?.length) await masks.prepare(prepared.filter(candidate => candidate.before).map(candidate => candidate.raw));
+          if (digesters?.length) await masks.prepare(prepared.filter(candidate => candidate.otherQueries.length).map(candidate => candidate.raw));
           const droppedForLength = candidates.length - prepared.length;
           // This projection is only for the existing whole-passage and source exclusion policy.
           /** @param {Tx} tx @param {PreparedCandidate[]} batch */
@@ -1442,15 +1445,17 @@ export function captureMethods(deps) {
           async function screenWritePolicy(tx, batch, snapshot) {
             const original = filterCaptureCandidates(batch, snapshot, scope, excludedSources);
             const source = /** @type {const} */ ({ kind: "capture", client, sessionId });
-            const preimages = original.flatMap(candidate => candidate.before ? [{ candidate, query: candidate.before }] : []);
+            const preimages = original.flatMap(candidate => candidate.otherQueries.map(query => ({ candidate, query })));
             if (!preimages.length) return original;
             // A forgotten stored memory can match the old spelling without a text fact.
             const oldPolicy = await storage.memories.readWritePolicy(tx, scope, preimages.map(({ query }) => query), source, "full");
             if (oldPolicy.blockedSession) throw new CoreError("suppressed");
             const denied = new Set();
-            for (const [position, { candidate }] of preimages.entries()) {
+            for (const [position, { candidate, query }] of preimages.entries()) {
               if (decideWrite(oldPolicy, position).status !== "suppressed") continue;
               denied.add(candidate);
+              // A masked spelling fits other values too, so it does not tell which original to leave out.
+              if (query !== candidate.before) continue;
               for (const { messageId } of candidate.item.receipts) excludedSources.add(messageId);
             }
             return original.filter(candidate => !denied.has(candidate));
@@ -1471,7 +1476,7 @@ export function captureMethods(deps) {
             const compare = preparePassageWithholding(live.filter(fact => !hasMaskEvidence(fact)));
             // Compare the stored spelling too, discounting shared mask interiors in marked facts.
             const compareMasked = await prepareMaskedPassageWithholding(live, fingerprintKey, masks.lookups);
-            const readMasked = batch.some(({ before }) => before) && facts.some(hasMaskEvidence)
+            const readMasked = batch.some(({ otherQueries }) => otherQueries.length) && facts.some(hasMaskEvidence)
               ? await prepareMaskedTextRead(scope, facts, async () => ({ fingerprintKey, digesters: masks.lookups }), { allOrigins: true })
               : undefined;
             const survivors = [];
@@ -1480,7 +1485,7 @@ export function captureMethods(deps) {
               if (forgotten && spellings.some(forgotten)) continue;
               if (exact.some(({ keyId, value }) => !keyId || sentenceEvidence.get(keyId)?.has(value) !== false)) continue;
               if (compare(candidate.passages) !== false || compareMasked(candidate.passages) !== false) continue;
-              if (candidate.before && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
+              if (candidate.otherQueries.length && readMasked && (await readMasked([raw], undefined, false)).outcome !== "clear") continue;
               survivors.push(candidate);
             }
             return survivors;

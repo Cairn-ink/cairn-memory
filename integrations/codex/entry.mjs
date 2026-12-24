@@ -24,10 +24,15 @@ const flushOutput = output => new Promise(resolve => {
 const finish = output => {
   if (finished) return;
   finished = true; controller.abort(); clearTimeout(timer);
-  if (!output) process.exit(0);
-  flushOutput(output).then(() => process.exit(0));
+  // Delivered memories still reach the host when time runs out in the work after them.
+  if (output) pendingOutput ??= flushOutput(output);
+  if (!pendingOutput) process.exit(0);
+  pendingOutput.then(() => process.exit(0));
 };
-const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : capture ? 750 : event === 'UserPromptSubmit' ? 3000 : 2000;
+// macOS has no /proc: finding Codex there runs ps and lsof, which a busy computer slows down. On Windows it asks PowerShell,
+// and the hooks get ten seconds.
+const budget = event === 'qualify' ? 65000 : event === 'worker' ? 62500 : process.platform === 'win32' ? 9000 : capture ? (process.platform === 'darwin' ? 2500 : 750) : event === 'UserPromptSubmit' ? 3000 : 2000;
+const slowAt = { darwin: 2000, win32: 7000 }[process.platform] ?? 500;
 const timer = setTimeout(() => { controller.abort(); finish(capture ? '{}' : ''); },
   Math.max(1,budget - process.uptime()*1000 - 50));
 process.on('uncaughtException', () => finish(capture ? '{}' : ''));
@@ -36,7 +41,7 @@ try {
   if (!['SessionStart','UserPromptSubmit','Stop','PreCompact','SessionEnd','worker','qualify'].includes(event)) finish('');
   const { runInstalled } = await import('./installed.mjs');
   const output = await runInstalled(path, event, process.stdin, { signal: controller.signal, recallDeadline: budget - 50,
-    slowAt: capture ? 500 : undefined,
+    slowAt: capture ? slowAt : undefined,
     deliver: output => {
       controller.signal.throwIfAborted();
       pendingOutput ??= flushOutput(output);

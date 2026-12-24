@@ -249,7 +249,7 @@ test('malformed pending start fields carry no post-pause authority', async t => 
   }
 });
 
-test('invalid control state and a lost start lock cannot create pending authority', async t => {
+test('invalid control state and a lost start lock cannot create pending authority; the first prompt records the beginning instead', async t => {
   const f = await harness(t);
   await f.run('recall', { session_id: 'synthetic-observer' });
   await writeFile(join(f.dataDir, 'control.json'), '{');
@@ -259,7 +259,7 @@ test('invalid control state and a lost start lock cannot create pending authorit
     await boundedStart(f); await assert.rejects(f.state(), { code: 'ENOENT' });
   });
   await f.run('recall'); await f.write(row('lost-start', new Date().toISOString())); await f.run('capture');
-  assert.deepEqual(f.captures, []);
+  assert.deepEqual(f.captures.flatMap(body => body.messages.map(m => m.id)), ['lost-start']);
 });
 
 
@@ -269,7 +269,9 @@ test('pending start stays content-free through recall and an empty capture until
   await f.run('recall', { session_id: 'synthetic-observer' });
   await setPaused(f.dataDir, true); const control = await setPaused(f.dataDir, false);
   await f.run('start-boundary');
-  const pending = { startPending: true, startGeneration: control.generation, startedAt };
+  const { hostedAccount } = await f.state();
+  assert.match(hostedAccount, /^[a-f0-9]{64}$/u);
+  const pending = { startPending: true, startGeneration: control.generation, startedAt, hostedAccount };
   assert.deepEqual(await f.state(), pending);
   await f.run('recall'); await f.write(''); await f.run('capture');
   assert.deepEqual(await f.state(), { ...pending, firstPromptAt: startedAt, captureSeen: true });
@@ -283,7 +285,7 @@ test('pending start stays content-free through recall and an empty capture until
   assert.equal(state.startedAt, startedAt); assert.equal(state.offset, Buffer.byteLength(row('first', startedAt)));
 });
 
-test('an exhausted SessionStart budget leaves no post-pause start authority', async t => {
+test('an exhausted SessionStart budget leaves no post-pause start authority; the first prompt records the beginning instead', async t => {
   const f = await harness(t, { mutateRuntime: source => {
     const needle = 'const START_BOUNDARY_BUDGET_MS = 1000;';
     assert.equal(source.split(needle).length, 2);
@@ -293,5 +295,5 @@ test('an exhausted SessionStart budget leaves no post-pause start authority', as
   await setPaused(f.dataDir, true); await setPaused(f.dataDir, false);
   await boundedStart(f); await assert.rejects(f.state(), { code: 'ENOENT' });
   await f.run('recall'); await f.write(row('budget-exit', new Date().toISOString())); await f.run('capture');
-  assert.deepEqual(f.captures, []);
+  assert.deepEqual(f.captures.flatMap(body => body.messages.map(m => m.id)), ['budget-exit']);
 });

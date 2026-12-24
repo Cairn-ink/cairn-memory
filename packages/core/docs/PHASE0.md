@@ -2060,3 +2060,39 @@ keeps the memory pack for delivery under Addendum 55
 The local host opts in for `o200k_base` (`packaging/core-local/adapter-slot.mjs:48`).
 Its `compactBlockParts` also cuts long spans at more boundaries. The comment
 above it explains why counts still add exactly (`packaging/core-local/wire-tools.mjs:16`).
+
+## Addendum 62 — Second version of the memory mask rules (2026-12-24)
+
+`MEMORY_MASK_RULES` has two versions (`src/privacy/text.mjs`). Version 1 is
+unchanged. It takes the opening bracket before a whole date for a part of a
+phone number, so `Dentist (2026-12-30)` became `Dentist [REDACTED]`. New
+memories use version 2. It finds the phones of version 1 and leaves out every
+whole date that directly follows an opening bracket, with its time. The end of
+a range is left out too if no other digits follow it: in
+`(2026-12-24 - 23 456 789)`, 23 is the start of a phone and not a day. Of the
+digits next to such a date, seven or more in a row stay masked and fewer are
+kept. Eight digits without separators, as in `(20261224)`, and a date before an
+extension are masked as in version 1, because a phone can look the same.
+Everything else is as in version 1. A memory that was stored with `[REDACTED]`
+is not changed.
+
+**Forgetting.** A memory from before this change is known by its version 1
+spelling only, so:
+
+- a message is compared with what each version makes of it. The second version
+  does not count toward the limit of comparison work, so no message is newly
+  withheld for its length;
+- a memory that a capture extracts, or that is saved with the source kind
+  `import`, is refused if any version's spelling was forgotten;
+- what a person asks to save or correct is refused if its original or its new
+  spelling was forgotten, and not for the version 1 spelling alone. After
+  forgetting a memory because its date was masked, they can save the same
+  sentence with the date.
+
+`importMemories` compares what it did before.
+
+**Limits.** A program that has version 1 only and works with the same store does
+not find the message of a forgotten memory that has both such a date and a mask,
+and a memory that such a program forgets is hidden from its message in programs
+with version 2 only. After forgetting a masked memory, a capture with another
+date in the same words is refused, as before.

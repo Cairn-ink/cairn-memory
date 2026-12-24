@@ -237,7 +237,7 @@ test("incremental capture retains only a boolean through command-only windows an
   const state = JSON.parse(await readFile(captureCursorPath(f.data, f.sessionId), "utf8"));
   // Capture remembers only that a Stop ran; it grants no hosted authority.
   assert.equal(state.captureSeen, true);
-  assert.deepEqual(Object.keys(state).sort(), ["captureSeen", "discardUntilNewline", "generation", "offset"]);
+  assert.deepEqual(Object.keys(state).sort(), ["captureSeen", "discardUntilNewline", "generation", "hostedAccount", "offset"]);
 });
 
 test("failed frozen windows retry from their original skill-turn state and event ids", async (t) => {

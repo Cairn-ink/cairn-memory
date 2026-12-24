@@ -133,14 +133,14 @@ const durabilityRuntimeChanges = new Map([
     // A worker can release the text for a hook that could not write in time.
     previousWorkerRelease: '9f6e87b87b52e6166c17bb6652bdaf1f07864df9426db97485aac10890671e8e',
     // A record that cannot be read is left out; it no longer stops the conversation.
-    current: 'ad1067d0abf90803aa15d974f9e9d5de989e54b028dc37d605d699b44ec5e3fa',
+    current: '4b94d7fd054b5971634eaa6a2816a68a5a81ce9567d13da2f680f7c4cc8f32cd',
   }],
   ['integrations/codex/entry.mjs', {
     historical: '558a2f9f5cbed3c4e08146626708ba5ab4374e6938fa9c2e1cdc935d50580952',
     before: '0182cc90faddafeea34b8ba11a4c96805f74140117c1ee4b4ad118ca47b0d331',
     previousWaitsForDisk: '4bc207d972508f7e0ba7eea2ed69021188673d47cccfe6a375de1b8d88973ea4',
     // A capture hook hands over to its worker after 500 ms.
-    current: 'b79c4bfb9e0c9b96d052e97220084ec9f73db0cf4db5d2ea5bce3b451991b851',
+    current: 'b5345840b29ee453f5f9ccb99852b58cd76f2288bca8c967898d0bb06c001e0e',
   }],
   // Final admission needs synchronous owner-checked reads of pause metadata.
   ['integrations/client/private-state.mjs', {
@@ -151,7 +151,7 @@ const durabilityRuntimeChanges = new Map([
     // Host containers may be readable or aliased; state files remain private.
     previousReadableContainer: 'df7adad56c4a0e40d072a69f4f67ccd62ec3e9b7970327443fb114f5a4715dff',
     // Host roots resolve once per process; root-level writes refuse a non-canonical path.
-    current: '14a576ec9f24c568e15cefff540f3771ecb2b974248ef73b4cee5124c83c365e',
+    current: 'f6dd63ad9e117ad313ad064f976949d48a27177046e46ef061d07eb32a499cfa',
   }],
   // Merge portable exact-GET first-prompt authority with gate-only pause commits
   // and durable pending-marker replay; retain both parent current digests below.
@@ -177,7 +177,7 @@ const durabilityRuntimeChanges = new Map([
     // The pinned root delegates to the caller's config; guarded endpoint accessors are read live.
     previousLiveAccessors: 'ecbad7a62ca1908baf6e5e39553d82408b66cec85bb0d4d70dac998a5f6afb15',
     // A website resume at the same hosted generation also rotates the local capture generation.
-    current: 'd33a13ee4d37bbd86bc999023de0758c9cf0538d0c510a3817a81eaf659a8039',
+    current: 'd1ed599c873c4008cef5766e97d2aef9382ed0b7d8b43bc96455d9fa86fbf160',
   }],
   ['integrations/codex/installed.mjs', {
     historical: '778cfefb7f6aed93f68258c2a2ffc32de5110d2b41cd62b7ac922ae6dddf20ea',
@@ -192,7 +192,7 @@ const durabilityRuntimeChanges = new Map([
     // first turn of a program that is being checked has its boundary.
     previousSlowDisk: '2b06978c23e6367709d02b2f207e4c001a9b365b958593238a17672aa4772085',
     // Saving goes on while a program has not been checked yet; recall waits for the check.
-    current: 'bfc476e80b0dc475094b0f4298c6525767aef59eecbb66883ecd879ee5ded458',
+    current: '865dc8b8826186721a0d5c7a3eda213fc50ae3c5200b8bbea15e226bb791e8a5',
   }],
   ['integrations/codex/hosted-lifecycle.mjs', {
     historical: '8b4a8e7ea1cef5473147bfe2ea6af9548894c52f08e44a656e545fcb9fc8c496',
@@ -204,13 +204,13 @@ const durabilityRuntimeChanges = new Map([
     // Capture and recall pass their existing deadlines through every publication and request/output gate.
     previousDeadlines: '1333467801e667d2bad98080d57a2d01761a5b679a28badcea8fdb84a9d96b58',
     // Every request asks again whether saving is still allowed.
-    current: '517e0a9ec041a94d5f70f0920900238ec130b0e7180ebfd0e553e26a1152b05b',
+    current: '72958624209b584e972247d935fded5535c64a86edd8bf756d8a3f217e530871',
   }],
   // The position remembers which reader stopped, and whether Codex asked not to keep the conversation.
   ['integrations/codex/cursor.mjs', {
     historical: 'd7f19621809e89c1b0a1420c08a358f19f4c1471e3cbeadf8b2789cd672c3e8b',
     before: 'd7f19621809e89c1b0a1420c08a358f19f4c1471e3cbeadf8b2789cd672c3e8b',
-    current: '7833e9d9feb1fdb1950f0867d54bc80246f603231dcaeb249d41317a3c6b64c0',
+    current: '206cdedee7a46e262ea65c6bd064e54481dfcfeeec4b384978c751ade1ba1ef6',
   }],
   // A header that cannot be read is reported, so that the conversation is stopped until an update.
   ['integrations/codex/session-source.mjs', {
@@ -222,7 +222,7 @@ const durabilityRuntimeChanges = new Map([
   ['integrations/codex/source.mjs', {
     historical: '6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580',
     before: '6bf982b4227d6a7834c02faa74690340c72b269ccf1e9a1242358135de37b580',
-    current: '125e187180869b1f79b6d0e92a6ca1bec45969f8c667b9165ed8e9c2d864944a',
+    current: '783e7ad45cf5ff207c4d99bf6340c053ea3bbec5ca2201447fa10985496ec3a9',
   }],
 ]);
 // Capture metadata changes the contract/schema and worker, and extracts a pure
@@ -240,7 +240,7 @@ const captureRuntimeChanges = new Map([
     "integrations/client/hosted-schemas.mjs",
     {
       "historical": "fda2e6b4f6feda316300819e1a199dd25f7462b9f47e33bff950c3c4f95ba8ce",
-      "current": "18613252e07d4ccd2c5341bdb585ae9582d42cb285d43181ba736cafc91a543c"
+      "current": "df86bef894d51afdd0da093777baf7f0454a775b308c5e34df3e99bd9d7057c2"
     }
   ],
   // Reuse the durability object's historical/before/current pins: one worker,
@@ -252,8 +252,22 @@ const captureRuntimeChanges = new Map([
       "historical": null,
       "current": "002acf215bd6b79b3e4ace3e9d181a89dbf8efc48093a6e980c8417df64b9401"
     }
-  ]
+  ],
+  // macOS support: which Codex runs a hook, and the count for status.
+  ['integrations/codex/running-host-darwin.mjs', { historical: null,
+    current: 'fc0a2251e644a6a57634c03daa3b3b6fa2ee18e07e6dc5962d304238967dfd92' }],
+  ['integrations/codex/unclear-runs.mjs', { historical: null,
+    current: '8ce8cff62dea16633d9bc524d78fcb99c420efdd21112c9be3376d520516d9a3' }],
+  // Compact recall and a pause for each account: two files shared with the Claude plugin, and how Codex shows the result.
+  ['integrations/client/account.mjs', { historical: null,
+    current: '5533ddefc104cac4d98ceae1b021860d27feabdde2a5c2d950a25bd74185f3a3' }],
+  ['integrations/client/context-read.mjs', { historical: null,
+    current: '04c7ecff98dc5ba15e7d4db46ba04ab59582598cf3ca71c29fd825d05cc5a86b' }],
+  ['integrations/codex/context.mjs', { historical: 'e3bb925f6f3d5ad81414ace302bf7f6cc16d235a785a0c68e39703809f992a1a',
+    current: 'db0d293ec98a258c4d45c6df935f77bb9071becb048fae1f3fea71424a72a5ff' }],
 ]);
+// The pinned old tree does not have these modules. Every current generation must.
+const addedRuntimeModules = [...captureRuntimeChanges].filter(([, pins]) => pins.historical === null).map(([path]) => path);
 const captureSourceModule = 'integrations/client/source-time.mjs';
 const historicalCaptureManifestHash = "3f03f7e0f15e3f4b482b383e2a8b01c5c51ce2903c22f2983d5f3da42b41b1dd";
 const hostedRuntimeExceptions = [...new Set([
@@ -322,7 +336,7 @@ for (const version of ['0.160.1', '0.161.0', '0.162.0', '0.163.0', '0.164.0', '0
 }
 assert.deepEqual([...mappedFingerprints.keys()], historicalFormats);
 // The last entry is no measured format. It is the digest of the rule that says which fields are read.
-const READ_RULE = '20762e4170dde4b3a07fb17890102fd4642f1334898f460e8cb1cf3aa2da4e90';
+const READ_RULE = '34d1e4786c2c1119f8a7f5ba135171fa0567844edaa3cd0746e0f69d7e77235d';
 assert.deepEqual(KNOWN_FORMATS, [...derivedFormats, READ_RULE]);
 const expectedPolicy = oracleHash([...derivedFormats, READ_RULE]);
 const qualificationVerdictPath = /^\.codex\/cairn\/qualification\/[a-f0-9]{64}\.json$/u;
@@ -338,10 +352,12 @@ function normalizeFile(name, bytes, home, { historical = false } = {}) {
   let text = verdict ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) : bytes.toString();
   if (runtimeManifest && historical && !Object.hasOwn(JSON.parse(text).files, captureSourceModule)) {
     assert.equal(sha256(bytes), historicalCaptureManifestHash, 'Only the pinned historical manifest lacks the calendar helper');
-    const next = '    "integrations/client/state-lock.mjs":';
-    assert.equal(text.split(next).length, 2);
-    text = text.replace(next, '    ' + JSON.stringify(captureSourceModule) + ': ' +
-      JSON.stringify(captureRuntimeChanges.get(captureSourceModule).current) + ',\n' + next);
+    for (const added of addedRuntimeModules) {
+      const next = '    ' + JSON.stringify(Object.keys(JSON.parse(text).files).find(path => path > added)) + ':';
+      assert.equal(text.split(next).length, 2);
+      text = text.replace(next, '    ' + JSON.stringify(added) + ': ' +
+        JSON.stringify(captureRuntimeChanges.get(added).current) + ',\n' + next);
+    }
   }
   const parsed = JSON.parse(text), translatedValues = new Map();
   if (verdict) {
@@ -429,9 +445,11 @@ function fileInventory(entries, normalize, home, { historical = false } = {}) {
     const generation = generationPath.exec(name);
     if (generation?.[2] !== '/manifest.json' || Object.hasOwn(JSON.parse(bytes).files, captureSourceModule)) continue;
     assert.equal(sha256(bytes), historicalCaptureManifestHash, 'Only the pinned historical inventory lacks the calendar helper');
-    const leaf = name.slice(0, -'manifest.json'.length) + captureSourceModule;
-    assert.ok(!entries.some(([path]) => path === leaf), 'Historical helper must be absent before its explicit classification');
-    entries.push([leaf, packagedHostedRuntime.get(captureSourceModule)]);
+    for (const added of addedRuntimeModules) {
+      const leaf = name.slice(0, -'manifest.json'.length) + added;
+      assert.ok(!entries.some(([path]) => path === leaf), 'Historical helper must be absent before its explicit classification');
+      entries.push([leaf, packagedHostedRuntime.get(added)]);
+    }
   }
   for (let [name, bytes] of entries) {
     const generation = generationPath.exec(name);
@@ -560,16 +578,16 @@ test('L06 version normalization preserves unrelated bytes and complete runtime g
     normalized('Cairn.ink Memory setup 0.5.3\nunrelated 0.5.3', home));
 });
 test('L06 hosted runtime exceptions require packaged bytes and preserve all other comparisons', async () => {
-  // Eight unpinned modules + recall (1) + durability (10) + capture (4),
-  // less the shared worker (1): twenty-two unique runtime exceptions. Merging
+  // Eight unpinned modules + recall (1) + durability (10) + capture (4) + macOS (2) + recall (3),
+  // less the shared worker (1): twenty-seven unique runtime exceptions. Merging
   // synchronous metadata reads and pending replay changes pins, not membership.
-  assert.equal(hostedRuntimeExceptions.length, 22);
+  assert.equal(hostedRuntimeExceptions.length, 27);
   // Atomic output moved entry to whole-file pins; root replay and cancellable
   // admission add worker/state-lock. Immutable historical/before pins remain.
   assert.equal(recallRuntimeChanges.size, 1);
   assert.equal(durabilityRuntimeChanges.size, 10);
   // The worker belongs to both behaviors but shares one exact pin object.
-  assert.equal(captureRuntimeChanges.size, 4);
+  assert.equal(captureRuntimeChanges.size, 9);
   // Capture-stop diagnostics add installed-state; worker is already pinned.
   assert.equal(new Set(hostedRuntimeExceptions).size, hostedRuntimeExceptions.length);
   const home = '/synthetic/.codex';

@@ -369,7 +369,12 @@ async function qualifyArmedRepairAndReattach(baseline, candidate, testClients) {
   const paused = message('en', 'local_capture_codex_changed').split('\n').flatMap(wrapLine).join('\n') + '\n';
   assert.deepEqual(expected.flatMap((output, index) => output.includes(checkFailed) ? [index + 1] : []), [3]);
   expected[2] = expected[2].replace(checkFailed, paused);
-  assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_privacy'), 'candidate'), expected);
+  // The current engine has no size limit, so the candidate leaves out the sentence about it.
+  // Pin where 0.6.11 printed that sentence. Everything else must stay the same.
+  const cap = /(?<=local capture: [a-z]+ \([a-z_]+\)\.)\s+Raw\s+cap:\s+200,000,000\s+bytes\./gu;
+  assert.deepEqual(expected.map(output => output.match(cap)?.length ?? 0), [0, 2, 2, 2, 2, 2, 2, 2]);
+  assert.deepEqual(withoutDisclosure(results[1], message('en', 'local_privacy'), 'candidate'),
+    expected.map(output => output.replace(cap, '')));
   console.log('Published and upgraded armed repair match output and exits for dry run, healthy repair, Codex format change, missing hooks and a damaged generation. Native commands, unrelated settings, and bindings were verified for both clients.');
   console.log('After complete detach, installed setup reattached both clients to the same inode and activation receipt. Capture archived a new turn and the daemon served the retained Memory. The retired source stayed a tombstone.');
 }

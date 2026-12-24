@@ -19,14 +19,16 @@ if (!binaryArg || !outArg) throw new Error('invalid_probe');
 const binary=resolve(binaryArg),out=resolve(outArg);
 await mkdir(out,{mode:0o700}); // refuse reuse, symlinks and accidental adoption
 const info=await lstat(out);
-if (!info.isDirectory() || (info.mode&0o777)!==0o700 || info.uid!==process.getuid()) throw new Error('unsafe_output');
+const windows=process.platform==='win32';
+if (!info.isDirectory() || (!windows && ((info.mode&0o777)!==0o700 || info.uid!==process.getuid()))) throw new Error('unsafe_output');
 const home=join(out,'home');await mkdir(home,{mode:0o700});
-const env={HOME:home,CODEX_HOME:home,PATH:'/usr/bin:/bin',LANG:'C.UTF-8'};
+const {SystemRoot,TEMP}=process.env;
+const env=windows ? {SystemRoot,TEMP,USERPROFILE:home,CODEX_HOME:home,PATH:join(SystemRoot,'System32')} : {HOME:home,CODEX_HOME:home,PATH:'/usr/bin:/bin',LANG:'C.UTF-8'};
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const save=(name,value)=>writeFile(join(out,name),JSON.stringify(value,null,2)+'\n',{mode:0o600,flag:'wx'});
 async function run(args) {
   return new Promise((resolveResult,reject)=>{
-    const child=spawn(binary,args,{cwd:home,env,stdio:['ignore','pipe','ignore']});
+    const child=spawn(binary,args,{cwd:home,env,windowsHide:true,stdio:['ignore','pipe','ignore']});
     let text='';const timer=setTimeout(()=>child.kill('SIGKILL'),30000);
     child.stdout.on('data',chunk=>{text+=chunk;if(text.length>65536)child.kill('SIGKILL');});
     child.on('error',reject);child.on('close',code=>{clearTimeout(timer);resolveResult({code,text});});
@@ -75,7 +77,8 @@ const wanted=new Set(['session-start','user-prompt-submit','stop','pre-compact']
 const optional=new Set(['stop.command.output','pre-compact.command.output']);
 const conflicts=new Set();
 const schemas={};let offset=0;
-const start=Buffer.from('{\n  "$schema"');
+// The Windows programs hold the same texts with the line ends of Windows.
+const start=['{\r\n  "$schema"','{\n  "$schema"'].map(text=>Buffer.from(text)).find(text=>bytes.includes(text))??'no schema';
 while((offset=bytes.indexOf(start,offset))!==-1) {
   const begin=offset;let depth=0,string=false,escaped=false;
   for(;offset<Math.min(bytes.length,begin+262144);offset++) {
