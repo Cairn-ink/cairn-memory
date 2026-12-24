@@ -27,30 +27,29 @@ Installing the local memory engine…
 ✓ Codex connected to local memory (cairn-local)
 Claude Code local capture: on by default. Conversation text from this tool's
   sessions on this computer is saved as plaintext Raw in the local store,
-  without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting
-  or correcting a memory hides the messages recorded within 30 minutes of its
-  save time, and in some cases the whole conversation; this can include
-  unrelated text and miss other conversations about the same subject. To remove
-  one, use raw list, then raw delete <conversation-id> (preview); add --yes to
-  delete. Turn off with setup --local --no-capture or config --local-capture
-  off. If you chose off on first install, turn it on with setup --local
-  --capture. Otherwise, before upgrading, you can turn capture back on with
-  config --local-capture on. After upgrading, you cannot turn it back on.
-Claude Code local capture: on (on). Raw cap: 200,000,000 bytes.
-Codex local capture: on by default. Conversation text from this tool's sessions
-  on this computer is saved as plaintext Raw in the local store, without a key
-  or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a
-  memory hides the messages recorded within 30 minutes of its save time, and in
-  some cases the whole conversation; this can include unrelated text and miss
-  other conversations about the same subject. To remove one, use raw list, then
-  raw delete <conversation-id> (preview); add --yes to delete. Turn off with
-  setup --local --no-capture or config --local-capture off. If you chose off on
-  first install, turn it on with setup --local --capture. Otherwise, before
+  without a key or model calls. Forgetting or correcting a memory hides the
+  messages recorded within 30 minutes of its save time, and in some cases the
+  whole conversation; this can include unrelated text and miss other
+  conversations about the same subject. To remove one, use raw list, then raw
+  delete <conversation-id> (preview); add --yes to delete. Turn off with setup
+  --local --no-capture or config --local-capture off. If you chose off on first
+  install, turn it on with setup --local --capture. Otherwise, before
   upgrading, you can turn capture back on with config --local-capture on. After
   upgrading, you cannot turn it back on.
+Claude Code local capture: on (on).
+Codex local capture: on by default. Conversation text from this tool's sessions
+  on this computer is saved as plaintext Raw in the local store, without a key
+  or model calls. Forgetting or correcting a memory hides the messages recorded
+  within 30 minutes of its save time, and in some cases the whole conversation;
+  this can include unrelated text and miss other conversations about the same
+  subject. To remove one, use raw list, then raw delete <conversation-id>
+  (preview); add --yes to delete. Turn off with setup --local --no-capture or
+  config --local-capture off. If you chose off on first install, turn it on
+  with setup --local --capture. Otherwise, before upgrading, you can turn
+  capture back on with config --local-capture on. After upgrading, you cannot
+  turn it back on.
 Codex: approve the new entries in /hooks.
-Codex local capture: blocked (qualification_required). Raw cap: 200,000,000
-  bytes.
+Codex local capture: blocked (qualification_required).
 Codex: approve the new entries in /hooks.
 Codex format qualification: pending (qualification_pending).
 Codex capture waits for format qualification. After a Codex update, capture

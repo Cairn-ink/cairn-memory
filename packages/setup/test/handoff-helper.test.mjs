@@ -73,7 +73,7 @@ async function fixture(t, { fallback = false } = {}) {
     }
     const thread = headers['x-cairn-handoff'];
     assert.match(thread, /^[a-f0-9]{64}$/);
-    calls.push({ name, args, thread });
+    calls.push({ name, args, thread, source: headers['x-cairn-handoff-client'] });
     if (name === 'handoff_agents') return rpc({ structuredContent: { agents: ['dot'], owner: accounts.get(headers.authorization) } });
     let row = items.get(args.id);
     if (name === 'handoff_send') {
@@ -362,4 +362,154 @@ test('first Claude background send returns a usable task handle only in the orig
   assert.equal((await call('A', 'handoff_cancel', handle)).structuredContent.status, 'cancelled');
   assert.deepEqual(f.calls.at(-1).args, { id: pending.id });
   assert.equal((await call('A', 'handoff_get', { id: pending.id })).structuredContent.status, 'cancelled');
+});
+
+test('only sends carry a host hint, independent of the opaque route and model arguments', async t => {
+  const f = await fixture(t);
+  assert.ok((await f.setup()).ready);
+  const { result } = await f.frame('codex', 'tools/list', {});
+  const send = result.tools.find(tool => tool.name === 'handoff_send');
+  assert.deepEqual(send.annotations, { readOnlyHint: false, destructiveHint: true, openWorldHint: false });
+  assert.deepEqual(Object.keys(send.inputSchema.properties), ['to', 'body', 'request_id']);
+  const before = f.calls.length;
+  assert.ok((await f.tool('codex', { threadId: 'A' }, 'handoff_send', { ...request, client: 'claude' })).isError);
+  assert.equal(f.calls.length, before);
+  const task = await f.tool('codex', { threadId: 'A' }, 'handoff_send', request);
+  await f.hook('claude', 'A', 'PreToolUse', 'test-send');
+  await f.tool('claude', { 'claudecode/toolUseId': 'test-send' }, 'handoff_send', request);
+  await f.tool('codex', { threadId: 'A' }, 'handoff_get', { id: task.structuredContent.id });
+  const [codex, claude, lookup] = f.calls.slice(before);
+  assert.equal(codex.source, 'codex');
+  assert.equal(claude.source, 'claude-code');
+  assert.notEqual(codex.thread, claude.thread);
+  assert.equal(lookup.thread, codex.thread);
+  assert.equal(lookup.source, undefined);
+  assert.equal(f.calls.filter(c => c.name !== 'handoff_send').every(c => !c.source), true);
+});
+
+test('Codex checks delayed answers with backoff, then recovers a half-hour reply on resume', async t => {
+  const f = await fixture(t);
+  assert.ok((await f.setup()).ready);
+  const task = (await f.tool('codex', { threadId: 'A' }, 'handoff_send', request)).structuredContent;
+  // Simulate time in the isolated hook process. Only the task id reaches the
+  // notice, even when a real host would queue it until the next prompt.
+  const script = `
+    import assert from 'node:assert/strict';
+    import { hook } from ${JSON.stringify(new URL('./server.mjs', pathToFileURL(main)).href)};
+    const task = ${JSON.stringify(task)};
+    let clock = Date.now(), start, due, checks;
+    Date.now = () => clock;
+    globalThis.fetch = async (_, init) => {
+      const call = JSON.parse(init.body).params;
+      assert.equal(call.name, 'handoff_get');
+      assert.equal(call.arguments.id, task.id);
+      checks++;
+      const status = clock - start >= due ? 'replied' : 'read';
+      return Response.json({ id: 1, result: { structuredContent: { ...task, status, reply: 'synthetic private answer' } } });
+    };
+    const post = { hook_event_name: 'PostToolUse', session_id: 'A',
+      tool_name: 'mcp__cairn_handoff__handoff_send', tool_input: { request_id: ${JSON.stringify(request.request_id)} } };
+    for (due of [60_000, 282_000, 300_000, 1_800_000]) {
+      start = clock;
+      checks = 0;
+      const notice = await hook('codex', 'PostToolUse', post, async ms => { clock += ms; });
+      assert.ok(checks > 0 && checks <= 12);
+      assert.ok(clock - start <= 360_000);
+      if (due < 1_800_000) {
+        assert.ok(clock - start >= due);
+        assert.ok(notice.hookSpecificOutput.additionalContext.includes(task.id));
+        assert.doesNotMatch(JSON.stringify(notice), /synthetic private answer/);
+      } else {
+        assert.equal(notice, undefined);
+        clock = start + due;
+        const resumed = await hook('codex', 'UserPromptSubmit', { hook_event_name: 'UserPromptSubmit', session_id: 'A' });
+        assert.ok(resumed.hookSpecificOutput.additionalContext.includes(task.id));
+      }
+    }
+  `;
+  await f.run(['--input-type=module', '-e', script], []);
+});
+
+test('resume looks past a slow task, rotates a bounded batch and only acknowledges explicit retrieval', async t => {
+  const f = await fixture(t);
+  assert.ok((await f.setup()).ready);
+  const ids = [];
+  for (const n of [1, 2, 3, 4]) {
+    const sent = await f.tool('codex', { threadId: 'A' }, 'handoff_send', { ...request, request_id: 'handoff-' + n });
+    ids.push(sent.structuredContent.id);
+  }
+  f.finish(ids[3], 'private fourth answer');
+  f.finish(ids[1], 'private second answer');
+  const before = f.calls.length;
+  assert.deepEqual(await f.hook('codex', 'B', 'UserPromptSubmit'), []);
+  assert.equal(f.calls.length, before);
+  const [first] = await f.hook('codex', 'A', 'UserPromptSubmit');
+  assert.deepEqual(f.calls.slice(before).map(c => c.args.id), ids.slice(0, 3));
+  assert.ok(first.hookSpecificOutput.additionalContext.includes(ids[1]));
+  assert.doesNotMatch(JSON.stringify(first), /private/);
+  const [resume] = await f.hook('codex', 'A', 'UserPromptSubmit');
+  assert.equal(f.calls[before + 3].args.id, ids[3]);
+  assert.ok(resume.hookSpecificOutput.additionalContext.includes(ids[3]));
+  for (const id of [ids[1], ids[3]]) {
+    const got = await f.tool('codex', { threadId: 'A' }, 'handoff_get', { id });
+    assert.equal(got.structuredContent.status, 'replied');
+  }
+  assert.deepEqual(await f.hook('codex', 'A', 'UserPromptSubmit'), []);
+  assert.ok(f.calls.every(c => c.name.startsWith('handoff_')));
+});
+
+test('handoff upgrades keep other hooks at their original positions', async t => {
+  const { writeFile } = await import('node:fs/promises');
+  const { installHandoff, showHandoffStatus } = await import(new URL('../handoff-install.mjs', pathToFileURL(main)));
+  const { translator } = await import(new URL('../messages.mjs', pathToFileURL(main)));
+  const { path: home } = createTestWorkspace(t, { prefix: 'handoff-positions-' });
+  const ctx = { home, env: {}, clients: ['codex', 'claude'], authorize: async () => {} };
+  await installHandoff(ctx);
+  const expected = new Map();
+  for (const path of [join(home, '.codex', 'hooks.json'), join(home, '.claude', 'settings.json')]) {
+    const { hooks } = JSON.parse(readFileSync(path, 'utf8'));
+    const sibling = { type: 'command', command: 'synthetic-user-hook' };
+    const empty = { hooks: [] };
+    const memory = { hooks: [{ type: 'command', command: 'synthetic-memory-hook' }] };
+    const [prompt] = hooks.UserPromptSubmit;
+    const [post] = hooks.PostToolUse;
+    hooks.UserPromptSubmit = [empty, prompt, memory];
+    hooks.PostToolUse = [memory, { ...post, hooks: [sibling, ...post.hooks, sibling] }, memory];
+    // A customized group must never lend its matcher to our managed hook.
+    if (hooks.PreToolUse) {
+      const [before] = hooks.PreToolUse;
+      const other = { matcher: 'other', hooks: [sibling] };
+      hooks.PreToolUse = [other, before, other];
+    }
+    expected.set(path, { hooks: structuredClone(hooks) });
+    if (hooks.PreToolUse) {
+      const [other, before] = hooks.PreToolUse;
+      hooks.PreToolUse = [{ ...other, hooks: [sibling, ...before.hooks, sibling] }];
+    }
+    post.hooks[0].timeout = 1;
+    hooks.UserPromptSubmit.push(prompt);
+    hooks.PostToolUse.push(post);
+    await writeFile(path, JSON.stringify({ hooks }));
+  }
+  await installHandoff(ctx);
+  const read = path => readFileSync(path, 'utf8');
+  for (const [path, value] of expected) assert.deepEqual(JSON.parse(read(path)), value);
+  const snapshots = [...expected.keys()].map(read);
+  await installHandoff(ctx);
+  assert.deepEqual([...expected.keys()].map(read), snapshots);
+  const report = [];
+  await showHandoffStatus({ ...ctx, saved: () => true, t: translator('en'), write: text => report.push(text) });
+  assert.equal(report.length, 2);
+  for (const line of report) assert.match(line, /configured locally/);
+});
+
+test('setup gives a plain-language first question and runnable handoff repair command', async () => {
+  const { translator } = await import(new URL('../messages.mjs', pathToFileURL(main)));
+  for (const [lang, question] of [['zh', 'Cairn 可以交辦給誰？'], ['en', 'Who can I send a task to through Cairn?']]) {
+    const t = key => translator(lang)(key, { client: 'Codex' });
+    assert.ok(t('handoff_ready').includes(question));
+    assert.doesNotMatch(t('handoff_ready'), /room_send|handoff_/);
+    for (const key of ['handoff_missing', 'handoff_check', 'handoff_option'])
+      assert.ok(t(key).includes('npx @cairn-ink/memory@latest setup --cloud --handoff'), key);
+  }
 });

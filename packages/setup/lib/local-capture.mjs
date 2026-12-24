@@ -8,6 +8,8 @@ import { link, mkdir, mkdtemp, open, rename, lstat, readdir, rm, rmdir, unlink }
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { boundedJSON, canonicalPath, executableFor, ownedDirectory, localFilesystemError, validPath, engineIdPattern, pidIsDead } from './local-descriptor.mjs';
+import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
+import { countReplaced } from '../runtime/integrations/codex/running-host-darwin.mjs';
 import { SetupError } from './errors.mjs';
 
 export const RAW_CAP = 200000000;
@@ -123,6 +125,9 @@ export async function engineChild(node, args, { env = process.env, onChild = asy
 }
 const engineRoot = (root, receipt) => dirname(dirname(executableFor(root, receipt.engineId)));
 const cli = (root, receipt) => join(engineRoot(root, receipt), 'integrations/client/raw/local-setup-cli.mjs');
+// An engine from an earlier setup finds the running Codex through /proc only: on macOS its hooks save nothing.
+export const codexUnsupported = async (engine, client, { platform = process.platform }) => client === 'codex' && platform === 'darwin' &&
+  !await exists(join(engine, 'integrations/codex/running-host-darwin.mjs'));
 async function invoke(root, receipt, args, context) {
   return engineChild(receipt.node, [cli(root, receipt), ...args], context);
 }
@@ -130,7 +135,6 @@ async function invoke(root, receipt, args, context) {
 // know fewer formats, and the current engine ignores its verdicts.
 const CODEX_FORMATS = new URL('../runtime/integrations/codex/qualification.mjs', import.meta.url).href;
 export async function codexCaptureNeedsQualification(root, context, { requireQualified = false } = {}) {
-  if ((context.platform ?? process.platform) !== 'linux') return false;
   const receipt = (await captureSettings(root)).clients.codex;
   if (!receipt?.enabled || receipt.retry) return false;
   const packageRoot = engineRoot(root, receipt);
@@ -172,7 +176,7 @@ export async function captureNotInstalled(root, clients, context) {
   const receipts = (await captureSettings(root)).clients;
   for (const client of clients) {
     const receipt = receipts[client];
-    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    if (!receipt?.enabled || receipt.retry) continue;
     const record = await legacyCaptureRecord(root, client).catch(() => null);
     if (record === undefined || record && record.phase !== 'active') return true;
   }
@@ -224,7 +228,6 @@ export async function activeCodexQualification(node, config, context) {
 // An upgrade also ends the previous engine's verdicts. Check Codex again, and
 // report it only when Codex conversations cannot be saved.
 export async function checkUpgradedCodex(root, context) {
-  if ((context.platform ?? process.platform) !== 'linux') return;
   const receipt = (await captureSettings(root)).clients.codex;
   if (!receipt?.enabled || receipt.retry) return;
   const qualification = await activeCodexQualification(receipt.node, join(root, 'capture-support/codex/installation.json'), context);
@@ -236,7 +239,7 @@ export async function noteUnsavedConversations(root, context) {
   const { clients } = await captureSettings(root), unsaved = [];
   for (const client of ['claude', 'codex']) {
     const receipt = clients[client];
-    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    if (!receipt?.enabled || receipt.retry) continue;
     const record = await boundedJSON(join(root, 'capture', client, 'installation.json'), 65536, { privateFile: true }).catch(() => null);
     let stopped = record?.phase === 'disabled';
     if (!stopped && client === 'codex') {
@@ -367,7 +370,8 @@ export async function clearPositions(state) {
   for (const name of ['sessions', 'starts']) {
     const directory = join(state, name);
     if (!await ownedDirectory(directory, { missing: true })) continue;
-    for (const entry of await readdir(directory)) if (!entry.endsWith('.lock')) await unlink(join(directory, entry));
+    // What Codex said must not be kept stays out for good.
+    for (const entry of await readdir(directory)) if (!/\.(?:lock|refused)$/u.test(entry)) await unlink(join(directory, entry));
   }
 }
 
@@ -433,8 +437,7 @@ export async function captureReady(root, clients, context, { handoffOnly = false
     const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)],
       { ...context, timeout: 10000 });
     if (outcome.status !== (receipt.currentOnly ? 'prepared' : 'active')) return false;
-    if (!handoffOnly && client === 'codex' &&
-        (process.platform !== 'linux' || outcome.qualification?.status !== 'qualified')) return false;
+    if (!handoffOnly && client === 'codex' && outcome.qualification?.status !== 'qualified') return false;
   }
   return true;
 }
@@ -542,12 +545,14 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (enable) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
-    if (receipt.currentOnly && outcome.status === 'prepared' && (client !== 'codex' ||
-        process.platform === 'linux' && outcome.qualification?.status === 'qualified')) {
+    if (receipt.currentOnly && outcome.status === 'prepared' &&
+        (client !== 'codex' || outcome.qualification?.status === 'qualified')) {
       outcomes.push({ client, requested: true, prepared: true, state: 'prepared', qualification: outcome.qualification });
       continue;
     }
-    const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
+    const summary = showCapture(client, outcome, { ...context, previousEngine: !fresh && !descriptor?.migration?.cutover,
+      unsupported: await codexUnsupported(engineRoot(root, receipt), client, context) },
+      await captureSkippedOverLimitRecords(root, client));
     outcomes.push({ client, requested: enable,
       cannotPrepare: currentOnly && record?.phase === 'disabled',
       offerCapture: kept ? currentOnly ? 'setup' : 'config' : undefined, prepared: outcome.status === 'prepared', ...summary });
@@ -624,8 +629,9 @@ export async function captureSkippedOverLimitRecords(root, client) {
   return Math.min(total, Number.MAX_SAFE_INTEGER);
 }
 
-export function showCapture(client, outcome, { write, t, requireActiveCapture, advice, platform = process.platform }, skippedOverLimitRecords = 0) {
-  const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
+// Only the previous engine has a size limit.
+export function showCapture(client, outcome, { write, t, requireActiveCapture, advice, previousEngine, unsupported }, skippedOverLimitRecords = 0) {
+  const macCodex = unsupported && outcome.status !== 'disabled';
   if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
   // A retained older runtime may omit the DTO. Keep capture status waiting
   // rather than infer a qualified host or inspect its private cache ourselves.
@@ -637,7 +643,8 @@ export function showCapture(client, outcome, { write, t, requireActiveCapture, a
     'invalid_input','declined','source_refused','event_refused','unsafe_path','store_invalid','authority_bound','authority_changed','qualification_required','runtime_unavailable','busy','cancelled','child_unavailable','unexpected_failure']);
   const reason = waiting ? 'qualification_required' : state === 'blocked' ? (allowedReasons.has(outcome.reason) ? outcome.reason : outcome.status === 'prepared' ? 'prepared' : outcome.status === 'busy' ? 'busy' : outcome.status === 'declined' ? 'declined' : 'not_installed') : state;
   const suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
-  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
+  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason,
+    cap: previousEngine ? t('local_capture_previous_cap') : '' }) + suffix);
   if (client === 'codex' && state !== 'off') {
     const advise = advice ? line => advice.push(line) : write;
     if (!requireActiveCapture && macCodex) advise(t('local_capture_codex_macos'));
@@ -705,7 +712,8 @@ export async function currentSavingStatus(root, client, { t, write }) {
   }
 }
 
-export async function captureStatus(root, client, context) {
+export async function captureStatus(root, client, { previousEngine = true, ...rest }) {
+  const context = { ...rest, previousEngine };
   const receipt = (await captureSettings(root)).clients[client];
   if (!receipt || receipt.placeholder) return; // 0.6.5 descriptors retain their established status shape.
   const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
@@ -715,6 +723,15 @@ export async function captureStatus(root, client, context) {
     return;
   }
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
-  showCapture(client, outcome, context, skippedOverLimitRecords);
+  const unsupported = await codexUnsupported(engineRoot(root, receipt), client, context);
+  showCapture(client, outcome, { ...context, unsupported }, skippedOverLimitRecords);
+  if (client === 'codex') await showUnsavedCodex(root, { ...context, unsupported });
+}
+// The conversations that the hooks have left out, and the open programs for which they save nothing. Both local engines count in one folder.
+export async function showUnsavedCodex(root, { write, t, unsupported, platform = process.platform }) {
+  const unclear = await countUnclearRuns(join(root, 'capture', 'codex'));
+  if (unclear) write(t('codex_unclear_runs', { count: unclear }));
+  const replaced = platform === 'darwin' && !unsupported && await countReplaced();
+  if (replaced) write(t('codex_replaced', { count: replaced }));
 }
 export async function retainedCapture(root) { return Object.values((await captureSettings(root)).clients).some(entry => !entry.placeholder); }

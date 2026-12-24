@@ -1055,11 +1055,6 @@
     "reason": "Schema-evidence JSON and generated schema program files, not SQLite storage."
   },
   {
-    "path": "integrations/codex/source.mjs",
-    "source": "import { open } from 'node:fs/promises'",
-    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
-  },
-  {
     "path": "integrations/codex/tripwire.mjs",
     "source": "import { lstat, readFile, readlink, symlink, unlink } from 'node:fs/promises'",
     "reason": "Hook configuration and runtime ownership evidence, not SQLite storage."
@@ -1915,26 +1910,6 @@
     "reason": "Private runtime directory only: opendir lists that one directory for crash-temp cleanup, and unlink removes only this identity's matched endpoint temps. No DB, WAL or SHM path is opened."
   },
   {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "import { constants } from 'node:fs'",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "import { open, lstat } from 'node:fs/promises'",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "const handle = await open(prefix, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
     "path": "integrations/openclaw/src/setup.mjs",
     "source": "import { mkdir, rmdir, unlink, lstat } from \"node:fs/promises\"",
     "reason": "Local setup inspects its private credential directory and removes only its newly created secret or empty directory on rollback; secret file I/O uses the OpenClaw SDK and never a database path."
@@ -2189,31 +2164,31 @@
     "source": "import { realpathSync } from 'node:fs'",
     "reason": "Canonical path resolution for the validated private parent directory uses filesystem metadata."
   },
-    {
-      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
-      "source": "import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from \"node:fs\"",
-      "reason": "Stages and publishes backups inside the private offline backup directory."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
-      "source": "return { status: \"ready\", text: readFileSync(proofPath, \"utf8\") };",
-      "reason": "Reads the bounded, private JSON proof for verification."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
-      "source": "writeFileSync(path, JSON.stringify(proof) + \"\\n\", { mode: 0o600, flag: \"wx\", flush: true });",
-      "reason": "Exclusively writes and flushes the private JSON proof in the backup stage."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/schema/open.mjs",
-      "source": "import { chmodSync, realpathSync, statSync } from \"node:fs\"",
-      "reason": "Provides path and identity metadata and sets the mode of newly initialized stores."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/schema/upgrade.mjs",
-      "source": "import { chmodSync, realpathSync } from \"node:fs\"",
-      "reason": "Resolves the source path and applies the private mode to the staging copy."
-    },
+  {
+    "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+    "source": "import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from \"node:fs\"",
+    "reason": "Stages and publishes backups inside the private offline backup directory."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+    "source": "return { status: \"ready\", text: readFileSync(proofPath, \"utf8\") };",
+    "reason": "Reads the bounded, private JSON proof for verification."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+    "source": "writeFileSync(path, JSON.stringify(proof) + \"\\n\", { mode: 0o600, flag: \"wx\", flush: true });",
+    "reason": "Exclusively writes and flushes the private JSON proof in the backup stage."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/schema/open.mjs",
+    "source": "import { chmodSync, realpathSync, statSync } from \"node:fs\"",
+    "reason": "Provides path and identity metadata and sets the mode of newly initialized stores."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/schema/upgrade.mjs",
+    "source": "import { chmodSync, realpathSync } from \"node:fs\"",
+    "reason": "Resolves the source path and applies the private mode to the staging copy."
+  },
   {
     "path": "packages/adapter-sqlite/src/uow.mjs",
     "source": "import { realpathSync, statSync } from \"node:fs\"",
@@ -2268,5 +2243,45 @@
     "path": "plugins/cairn-memory/lib/capture-due.mjs",
     "source": "import { mkdir, readdir, rmdir, stat } from \"node:fs/promises\"",
     "reason": "Creates, lists, dates and removes the empty record directories of due turns under the plugin data directory, and reads the size of the conversation file; no call opens a file, returns a file descriptor or takes a database path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "import { constants } from \"node:fs\"",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "import { open } from \"node:fs/promises\"",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "const file = await open(leftOutPath(path),",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "const file = await open(list, constants.O_RDONLY | constants.O_NOFOLLOW);",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/source.mjs",
+    "source": "import { open, lstat } from 'node:fs/promises'",
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
+  },
+  {
+    "path": "integrations/codex/running-host-darwin.mjs",
+    "source": "import { stat } from 'node:fs/promises'",
+    "reason": "Compares the device and inode of the running Codex program with the file at its path; stat only, nothing is opened."
+  },
+  {
+    "path": "integrations/codex/source.mjs",
+    "source": "const handle = await open(prefix, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);",
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
+  },
+  {
+    "path": "integrations/codex/source.mjs",
+    "source": "file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);",
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
   }
 ]

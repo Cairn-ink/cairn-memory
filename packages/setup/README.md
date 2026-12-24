@@ -11,7 +11,7 @@ Requires Node ≥22.16 and the selected CLI on PATH. The installer itself has no
 runtime dependencies.
 Known issue: on Node.js 24.22.3, whose built-in SQLite is 3.54, some searches run slower, so recall can return fewer results when you have a lot of saved memory. Your saved data isn't affected. Node.js 22, or Node.js 24 up to 24.22.2, works as before. Setup uses the Node.js that ran it, so run setup again after you switch versions.
 
-This README describes **installer 0.8.0** (2026-12-26); what changed in each release is in the [changelog](../../CHANGELOG.md). Claude Code can
+This README describes **installer 0.8.1** (2026-12-29); what changed in each release is in the [changelog](../../CHANGELOG.md). Claude Code can
 recover a session if its start hook is cancelled or times out during a
 permission check. The bundled local engine records interrupted starts
 separately and preserves completed start records during recovery. When this
@@ -20,10 +20,14 @@ attempt recorded by installer 0.6.10. When capture stays enabled, rerunning
 setup keeps the existing hooks on their pinned engine.
 New saves are usually searchable
 within about 10 seconds, and Claude Code runs started by scripts or the Agent SDK
-are no longer saved. Claude Code automatic saving works
-on macOS. Codex automatic saving on macOS isn't supported yet; the memory tools
-work. To set up only Claude Code, run
-`npx @cairn-ink/memory@latest setup --local --client claude`. Automatic saving works
+are no longer saved. Automatic saving works on macOS for Claude Code and Codex,
+the Codex command-line tool from npm or Homebrew and the one inside the VS Code
+extension. Setup itself looks for the command-line tool, so the extension alone is
+not enough. The Codex inside the ChatGPT desktop app isn't supported yet. If you
+use Codex on a Mac, rerun setup once to turn its automatic saving on.
+macOS shows a program's arguments as one line of text. When Cairn can't tell
+from that line whether you or a program started Codex, it doesn't save the
+conversation, and `status` says how many there were in the last 30 days. Automatic saving works
 with Codex 0.167.0 and later, as long as Codex keeps what Cairn reads. If you
 already use Codex with Cairn, in local or cloud mode, run setup again once: from
 then on, a new Codex version no longer stops saving just because it is new.
@@ -31,7 +35,8 @@ then on, a new Codex version no longer stops saving just because it is new.
 `setup --local` now installs automatic Raw capture by default for each selected
 tool. It saves conversation text from that tool's sessions on this computer as
 plaintext in the same local store used by `cairn-local`, without a key or model
-calls. Both tools share the 200,000,000-byte Raw cap.
+calls. The new engine has no file size limit. The previous engine saves up to
+200,000,000 bytes of conversation text per person across both tools.
 
 Outside a pending upgrade, turn saving off with `setup --local --no-capture`
 or `config --local-capture off`. Both work after upgrading. Add `--client claude`
@@ -65,8 +70,10 @@ Forgetting or correcting a memory hides the messages recorded within 30 minutes
 before or after its save time, and in some cases the whole conversation. This can
 include unrelated text and miss other conversations about the same subject. To remove a
 conversation, use the commands below. A fork or resume of a hidden conversation stays hidden.
-Codex forks aren't saved locally. New Claude Code sessions are captured from
-their first turn, including when the transcript appears after session start.
+Codex forks aren't saved locally. On the new engine, if you copy a Claude Code
+conversation with `claude --fork-session`, Cairn starts saving with your second
+message in the copy, skipping the first message and its reply. New Claude Code sessions are captured from their first turn, including when
+the transcript appears after session start.
 Turning capture back on preserves those hiding fences.
 After you turn saving back on, reopen any conversation you left open in
 Claude Code. Codex resumes saving at your next prompt without reopening.
@@ -154,16 +161,19 @@ stop them.
 
 已知問題：Node.js 24.22.3 內建的 SQLite 是 3.54，部分搜尋會變慢，記憶很多時，回想可能找到比較少的結果。已存的資料不受影響。Node.js 22，或 Node.js 24 的 24.22.2 以前版本，都跟以前一樣。安裝程式會用執行它的那個 Node.js，所以換版本後要重新跑一次安裝。
 
-本說明對應**安裝器 0.8.0**（2026-12-26），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
-Agent SDK 啟動的 Claude Code 執行也不再被保存。Claude Code 也能在 macOS 自動保存對話。
-Codex 在 macOS 還不支援自動保存，但記憶工具可以正常使用。若只要設定
-Claude Code，請執行 `npx @cairn-ink/memory@latest setup --local --client claude`。
+本說明對應**安裝器 0.8.1**（2026-12-29），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
+Agent SDK 啟動的 Claude Code 執行也不再被保存。在 macOS 上，Claude Code 和 Codex 都能自動保存對話：
+npm 或 Homebrew 裝的 Codex 指令列工具，還有 VS Code 擴充功能裡的那一個都可以。
+安裝時要找得到指令列工具，只裝擴充功能還不夠。ChatGPT 桌面 App 裡的 Codex 還不支援。在 Mac 上用 Codex 的人，請重新執行一次 setup，自動保存才會打開。
+macOS 把程式的參數接成一行文字；從那一行分不清楚 Codex 是你開的還是程式自動開的，
+Cairn 就不存那段對話，`status` 會說最近 30 天有幾段。
 Codex CLI 0.167.0–0.180.0 已通過格式驗證，可以自動擷取；已經在 Cairn 使用
 Codex 的人（本機或雲端模式）請重新執行 setup，以套用新的驗證。
 
 `setup --local` 現在預設替所選工具安裝自動 Raw 擷取，把這台電腦上該工具的
 對話文字，以明文存進 `cairn-local` 使用的同一份資料庫，不需要金鑰，也不
-呼叫模型。兩個工具共用 200,000,000-byte 的 Raw 上限。
+呼叫模型。新版引擎的本機資料庫沒有大小上限。舊版引擎每人最多可保存
+200,000,000 位元組的對話文字，兩個工具合併計算。
 
 沒有待完成的升級時，可用 `setup --local --no-capture` 或 `config --local-capture off`
 關閉擷取。升級後也可以用這兩個指令。可加 `--client claude` 或 `--client codex` 指定工具。
@@ -188,7 +198,9 @@ Codex 請到 `/hooks` 核准新增的 hooks。裝好 hooks 後，擷取會等到
 
 忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話。
 這可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，請用 raw delete。
-隱藏對話的分支或續接仍會保持隱藏。Codex 分支對話不會存進本機。
+隱藏對話的分支或續接仍會保持隱藏。Codex 的分支對話不會保存在本機。
+使用新版引擎時，用 `claude --fork-session` 複製 Claude Code 對話後，Cairn 會從你在副本中
+傳送的第二則訊息開始保存，第一則訊息和回覆都不會保存。
 Claude Code 新對話從第一輪開始保存，包含逐字稿在 session start 之後才建立的情況。
 重新開啟擷取會保留這些隱藏規則。Claude Code 中一直開著的對話，要重開才會
 繼續儲存。Codex 不用重開對話，從下一次提問開始儲存。
@@ -464,9 +476,10 @@ embeddings；有金鑰時，回想和其他模型功能仍會把記憶文字傳�
 無關項目與檔案內容不會印出。
 
 When both tools share the database, `storage_busy` is a retryable transient
-result. Retry the operation. Before upgrading, `status` reports registration,
-engine, Node and per-client capture state, reason and Raw cap through read-only
-engine status. It does not test a live connection. `--verbose` adds private paths,
+result. Retry the operation. Before upgrading, `status` runs a read-only check
+and shows registration, engine and Node details, each tool's capture state and
+reason, and the shared limit on saved conversation text.
+It does not test a live connection. `--verbose` adds private paths,
 owner, engine ID and retained failed installations. After upgrading, `status`
 reports the upgrade state and available diagnostics. Uninstall disables capture, removes hooks and detaches
 selected registrations. **Memory data is kept**, along with any retained capture
@@ -492,8 +505,8 @@ If interrupted, rerun `uninstall --local --yes --purge-config` to finish.
 Omit `--client` when purging or uninstalling a pending setup.
 
 兩個工具共用資料庫時，`storage_busy` 是暫時忙碌，請重試該操作，不能當成
-沒有記憶。升級前，`status` 顯示註冊、引擎與 Node 狀態，也會透過唯讀引擎
-status 顯示各工具擷取狀態、原因與 Raw 上限，不測試實際連線。`--verbose`
+沒有記憶。升級前，`status` 會以唯讀方式檢查註冊、引擎與 Node 狀態，顯示各工具的擷取狀態、
+原因和兩個工具共用的對話文字儲存上限，不測試實際連線。`--verbose`
 會多顯示私有路徑、owner、引擎 ID 與保留的失敗安裝。升級後，`status`
 會顯示升級狀態與可用的診斷資訊。
 解除安裝會關閉擷取、移除 hooks，並解除所選工具的連接。**記憶資料會保留**，
@@ -573,7 +586,7 @@ To switch to cloud, run `npx @cairn-ink/memory uninstall --local`, then
 `npx @cairn-ink/memory@latest setup --cloud`. There is no data migration between modes.
 If Claude shows two `cairn-local` servers, check `claude mcp list`:
 project/local
-scope can shadow user scope, which setup does not detect. Automatic saving runs on Linux, WSL and macOS (Claude Code). Codex automatic saving on macOS isn't supported yet. Native Windows local setup is refused (use WSL). The engine enables Raw retention for submitted captures, background Raw search
+scope can shadow user scope, which setup does not detect. Automatic saving runs on Linux, WSL and macOS. Native Windows local setup is refused (use WSL). The engine enables Raw retention for submitted captures, background Raw search
 and dated three-layer contextRead with its preferred tools by default.
 Use `--no-raw`, `--no-raw-search` or `--no-context-read` in the server registration
 to disable them. Library `openMemoryCore` keeps Raw off unless `raw:true` is
@@ -598,7 +611,7 @@ semantic search. See [defaults and off switches](../../docs/defaults.md).
 `npx @cairn-ink/memory@latest setup --cloud`，兩種模式不會搬移資料。
 Claude 若出現兩個 `cairn-local`，請用 `claude mcp list` 檢查；project／local
 scope 可能蓋過 user scope，安裝器不會偵測這種情況。自動保存支援 Linux、
-WSL 與 macOS（Claude Code）；Codex 在 macOS 還不支援自動保存。
+WSL 與 macOS。
 Windows 原生環境會拒絕本機安裝，請用 WSL。
 安裝器不會開啟引擎的選用功能。
 
@@ -642,10 +655,14 @@ press Enter to open it, or use `--no-browser` to open it on another device.
 沿用安裝器保存的登入；先裝 Claude、後加 Codex，需要用同一帳號登入一次。
 Claude 原有登入會保留。安裝器不讀取 Claude 原生秘密檔案。
 
-Codex automatic memory (saving and recall) runs on Linux and WSL. It isn't
-supported on macOS yet; the memory tools are.
+Codex automatic memory (saving and recall) runs on Linux, WSL, macOS and Windows. If
+you set up Codex on a Mac or on Windows before that was supported, run setup once
+more. It asks before automatic memory starts. On Windows, Codex's folder has to be
+inside your personal folder.
 
-Codex 的自動記憶（保存和提問回想）支援 Linux 和 WSL。macOS 還不支援，只支援記憶工具。
+Codex 的自動記憶（保存和提問回想）支援 Linux、WSL、macOS 和 Windows。如果你在支援之前
+就在 Mac 或 Windows 上設定過 Codex，請再執行一次 setup，它會先問過你，才打開自動記憶。
+在 Windows 上，Codex 的資料夾要在你的個人資料夾裡。
 
 To stop prompt recall while keeping automatic capture, run
 `npx @cairn-ink/memory prompt-recall-off --client codex`.

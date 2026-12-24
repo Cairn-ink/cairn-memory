@@ -16,7 +16,7 @@ function checkOrigin(origin) {
   }
 }
 
-async function post(origin, path, payload, { grant, signal, thread, timeoutMs = 9000 } = {}) {
+async function post(origin, path, payload, { grant, signal, thread, source, timeoutMs = 9000 } = {}) {
   checkOrigin(origin);
   const form = payload instanceof URLSearchParams;
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -28,6 +28,7 @@ async function post(origin, path, payload, { grant, signal, thread, timeoutMs = 
       Accept: 'application/json, text/event-stream',
       ...(grant && { Authorization: 'Bearer ' + grant.access }),
       ...(thread && { 'X-Cairn-Handoff': thread }),
+      ...(source && { 'X-Cairn-Handoff-Client': source }),
     },
     body: form ? payload : JSON.stringify(payload),
   });
@@ -117,20 +118,23 @@ async function fresh(grant, signal) {
   });
 }
 
-async function rpc(grant, method, params, thread, signal) {
+async function rpc(grant, method, params, thread, signal, client) {
   // Cold recipient startup can consume the gateway's full 20-second deadline.
   // A lost send response would also lose the task ID needed to get the reply.
   const send = method === 'tools/call' && params.name === 'handoff_send';
+  // The installation names the host, never a tool argument. This is display
+  // context only. The same grant and opaque thread still route every reply.
+  const source = send && clientOK(client) ? (client === 'claude' ? 'claude-code' : 'codex') : undefined;
   const value = await post(grant.origin, '/api/mcp', { jsonrpc: '2.0', id: 1, method, params },
-    { grant, thread, signal, timeoutMs: send ? 24_000 : undefined });
+    { grant, thread, source, signal, timeoutMs: send ? 24_000 : undefined });
   check(value.id === 1 && value.result && !value.error);
   return value.result;
 }
 
-export async function invoke(grant, thread, name, args, signal) {
+export async function invoke(grant, thread, name, args, signal, client) {
   check(/^[a-f0-9]{64}$/.test(thread));
   const result = await rpc(await fresh(grant, signal), 'tools/call',
-    { name, arguments: args }, thread, signal);
+    { name, arguments: args }, thread, signal, client);
   const data = result.structuredContent;
   if (result.isError || !data) {
     const error = data?.error;
