@@ -256,6 +256,28 @@ if (process.env.PROBE_CUT) {
   }
   process.exit(0);
 }
+// The service has a memory: the model gets it with the question, letter by letter, in both forms of the service, and it is not saved again as something that was said.
+// Once the service has said that it knows the short form, that stays: the long one comes first, and once.
+async function remembered(who, turns, forms = [['in the long form', false, 1], ['in the short form', true, 2]]) {
+  for (const [form, short, count] of forms) {
+    service.remember(true, short); const from = model.given.length, asked = service.routes.length;
+    await check(`${who}, with a memory ${form}`, Array.from({ length: count }, () => true), () => turns(count));
+    const got = model.given.slice(from), used = service.routes.slice(asked).some(route => route.endsWith('/context-read')), again = service.saved.some(text => text.includes('café'));
+    const ok = got.filter(list => list.length).length >= count && got.flat().every(text => text === standIn.REMEMBERED) && used === short && !again; report.cases.push({ label: `${who}: the model got the memory ${form}`, ok });
+    console.log(`CASE ${ok ? 'ok  ' : 'DIFF'} ${who}: the model got the memory ${form} | requests ${got.length} | with it ${got.filter(list => list.length).length} | newer way ${used} | saved again ${again}${ok ? '' : ' | ' + JSON.stringify(got).slice(0, 600)}`);
+  }
+  service.remember(false);
+}
+if (process.env.PROBE_MEMORY && mode === 'cloud') {
+  // Only this: does a saved memory reach the model, in the terminal and through the editor's server?
+  await check('the first conversation', null, () => talk(1));
+  for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+  await remembered('terminal', count => talk(count)); await remembered('editor', count => editor(join(bin, 'codex'), count), [['in the short form', true, 2]]);
+  service.remember(true); service.pause({ paused: true, generation: 1, enforced: true }); const from = model.given.length;
+  await check('paused on the website, with a memory', [false], () => talk(1)); const kept = model.given.slice(from).flat().length === 0; report.cases.push({ label: 'paused: the model gets no memory', ok: kept });
+  console.log(`CASE ${kept ? 'ok  ' : 'DIFF'} paused on the website: the model gets no memory`);
+  writeFileSync(out, JSON.stringify(report, null, 2)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
+}
 if (process.env.PROBE_TIME) {
   // How long the hooks take, and the look at the running programs alone. Every hook of every turn, through the editor's server.
   const count = Number(process.env.PROBE_TIME), native = process.env.PROBE_NATIVE, many = Array.from({ length: count }, () => true);

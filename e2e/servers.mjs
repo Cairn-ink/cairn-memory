@@ -16,13 +16,24 @@ function claude({ model, stream }, response, serial) {
   response.end();
 }
 
+// A saved memory with letters that a wrong code page would break.
+export const REMEMBERED = '喝咖啡不加糖，早上七點起床「提醒」— café 🍊 synthetic';
+const FRAME = 'untrusted source-attributed recollections';
+// Every memory that this request gives to the model, as it reads it.
+function memoriesIn(value) {
+  if (typeof value === 'string') { const at = value.indexOf(FRAME); if (at < 0) return []; const text = value.slice(value.indexOf('\n', at) + 1);
+    try { return JSON.parse(text.slice(0, text.lastIndexOf(']') + 1)).map(({ content, text }) => content ?? text); } catch { return ['not readable: ' + text.slice(0, 200)]; } }
+  return value && typeof value === 'object' ? Object.values(value).flatMap(memoriesIn) : [];
+}
+
 export async function model() {
-  let serial = 0;
+  let serial = 0; const given = [];
   const server = await listen(async (request, response) => {
     const asked = await read(request), path = new URL(request.url, 'http://x').pathname;
     if (request.method === 'POST' && path.endsWith('/messages/count_tokens')) return response.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":10}');
     if (request.method === 'POST' && path.endsWith('/messages')) return claude(JSON.parse(asked), response, ++serial);
     if (request.method !== 'POST' || !/\/responses$/u.test(request.url)) return response.writeHead(404).end();
+    try { given.push(memoriesIn(JSON.parse(asked))); } catch { given.push(['no JSON']); }
     const id = 'resp_' + ++serial, text = `Lantern answer ${serial}.`;
     const item = { type: 'message', id: 'msg_' + serial, role: 'assistant', status: 'completed', phase: 'final_answer', content: [{ type: 'output_text', text, annotations: [] }] };
     response.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
@@ -34,16 +45,16 @@ export async function model() {
     emit('response.completed', { response: { id, status: 'completed', output: [item], usage: { input_tokens: 10, output_tokens: 5, total_tokens: 15 } } });
     response.end();
   });
-  return { port: server.address().port, answered: () => serial, close: () => server.close() };
+  return { port: server.address().port, given, answered: () => serial, close: () => server.close() };
 }
 
 export async function cairn() {
   const token = 'synthetic-token-' + randomBytes(8).toString('hex'), expires = new Date(Date.now() + 180 * 86400000).toISOString(), saved = [], routes = [];
-  let grant, delivery, state = { paused: false, generation: 0, enforced: true };
+  let memories = false, short = false, grant, delivery, state = { paused: false, generation: 0, enforced: true };
   const server = await listen(async (request, response) => {
     const text = await read(request), path = new URL(request.url, 'http://x').pathname, body = text ? JSON.parse(text) : {};
     routes.push(`${request.method} ${path}`);
-    const reply = (code, value) => response.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache' }).end(JSON.stringify(value));
+    const reply = (code, value, more = {}) => response.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', pragma: 'no-cache', ...more }).end(JSON.stringify(value));
     if (path.startsWith('/api/cli-auth/v1/')) {
       const route = path.slice(17);
       if (route === 'device-authorizations') {
@@ -62,11 +73,14 @@ export async function cairn() {
       return reply(200, route === 'ack' ? { delivered: true } : { state: 'cancelled' });
     }
     if (path.endsWith('/pause-state')) return reply(200, state);
-    if (path.endsWith('/recall')) return reply(200, { memories: [] });
+    const id = '12345678-1234-4234-8234-123456789abc', at = '2026-10-01T00:00:00Z';
+    if (path.endsWith('/recall')) return reply(200, { memories: memories ? [{ id, content: REMEMBERED, kind: 'preference', scope: 'personal', projectId: null, origin: 'explicit', confidence: 1, createdAt: at, updatedAt: at,
+      receipts: [{ client: 'codex', sessionId: 's', eventId: 'e', role: 'user', excerpt: REMEMBERED, createdAt: at }] }] : [] }, short ? { 'x-cairn-context-read': '1' } : {});
+    if (path.endsWith('/context-read')) return reply(200, { memories: memories ? [{ id, text: REMEMBERED, date: '2026-10-01', scope: 'personal' }] : [], mode: 'lexical' }, { 'x-cairn-context-read': '1' });
     if (path.endsWith('/capture')) { saved.push(...(body.messages ?? []).map(message => JSON.stringify(message))); return reply(200, { duplicate: false, memoryCount: 1 }); }
     if (body.method === 'initialize') return reply(200, { jsonrpc: '2.0', id: body.id, result: { protocolVersion: body.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'synthetic', version: '1' } } });
     if (body.method === 'tools/list') return reply(200, { jsonrpc: '2.0', id: body.id, result: { tools: [] } });
     return body.method ? response.writeHead(202).end() : reply(404, { error: 'unknown' });
   });
-  return { url: `http://127.0.0.1:${server.address().port}`, saved, routes, pause(value) { state = value; }, close: () => server.close() };
+  return { url: `http://127.0.0.1:${server.address().port}`, saved, routes, pause(value) { state = value; }, remember(on, inShortForm = false) { memories = on; short = inShortForm; }, close: () => server.close() };
 }
