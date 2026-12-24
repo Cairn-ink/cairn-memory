@@ -41,16 +41,16 @@ jobs:
         with: { node-version: '24.22.2' }
       - name: installers
         run: |
-          mkdir -p "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/now" "$RUNNER_TEMP/later"
+          mkdir -p "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/later"
           (cd before/packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/earlier" | tail -1)
           shasum -a 256 "$RUNNER_TEMP"/earlier/*.tgz | grep '^4717b9379d5ca9f11bf00513269ddb98050e0b6bfd60e096bf102ccb53076507 '
           cd source; git rev-parse HEAD
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
-          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
-          (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/now" | tail -1)
-          node ../probe/e2e/next-version.mjs packages/setup 0.8.1
+          # As it is, with its own version and its own packed engine: nothing is built or changed here.
+          grep -q '"version": "0.8.1"' packages/setup/package.json
           (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/later" | tail -1)
+          git status --porcelain | head; shasum -a 256 "$RUNNER_TEMP"/later/*.tgz
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
       - name: programs
         run: |
@@ -60,7 +60,7 @@ jobs:
             echo "PROBE_NATIVE=$(find "$RUNNER_TEMP/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"
       - name: test files that read a running Codex, and temporary tasks
         if: ${{ !cancelled() }}
-        run: git -C source checkout -q -- packages/setup && bash probe/checks/run-list.sh source probe/checks/joined-list.txt 1 1
+        run: bash probe/checks/run-list.sh source probe/checks/joined-list.txt 1 1
       - name: the release before this one, set up twice, then this one
         if: ${{ !cancelled() }}
         run: |
@@ -71,6 +71,11 @@ jobs:
         run: |
           export PROBE_SHORT=1 PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/once.json"
+      - name: how long the hooks take
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_TIME=25 PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)" CAIRN_SETUP_NPM_CACHE="$RUNNER_TEMP/engine-cache" CAIRN_SETUP_NPM_OFFLINE=1
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz cloud "$CODEX" "$RUNNER_TEMP/time.json"
       - name: the cloud, from the release before this one
         if: ${{ !cancelled() }}
         run: |
