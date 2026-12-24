@@ -78,7 +78,7 @@ export async function fixture(t, { claude = true, codex = true, qualified = true
       prompt:async(q,o)=>{writeSync(1, JSON.stringify({prompt:q,secret:Boolean(o?.secret)})+'\\n');
         if(q.includes('Where should memory live?')||q.includes('記憶要存在哪裡'))return choices.mode??'2';
         if(q.includes('Connect Claude Code?')||q.includes('連接 Claude Code？'))return choices.claude??'';
-        if(q.includes('Connect Codex')||q.includes('連接 Codex')||q.includes('Add the Cairn')||q.includes('加入 Cairn'))return choices.codex??'yes';
+        if(q.includes('Connect Codex')||q.includes('連接 Codex')||q.includes('Add the Cairn')||q.includes('加入 Cairn')||q.includes('automatic memory for Codex')||q.includes('Codex 的自動記憶'))return choices.codex??'yes';
         if(q.includes('Are both closed')||q.includes('都關好了嗎')){if(choices.changeConfig)writeFileSync(process.env.CODEX_HOME+'/config.toml','model = \"changed\"\\n');if(choices.stopCancel)throw new SetupError('input_cancelled',130);return choices.stopped?.shift()??'yes';}
         if(q.includes('Which one should both tools')||q.includes('要統一用哪一個'))return choices.endpointChoice??'';
         if(q.includes('Use the one Claude')||q.includes('要用 Claude')){if(choices.changeKey)writeFileSync(choices.changeKey,choices.keyBytes);return choices.keyChoice??'';}

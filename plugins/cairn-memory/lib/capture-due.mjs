@@ -24,58 +24,67 @@ const dueDirectory = (root) => join(root, "capture-due");
 const missedDirectory = (root) => join(root, "capture-missed");
 const shortHash = (value) => createHash("sha256").update(value).digest("hex").slice(0, 32);
 // A relative data path must never create anything in the user's project.
-const names = (root, directory) => root && isAbsolute(root) ? readdir(directory(root)).catch(() => []) : [];
-const make = async (root, directory, name) => {
+export const recordNames = (root, directory) => root && isAbsolute(root) ? readdir(directory(root)).catch(() => []) : [];
+export const makeRecord = async (root, directory, name) => {
   if (root && isAbsolute(root)) await mkdir(join(directory(root), name), { recursive: true, mode: 0o700 });
 };
 
-export const dueSession = (sessionId) => shortHash(sessionId);
-export const dueAuthority = (generation, account) => shortHash(JSON.stringify([generation, account]));
+export const removeRecord = (root, directory, name) => rmdir(join(directory(root), name)).catch(() => {});
+export const recordTime = (root, directory, name) => stat(join(directory(root), name)).then(({ mtimeMs }) => mtimeMs, () => undefined);
 
-/** Records that everything now in the transcript is due. Returns its size. */
-export async function markDue(root, event, authority) {
-  const { size } = await stat(event.transcript_path);
-  if (size > 0) await make(root, dueDirectory, `${dueSession(event.session_id)}.${size}.${authority}`);
-  return size;
+export const dueSession = (sessionId) => shortHash(sessionId);
+export const dueAuthority = (generation, account, ...more) => shortHash(JSON.stringify([generation, account, ...more]));
+
+/** How long a transcript is now, or undefined. */
+export const transcriptSize = (event) => stat(event.transcript_path).then(({ size }) => size, () => undefined);
+
+/** Records that the transcript is due up to `end`, by default all of it. Returns that end. */
+export async function markDue(root, event, authority, end) {
+  end ??= (await stat(event.transcript_path)).size;
+  if (end > 0) await makeRecord(root, dueDirectory, `${dueSession(event.session_id)}.${end}.${authority}`);
+  return end;
 }
 
-/** Everything due up to `end` was saved, or was refused for good. */
-export async function settleDue(root, session, end) {
-  for (const name of await names(root, dueDirectory)) {
+/**
+ * Everything due up to `end` was saved, or was refused for good. What is owed under
+ * another authority stays: a late save of one account settles nothing for another.
+ */
+export async function settleDue(root, session, end, authority) {
+  for (const name of await recordNames(root, dueDirectory)) {
     const due = DUE.exec(name);
-    if (due?.[1] === session && Number(due[2]) <= end) await rmdir(join(dueDirectory(root), name)).catch(() => {});
+    if (due?.[1] === session && Number(due[2]) <= end && [undefined, due[3]].includes(authority))
+      await removeRecord(root, dueDirectory, name);
   }
 }
 
-/** The latest due record of each session, newest first. */
+/** The latest due record of each session under each authority, newest first. */
 export async function dueSaves(root, now = Date.now()) {
   const latest = new Map();
-  for (const name of await names(root, dueDirectory)) {
+  for (const name of await recordNames(root, dueDirectory)) {
     const due = DUE.exec(name);
     if (!due) continue;
-    const path = join(dueDirectory(root), name);
-    const at = await stat(path).then((info) => info.mtimeMs, () => undefined);
+    const at = await recordTime(root, dueDirectory, name);
     if (at === undefined) continue; // Settled meanwhile.
-    if (now - at > DUE_DAYS * DAY_MS) { await rmdir(path).catch(() => {}); continue; }
-    const [, session, size, authority] = due, end = Number(size);
-    if (!(latest.get(session)?.end >= end)) latest.set(session, { session, end, authority, at });
+    if (now - at > DUE_DAYS * DAY_MS) { await removeRecord(root, dueDirectory, name); continue; }
+    const [, session, size, authority] = due, end = Number(size), key = session + authority;
+    if (!(latest.get(key)?.end >= end)) latest.set(key, { session, end, authority, at });
   }
   return [...latest.values()].sort((a, b) => b.at - a.at);
 }
 
 /** Records a save that never started, for example on a very busy computer. */
 export async function noteMissed(root, now = Date.now()) {
-  await make(root, missedDirectory, `${now}-${randomUUID()}`);
+  await makeRecord(root, missedDirectory, `${now}-${randomUUID()}`);
   await missedSaves(root, now);
 }
 
 /** How many saves never started in the last days. Older records are removed. */
 export async function missedSaves(root, now = Date.now()) {
   let count = 0;
-  for (const name of await names(root, missedDirectory)) {
+  for (const name of await recordNames(root, missedDirectory)) {
     const at = MISSED.exec(name)?.[1];
     if (at === undefined) continue;
-    if (now - Number(at) > MISSED_DAYS * DAY_MS) await rmdir(join(missedDirectory(root), name)).catch(() => {});
+    if (now - Number(at) > MISSED_DAYS * DAY_MS) await removeRecord(root, missedDirectory, name);
     else count += 1;
   }
   return count;

@@ -132,6 +132,18 @@ Cards carry a signed `ref` and long cards also carry `"excerpt":"Card excerpt."`
 When the read leaves out known items, the text includes
 `"omissions":"Some items were omitted."`.
 
+If a current read for memories, with or without cards, omits `representation` and
+finds nothing, the host searches the original conversations in the same call. It
+does so only while no memory was ever forgotten or corrected in this store. A
+lookup that also searches your memories by vector always finds the nearest one,
+however unrelated it is, so there it does not happen. Memories are searched by
+vector only while every one of them has a vector, and only if the provider returns
+one for the question. It returns what a read with `types:["memory"]` and
+`representation:"representation-v2-dated"` gives, with the same checks and limits.
+In each excerpt, `role` says who spoke. Both searches share one time limit, and the
+question is not sent to an embedding provider a second time. If this search finds
+nothing either, the reply is empty.
+
 Session mode, also available as `--context-read-linked-cards session`, attaches
 cards whose primary Raw source shares the exact owner, namespace, client and
 session of a delivered Memory receipt. It keeps the compact Memory pack and
@@ -373,6 +385,11 @@ maintenance reason/state/progress, channel depths and deadline/budget stops.
 `storage_busy` is retryable. `index_unavailable` is retryable only while a
 previously published memory index is being replaced and the request is still
 live; a first build, a stale generation and every other refusal are not.
+The tools of the new local engine make one exception: they also mark
+`index_unavailable` as retryable when the read ran out of time. On a slow disk
+the first read can spend its time on writing the index, and a second read can
+use what was saved. This is no promise: if a second read runs out of time too,
+allow more time with `deadlineMs`.
 Cursors and snapshots are bounded opaque HMACs;
 changed semantics, generations, access or configuration require restarting.
 

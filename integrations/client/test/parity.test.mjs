@@ -14,7 +14,7 @@ const golden = JSON.parse(await readFile(new URL('./fixtures/claude-hosted-93e52
 // Recall deadlines add cancellation and host-margin-bounded unused-permit restoration.
 // Refresh the current transport digest for the longer recall fetch deadline.
 // Preserve the old observed outputs below; do not regenerate historical goldens.
-const recallDeadlineTransportHash = '5b62b4fac2d2c9b6bc21195b867bcd821b7866b327d0ba2436df7bcbbb957be4';
+const recallDeadlineTransportHash = '485d2db6e29d40b05b35eb29ee4e2c2c5b88fc7a8384e3597d725b715a44f273';
 
 test('pinned shared source hashes include the revised hosted transport', async () => {
   assert.equal(golden.base, '93e52b7afb298d728cb4831c34bbda6dcf750704');

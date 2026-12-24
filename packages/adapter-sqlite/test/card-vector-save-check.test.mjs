@@ -600,7 +600,7 @@ const rules = {
   "core/src/privacy/fact-match": "ec9dcb0ec6dd",
   "core/src/privacy/fingerprint": "2c18d4cccae2",
   "core/src/privacy/legacy-passages": "fd46c90bf0aa",
-  "core/src/privacy/text": "79818854cee6",
+  "core/src/privacy/text": "502b2deb8570",
   "core/src/privacy/withholds": "3994c6651f8f",
 };
 test("the check mark stands for the current rules", () => {

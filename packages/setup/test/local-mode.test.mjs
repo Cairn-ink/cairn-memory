@@ -1502,15 +1502,22 @@ test('L32 candidate selection, canonical paths, private copy and cleanup', async
 });
 
 
-for (const lang of ['en', 'zh']) test(`macOS Codex saving outcome keeps the reason and gives the Claude-only hint (${lang})`, async t => {
+for (const lang of ['en', 'zh']) test(`macOS Codex saving starts with setup, and only an earlier engine keeps the reason and the Claude-only hint (${lang})`, async t => {
   if (!needCache(t)) return;
   const f = await localFixture(t);
+  const flat = text => text.replace(/\s/g, ''), hint = flat(translator(lang)('local_capture_codex_macos'));
   const result = await f.run(['setup', '--local', '--client', 'codex', '--lang', lang], { platform:'darwin' });
-  assert.equal(result.code, 2, result.display);
-  assert.ok(result.display.replace(/\s/g, '').includes(translator(lang)('local_capture_codex_macos').replace(/\s/g, '')));
-  assert.equal(result.display.trimEnd().split('\n').at(-1), translator(lang)('local_capture_setup_off', { client:'Codex', reason:'qualification_required' }));
+  assert.equal(result.code, 0, result.display);
+  assert.ok(!flat(result.display).includes(hint), result.display);
+  // The engine of an earlier version has no part for macOS, and does not ask for it.
+  const { engine } = await f.descriptor(), codex = join(f.root, 'engine', engine.id, 'app/node_modules/cairn-memory-local-preview/integrations/codex');
+  await rm(join(codex, 'running-host-darwin.mjs'));
+  const checks = await readFile(join(codex, 'qualification.mjs'), 'utf8'), asks = "import { detectDarwinHost } from './running-host-darwin.mjs';";
+  assert.equal(checks.split(asks).length, 2);
+  await writeFile(join(codex, 'qualification.mjs'), checks.replace(asks, 'const detectDarwinHost = () => undefined;'));
   const status = await f.run(['status', '--client', 'codex', '--lang', lang], { platform:'darwin' });
-  assert.ok(status.display.replace(/\s/g, '').includes(translator(lang)('local_capture_codex_macos').replace(/\s/g, '')));
+  assert.ok(flat(status.display).includes(hint), status.display);
+  assert.ok(flat(status.display).includes(flat(translator(lang)('local_capture_status', { client:'Codex', state:'blocked', reason:'qualification_required' }))), status.display);
 });
 
 for (const action of ['setup-opt-out', 'config-off']) test(`capture ${action} suppresses opt-in notices and status honors off`, async t => {

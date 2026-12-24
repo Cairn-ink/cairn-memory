@@ -1899,6 +1899,119 @@ source fidelity or installed MCP/Hermes reliability. A larger cohort requires
 a new frozen selection and resource check after the failed feasibility gate,
 not reuse of these six.
 
+## What the Claude plugin reads during a turn (0.3.15)
+
+- **It follows Claude Code's record format.** Text typed in between, menus and
+  plans were checked with Claude Code 2.1.356 in the terminal, in the VS Code
+  extension and in runs that a program starts. A menu or plan counts only when
+  the record names the person as the one who decided. Versions up to 2.1.286 do
+  not write that; there these answers are not saved. If a later version writes
+  the answers in another way, they are left out without a message until the plugin
+  is updated.
+- **The end of the answer.** Claude Code asks for the save about a quarter of a
+  second before it writes the last lines of the turn. The save waits for them, for
+  about three seconds at most. It does not wait when Claude Code does not name its
+  last answer to hooks (older versions), or when the length of the file could not be
+  read at that moment. Lines that the save did not see normally come with the next turn.
+- **Where the next turn begins.** Versions of Claude Code before 2.1.73 do not say
+  which turn a line belongs to. There, a next message that is written while the save
+  still waits can go with this save, or can end it before the answer is there.
+- **Two accounts at the same moment.** The plugin tells accounts apart by where the
+  transcript ended when the second one took over. When the same conversation is open in
+  two windows under two accounts, and the second one takes over while Claude still
+  writes an answer in the first, the rest of that answer goes to the second account
+  with its next turn. A save of the first account that comes only after that saves
+  nothing, and can cost the second account the turn that is running. A turn stays with
+  the first account when nothing could note the change: not the start, not the prompt,
+  and the save could not read the length of the file.
+- **Not saved:** what you type after a slash command, and the reason you type
+  when you refuse an ordinary action.
+- **A turn that forgets something** is recognized by Claude's call of Cairn's tool.
+  A save that read the conversation before the call still sends what it found, and what
+  was sent stays with the service: an earlier turn that named the item, for example the
+  one in which Claude asked whether to delete it, and a part of the turn when the
+  conversation was compacted in the middle of it, or when another hook made Claude go
+  on after its answer. Such a turn is still sent when you forget with a command in a
+  terminal, or when a subagent makes the call. What Claude says after it is left out
+  until you type your next message, for example when a background task ends or when you
+  run a slash command. It is also left out where Cairn goes on in the middle of a
+  conversation and does not read what came before: when saving was paused and is on again,
+  under another account, in an open conversation that it did not know, and on Windows also
+  at the beginning of a fork. What you type in between while Claude works on such a turn,
+  and what you choose in a menu there, does not count as your next message and stays out, too.
+- **Several messages sent while Claude still answers** begin the next turn together. In 0.3.15,
+  when Claude forgets something in that turn, only the last of them is left out with the
+  answer. The ones before it are still sent, also when one of them was the request to
+  forget. From 0.3.16 all of them are left out.
+- **A pause between a question and its answer** leaves out both.
+- **The order** follows the transcript: a menu's question stands where you
+  answered it, not where Claude asked.
+
+## Use an https address for Claude's Cairn tools (0.3.16)
+
+From 0.3.16 the plugin's tools send your token to the endpoint in the plugin's settings. Write an
+address that begins with `https://`. Automatic memory refuses `http://` for any other computer than
+your own. The tools do not check that for you: Claude Code makes their connection itself. The
+address that comes with the plugin is fine as it is.
+
+## When Cairn does not answer in time (0.3.16)
+
+Claude Code and Codex wait only a few seconds before each message. When Cairn does not answer within
+about 2.5 seconds, that message goes to the AI without memories, and Cairn is not asked a second
+time. The next message asks again. You can always ask the AI to search Cairn itself.
+
+## Which turns the Claude plugin leaves out (0.3.16)
+
+The plugin sends a turn only if one of its hooks saw it while it was to be saved
+([the rule](claude-plugin-details.md#which-turns-are-sent)). What follows from that:
+
+- **It needs the id of the turn**, which Claude Code gives hooks from 2.1.196. With an older
+  version, what you typed while saving was off can still be sent when you turn saving on
+  again in the same conversation.
+- **Claude Code before 2.1.285** does not mark a message that had to wait. When you send several
+  while Claude answers, only the last of them is saved, with the answer. `/cairn-memory:status`
+  counts the others.
+- **A turn that no hook could see is not saved.** That can happen on a very busy computer,
+  when both the hook of your message and the hook of the end of the turn are stopped by
+  their time limit. A message that waited behind such a turn is left out, too.
+  `/cairn-memory:status` counts these turns together with those that you typed while saving was
+  off. It cannot tell which is which.
+- **When the computer is extremely busy, a message that you send while Claude still answers may not
+  be saved.** `/cairn-memory:status` shows how many turns were missed. Such a message begins a later
+  turn, and only the hook that runs when you send it can tell that saving was on. When that one is
+  stopped by its time limit, the message is left out with its answer. The same can happen when a hook is so slow that
+  your next message overtakes this one. It also happens to what you type while `/resume` still opens
+  another conversation, or behind a `/branch` that waits for the end of the answer: Claude Code runs
+  the hook for the conversation that was open before. With `UV_THREADPOOL_SIZE=1` on macOS or Linux it
+  happens to every such message.
+- **Such a message whose turn then does not end by itself:** you stop it with Escape, it fails, or
+  you close the window. Claude Code normally tells no hook that this turn began. The message is
+  saved, because it was noted when you sent it. What Claude had already answered is not, nor what
+  a background task brings back before your next message. `/cairn-memory:status` counts such a turn
+  when Claude had answered something. When you typed something more while it ran, or the
+  conversation was compacted, a hook did learn of the turn, and it is saved like any other. When a
+  command of Claude Code itself that leaves a line in the conversation, such as
+  `/reload-plugins` or `/copy`, ran between your message and its turn, the message stays out, too,
+  because such a command can turn saving off.
+- **`CAIRN_MEMORY_CAPTURE` changed during a turn.** Claude Code applies a change in its settings
+  file at once. The turn stays out when one of the plugin's hooks runs while the setting is
+  `off`: at your message, before a compaction or at the end of the turn. When it is
+  `off` for a moment in which none of them runs, the turn is sent, also with what you
+  answered in a menu in that moment.
+- **Saving turned on while Claude answers a `!` command.** No hook runs when you type such a command,
+  only at the end of its turn. When you typed it while saving was off, and turn saving on in another
+  window before Claude has answered, that answer can be sent.
+- **The same words, typed again.** The plugin recognises a message that had to wait by its words. When
+  you take such a message back, turn saving off, run `/compact` or a `!` command, turn saving on while
+  that still runs and then type the same words again, they can be sent with the answer. And when the
+  same words wait twice, typed once while saving was off and once while it was on, the plugin
+  can take one for the other.
+- **What an earlier version could not save** is made up once after the update, up to the
+  length that was due then. An earlier version made no notes, so this can still contain
+  what you typed while saving was off before that save.
+- **After a resume on Linux and macOS** the first turn of an open conversation is still
+  left out, as before.
+
 ## Claude plugin 0.1.1 filter rests on narrow evidence
 
 Plugin 0.1.1 stops sending user-role records that Claude Code writes itself (the
@@ -2261,6 +2374,24 @@ Unverified:
 - Classification is per thread, from the creating client's header. Resuming an
   interactive thread through another app-server client keeps that header; only a
   native `codex exec` ancestor is detected.
+- When Codex is updated on a Mac while it runs, macOS no longer shows which
+  program runs. Nothing is saved then until Codex is opened again. If that was a
+  `codex exec resume` in one of your conversations, its turn has no note that it
+  came from a program, so it can be sent together with your next one. On Linux it
+  is left out, because there the running program can still be read.
+- On a Mac, Cairn knows Codex by the name of the running program. If that is a
+  link or a copy with another name, such as `cx`, nothing is saved, no memories
+  are added, and `status` does not say so. Start Codex as `codex`; an alias in
+  your shell is fine. On Linux such a link works.
+- On Windows, saving and recall for Codex work in Cloud mode only. Cairn asks Windows
+  PowerShell which program runs a hook. Where the rules of a company do not allow
+  that, nothing is saved, and `status` says so. Cairn knows Codex by the name of its
+  program (`codex.exe`).
+- On Windows, what Cairn keeps is protected by the permissions of your personal folder.
+  There is no lock against other programs of the same user or against an
+  administrator. Folders on other drives and on the network are refused.
+- On Windows, Claude Code and Codex cannot share the memories of a project yet, and
+  pausing one of them does not pause the other.
 
 ## Codex format changes
 
@@ -2284,6 +2415,25 @@ Codex can continue a conversation in another transcript file. If text of the
 first file still waits to be sent then, for example because the network was
 down, the first turn in the new file is not saved. The waiting text is saved
 only if it can be sent before that turn ends.
+
+## Codex prompt recall and a pause on the website
+
+For each prompt Cairn asks the website once whether memory is paused, right
+before the question leaves this computer. A pause that you set on the website
+after that moment does not stop this one search: Codex can still show what it
+found. A pause on this computer, or `prompt-recall-off`, stops it until the
+memories are handed to Codex. The Claude Code plugin works the same way.
+
+Codex sees memories and excerpts of saved conversations only after a filter
+that leaves out text that reads like an order. A few harmless ones are left
+out with them.
+
+## Codex turns in which something is forgotten
+
+A turn in which Codex forgets or corrects something in Cairn is not sent. Cairn
+recognizes it by the call of its tool. What was sent before that call stays,
+such as the first half of a turn that was compacted in between. Forgetting
+through a command in the terminal or a subagent is not recognized.
 
 ## Codex new-session boundary (installer 0.5.3)
 

@@ -89,13 +89,24 @@ async function inventory(root, omit = []) {
 
 // Only recorded data may disappear. Compare the remaining names AND
 // identities, including companions even when their database is gone.
-async function historicalFiles(path, recorded, missing) {
+// A program that only read the kept database can leave a new, empty log and a
+// new index file beside it. Nothing else may be added or replaced.
+async function historicalFiles(path, recorded, missing, added) {
   const current = await storeFiles(path, true);
   for (const file of recorded) {
     check(sqliteSuffixes.some(suffix => file.path === path + suffix));
     if (!current.some(item => item.path === file.path)) missing.add(file.path);
   }
-  check(equal(recorded.filter(file => !missing.has(file.path)), current));
+  for (const file of current) {
+    const old = recorded.find(item => item.path === file.path);
+    if (old?.identity === file.identity) continue;
+    const info = await stat(file.path);
+    check(current[0].path === path && info && identity(info) === file.identity &&
+      (file.path === path + '-shm' || file.path === path + '-wal' && info.size === 0n));
+    if (old) missing.add(file.path);
+    added.set(file.path, file.identity);
+  }
+  check(equal(recorded.filter(file => !missing.has(file.path)), current.filter(file => !added.has(file.path))));
   return current;
 }
 
@@ -119,13 +130,13 @@ export async function readPurge(root, { clean = false, detach = false } = {}) {
     if (detach && !record?.pending) return;
     check(record?.version === 1 && record.root === identity(await stat(root)) &&
       Array.isArray(record.stores) && record.stores.length && Array.isArray(record.backups));
-    const missing = new Set();
+    const missing = new Set(), added = new Map();
     for (const store of record.stores) {
       check(cutoverId(store.attempt) && validPath(store.source) &&
         (!inside(root, store.source) || store.source === join(root, 'data/memory.sqlite')));
       const path = captureTargetFor(store.source, store.attempt);
       if (record.pending) check(equal(store.files, await storeFiles(path, store !== record.stores.at(-1))));
-      else store.files = await historicalFiles(path, store.files, missing);
+      else store.files = await historicalFiles(path, store.files, missing, added);
       if (store.retained) {
         check(store.retained === archive(root, store.attempt));
         if (!record.pending && !await stat(store.retained)) {
@@ -139,7 +150,7 @@ export async function readPurge(root, { clean = false, detach = false } = {}) {
     } else if (clean) {
       record.backups = await remainingBackups(root, record.backups, missing);
       const legacy = record.legacy?.[0]?.path;
-      if (legacy) record.legacy = await historicalFiles(legacy, record.legacy, missing);
+      if (legacy) record.legacy = await historicalFiles(legacy, record.legacy, missing, added);
       for (const store of record.stores) {
         if (store.source !== legacy) {
           for (const suffix of sqliteSuffixes) check(!await stat(store.source + suffix));
@@ -151,6 +162,8 @@ export async function readPurge(root, { clean = false, detach = false } = {}) {
         if (missing.has(dir)) continue;
         if (name === 'data' || name === 'backups') {
           const remaining = contents.filter(([child]) => !missing.has(join(dir, child)));
+          for (const [path, id] of added) if (dirname(path) === dir) remaining.push([basename(path), id]);
+          remaining.sort(([a], [b]) => a < b ? -1 : 1);
           if (!remaining.length && contents.length && !await stat(dir)) continue;
           expected.push([name, id, remaining]);
         } else expected.push(entry);
