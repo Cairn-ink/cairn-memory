@@ -226,9 +226,10 @@ test("row checks for an owner with many forgotten vectors", { ...migrationDbTest
       const { rows } = await query(`SELECT ${visibilityColumns(false)} FROM memories WHERE user_id = $1 AND id = 'plugin-0'`, [f.owner]);
       const visibility = await readVisibility(query, f.owner, f.sessionKey, new Map(), undefined, rowChecks(tx));
       const hidden = async () => (await visibility.check(rows.map(row => readEntry(row, f.owner))))[0].hidden;
-      const [lost, ...rest] = await Promise.allSettled([hidden(), hidden(), hidden()]);
-      assert.equal(lost.status, "rejected");
-      assert.deepEqual([...rest.map(({ value }) => value), await hidden()], [true, true, true]);
+      // Any of the three can send the first query.
+      const checks = await Promise.allSettled([hidden(), hidden(), hidden()]);
+      const answers = checks.filter(({ status }) => status === "fulfilled");
+      assert.deepEqual([...answers.map(({ value }) => value), await hidden()], [true, true, true]);
     });
     // A write sees newer rows in every statement, so it reads every fact whole.
     f.read.length = 0;

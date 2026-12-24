@@ -249,8 +249,9 @@ for (const cutoff of ["-infinity", "infinity"]) {
     await f.visible(ids, wanted);
     await f.copyFacts();
     await f.visible(ids, wanted);
-    assert.equal((await f.service.save(scope, nearSentence, web)).status, "suppressed");
-    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM memories")).rows[0].count, 3);
+    const saves = cutoff === "-infinity";
+    assert.equal((await f.service.save(scope, nearSentence, web)).status, saves ? "saved" : "suppressed");
+    assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM memories")).rows[0].count, saves ? 4 : 3);
   });
 }
 
@@ -321,7 +322,7 @@ async function writeFixture(t, { keyed = true } = {}) {
   };
 }
 
-test("a vector-close explicit save after a forget is blocked by core and visible if stored by legacy", migrationDbTest, async t => {
+test("a vector-close explicit save after a forget is saved and visible, also if stored by legacy", migrationDbTest, async t => {
   const f = await writeFixture(t);
   f.setClock(cutoffMs);
   const before = await f.service.save(scope, nearSentence, web);
@@ -331,23 +332,24 @@ test("a vector-close explicit save after a forget is blocked by core and visible
 
   f.setClock(cutoffMs + 1);
   const text = "The light fixture rests downstairs.";
-  assert.equal((await f.service.save(scope, text, mcp)).status, "suppressed");
-  assert.deepEqual((await f.pool.query("SELECT id FROM memories")).rows, [{ id: before.item.id }]);
-  await f.memory("legacy-save", text, { kind: "mcp" });
+  const after = await f.service.save(scope, text, mcp);
+  assert.equal(after.status, "saved");
+  assert.deepEqual(await f.fence(after.item.id), [ref(after.item.id)]);
+  await f.memory("legacy-save", "The lamp is kept below the stairs.", { kind: "mcp" });
   assert.deepEqual(await f.fence("legacy-save"), [ref("legacy-save")]);
 });
 
-test("later explicit saves still withhold an exact re-save and multi-sentence containment", migrationDbTest, async t => {
+test("later explicit saves withhold an exact re-save, and keep a longer text that says it", migrationDbTest, async t => {
   const f = await writeFixture(t);
   await f.forget();
   const cases = [
-    ["exact re-save", forgottenSentence],
-    ["multi-sentence shingle containment", `A journal entry follows. The note reads: ${forgottenSentence}`],
+    ["exact re-save", forgottenSentence, "suppressed"],
+    ["multi-sentence shingle containment", `A journal entry follows. The note reads: ${forgottenSentence}`, "saved"],
   ];
-  for (const [label, text] of cases) {
-    assert.equal((await f.service.save(scope, text, web)).status, "suppressed", label);
+  for (const [label, text, wanted] of cases) {
+    assert.equal((await f.service.save(scope, text, web)).status, wanted, label);
   }
-  assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM memories")).rows[0].count, 0);
+  assert.equal((await f.pool.query("SELECT count(*)::int AS count FROM memories")).rows[0].count, 1);
 });
 
 const prefix = "A journal entry follows.";
@@ -364,14 +366,14 @@ const exactPassageCases = [
   ["lowercase abbreviation in passage", abbreviation, `${prefix} ${abbreviation.toLowerCase()} ${suffix}`],
   ["unpunctuated final context", forgottenSentence, `${prefix} ${lowercaseSentence} ${suffix.slice(0, -1)}`],
   ["unpunctuated exact passage", unpunctuated, `${prefix} ${unpunctuated.toLowerCase()}`],
-  ["removed period with a close vector", forgottenSentence, `${prefix} ${unpunctuated.toLowerCase()}`],
+  ["removed period with a close vector", forgottenSentence, `${prefix} ${unpunctuated.toLowerCase()}`, "saved"],
   ["newline-separated context", forgottenSentence, `A journal entry follows\n${lowercaseSentence}\nA new entry begins`],
   ["multiple spaces", forgottenSentence, `${prefix}   ${lowercaseSentence.replace("is ", "is   ")}   ${suffix}`],
   ["lowercase leading context", forgottenSentence, `${prefix.toLowerCase()} ${lowercaseSentence} ${suffix}`],
   ["four segments in passage", fourSegments, `${prefix} ${fourSegments.replace("Dr. ", "Dr.\t  ")} ${suffix}`],
 ];
 
-for (const [label, forgotten, text] of exactPassageCases) {
+for (const [label, forgotten, text, wanted = "suppressed"] of exactPassageCases) {
   test(`keyless legacy passage admission: ${label}`, migrationDbTest, async t => {
     const f = await writeFixture(t, { keyed: false });
     await f.legacyText("forget", forgotten);
@@ -384,9 +386,9 @@ for (const [label, forgotten, text] of exactPassageCases) {
       for (const source of [web, mcp]) {
         const attempt = `${phase} ${source.kind}`;
         const result = await f.service.save(scope, text, source);
-        assert.equal(result.status, "suppressed", attempt);
-        const { rows } = await f.pool.query("SELECT id FROM memories");
-        assert.deepEqual(rows, [], attempt);
+        assert.equal(result.status, wanted, attempt);
+        const { rows } = await f.pool.query("DELETE FROM memories RETURNING id");
+        assert.deepEqual(rows, wanted === "saved" ? [{ id: result.item.id }] : [], attempt);
       }
     }
   });
@@ -406,7 +408,7 @@ test("an explicit save ignores a forgotten passage inside a redacted block", mig
   }
 });
 
-test("legacy whole-text and vector matching also block inputs with more than 200 sentences", migrationDbTest, async t => {
+test("legacy whole-text matching also blocks inputs with more than 200 sentences, and vector matching none", migrationDbTest, async t => {
   const f = await writeFixture(t, { keyed: false });
   const atCap = Array(200).fill("A lamp.").join(" ");
   const exactOverCap = `${prefix} ${atCap}`;
@@ -416,9 +418,9 @@ test("legacy whole-text and vector matching also block inputs with more than 200
   assert.deepEqual((await f.pool.query("SELECT id FROM memories")).rows, []);
 
   await f.forget();
-  assert.equal((await f.service.save(scope, atCap, web)).status, "suppressed", "vector match at 200 sentences");
-  assert.equal((await f.service.save(scope, vectorOverCap, web)).status, "suppressed", "vector match at 201 sentences");
-  assert.deepEqual((await f.pool.query("SELECT id FROM memories")).rows, []);
+  assert.equal((await f.service.save(scope, atCap, web)).status, "saved", "vector match at 200 sentences");
+  assert.equal((await f.service.save(scope, vectorOverCap, web)).status, "saved", "vector match at 201 sentences");
+  assert.equal((await f.pool.query("SELECT id FROM memories")).rows.length, 2);
 });
 
 test("a blocked explicit duplicate leaves receipts and recency alone", migrationDbTest, async t => {
