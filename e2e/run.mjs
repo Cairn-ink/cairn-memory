@@ -43,9 +43,10 @@ const run = (file, args, { extra = {}, timeout = 400000, cwd = work } = {}) => n
   const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
   child.on('error', error => { text += error.code; }); child.on('close', code => { clearTimeout(timer); done({ code, text: clean(text) }); });
 });
+// From 0.8.1 on, setup in a terminal waits up to 5 minutes for the first words to Claude Code. With CI it does not. PROBE_WAIT=1 leaves that in.
 async function setup(...args) {
   const { program = memory, no } = typeof args[0] === 'object' ? args.shift() : {};
-  const began = Date.now(), { code, text } = await run(python, [join(here, 'answer.py'), process.execPath, program, ...args], { extra: no ? { ANSWER_NO_TO: no } : {} });
+  const began = Date.now(), { code, text } = await run(python, [join(here, 'answer.py'), process.execPath, program, ...args], { extra: { ...(process.env.PROBE_WAIT ? {} : { CI: '1' }), ...(no ? { ANSWER_NO_TO: no } : {}) } });
   report.steps.push({ args: clean(args.join(' ')), code, ms: Date.now() - began, text: text.slice(-3500) });
   return { code, text: text.replace(/\s+/gu, ' ') };
 }
