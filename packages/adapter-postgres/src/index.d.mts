@@ -96,9 +96,11 @@ export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources
 export { createPostgresRawPorts } from "./raw.mjs";
 export type { RawOptions } from "./raw-options.mjs";
 
+/** The check for similar memories reads all rows of an owner who has up to `maxOwnRows` of them (2,000 by default). For others it
+ * goes through the shared vector index. */
 export function createPostgresMemoryStore(
   options?: SessionHashOptions & Pick<import("./raw-options.mjs").RawOptions, "purgeCards">
-    & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean },
+    & { textMarks?: boolean; nearDuplicate?: boolean; allowNonNullNamespace?: boolean; maxOwnRows?: number },
 ): MemoryStore;
 /** Use one deployment ID and an independent HMAC-SHA256 key of at least 32 bytes across replicas. */
 export function createPostgresContextReadStore(config: { textMarks?: boolean; storeId: string; cursorKey: Uint8Array; monotonicMs?: () => number } & SessionHashOptions & Partial<Pick<RawReadOptions, "lineageSecret" | "fingerprintKeys" | "wholeDocuments">>): ContextReadStore;

@@ -15,7 +15,7 @@ const NEAR_INDEX_LIMIT = 4 * NEAR_CANDIDATE_LIMIT;
 // The vector index is shared by all owners. The scan passes the entries of other owners until it has filled the limit
 // above. For an owner with few rows that is its tuple cap, tens of thousands of page reads. Owners with up to this many
 // rows get an exact read of their own rows instead. In a table of tens of thousands of rows, a small part of them the
-// owner's, that costs less than the scan at this size too.
+// owner's, that costs less than the scan at this size too. A host that knows its table can set another limit.
 const OWN_ROWS_LIMIT = 2_000;
 
 /** @param {number} excluded @param {number} hashes */
@@ -85,8 +85,9 @@ async function setupNearIndexScan(query) {
 
 /** @param {Query} query @param {Scope} scope @param {string | null} ns @param {Visibility} visibility
  * @param {DuplicateQuery[]} batch @param {boolean} near @param {number} threshold @param {string | undefined} excluded
- * @param {boolean} [approximateNear] @param {boolean} [textMarks] */
-export async function duplicateMatches(query, scope, ns, visibility, batch, near, threshold, excluded, approximateNear = false, textMarks = false) {
+ * @param {boolean} [approximateNear] @param {boolean} [textMarks] @param {number} [maxOwnRows] */
+export async function duplicateMatches(query, scope, ns, visibility, batch, near, threshold, excluded, approximateNear = false, textMarks = false,
+  maxOwnRows = OWN_ROWS_LIMIT) {
   const hashes = batch.map(exactHashes);
   const exactRows = await exactCandidates(query, scope.owner,
     visibility.candidateColumns([scope.namespace], { textMarks, exact: true, distance: batch.some(item => item.embedding?.length === 1536) }),
@@ -119,8 +120,8 @@ export async function duplicateMatches(query, scope, ns, visibility, batch, near
     const vector = near ? nearVector(item.embedding) : null;
     if (vector !== null) {
       if (approximateNear && compareAll === undefined) {
-        const { rows: [{ own }] } = await query(OWN_ROWS, [scope.owner, OWN_ROWS_LIMIT + 1]);
-        compareAll = own <= OWN_ROWS_LIMIT;
+        const { rows: [{ own }] } = await query(OWN_ROWS, [scope.owner, maxOwnRows + 1]);
+        compareAll = own <= maxOwnRows;
       }
       const useIndex = approximateNear && !compareAll;
       if (useIndex && restoreSort === undefined) restoreSort = await setupNearIndexScan(query);
