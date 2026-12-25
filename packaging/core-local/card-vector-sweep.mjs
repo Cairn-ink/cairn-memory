@@ -11,6 +11,11 @@ const warmStepMs = 250;
 const warmDelay = 25;
 const warmWriteMs = 75;
 const warmWriteGap = 100;
+// Steps without progress, also the last step of a scan, may take 16 seconds,
+// and after that 2.5 % of the time.
+const warmStallMs = 16_000;
+const warmRestFactor = 40;
+const warmRises = 6;
 
 // Both context tools require intent and types. Core normalizes mixed types
 // to this order before choosing the persistent lexical projection.
@@ -47,9 +52,33 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let warmController;
   let warming;
   let emptyCardQuery;
+  let warmRestUntil = -Infinity;
+  let warmMoved = false;
+  let stalledMs = 0;
+  let stalledAt = 0;
+  let scannedCards = 0;
+  let mostCards = 0;
+  let rises = 0;
   const read = work => uow.run(owner, { readOnly: true }, work);
   const cardGenerations = () => read(tx => contextRead.snapshotState(tx, readSet, ['card']));
   const containsCards = generations => generations.some(({ card }) => card !== 0);
+
+  // A new highest count is progress. A save starts the scan again from a lower
+  // count, and then several rises in a row show that it moves.
+  function scanMoved(eligible) {
+    const rose = eligible > scannedCards;
+    if (rose) rises++;
+    else if (eligible < scannedCards) rises = 0;
+    scannedCards = eligible;
+    if (!rose || (eligible <= mostCards && rises < warmRises)) return false;
+    mostCards = eligible;
+    return true;
+  }
+
+  function moved() {
+    warmMoved = true;
+    stalledMs = 0;
+  }
 
   async function authorized(signal) {
     if (!authorizeLexical) return true;
@@ -110,6 +139,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
           const { progressed } = await contextRead.prepareLexical(readSet, selection,
             { signal, deadlineAtMs: writeDeadlineAtMs, background: true });
           if (signal.aborted) return;
+          if (progressed) moved();
           index = await observe();
           if (signal.aborted) return;
           if (!index.ready || index.cardPending) {
@@ -132,7 +162,14 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       const result = await read(tx => contextRead.cardVector(tx, readSet, emptyCardQuery, target.model, 0, options));
       // A finished scan can prove that some vectors are missing. The next
       // tick checks whether the snapshot has changed. A timed-out scan resumes.
-      if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
+      if (signal.aborted) return;
+      if (!result.coverage.complete && !active()) {
+        // After a forget, checking one card can take longer than a whole slice,
+        // and the scan starts at that card again every time.
+        if (scanMoved(result.coverage.eligible)) moved();
+        return;
+      }
+      warmSelection++;
     } finally {
       // Leave time between warm write slices for other local writers.
       if (prepared) warmWriteAfter = warmNow() + warmWriteGap;
@@ -140,8 +177,17 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   }
 
   function warmOnce() {
-    warmController = new AbortController();
-    warming = warmStep(warmController.signal).then(next => next ?? warmDelay, () => warmStepMs).finally(() => {
+    const startedAt = warmNow();
+    const { signal } = warmController = new AbortController();
+    warmMoved = false;
+    warming = warmStep(signal).then(next => next ?? warmDelay, () => warmStepMs).finally(() => {
+      if (!warmMoved && !signal.aborted) {
+        const now = warmNow();
+        const spent = Math.min(warmStallMs, Math.max(warmStepMs, now - startedAt));
+        stalledMs = Math.max(0, stalledMs - (now - stalledAt) / warmRestFactor) + spent;
+        stalledAt = now;
+        if (stalledMs >= warmStallMs) warmRestUntil = now + spent * warmRestFactor;
+      }
       warmController = undefined;
       warming = undefined;
     });
@@ -155,7 +201,7 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       cancelWarm = undefined;
       if (shutdown.signal.aborted || foreground || running) return;
       return warmOnce().then(armWarm);
-    }, Math.max(delay, warmWriteAfter - warmNow()));
+    }, Math.max(delay, warmWriteAfter - warmNow(), warmRestUntil - warmNow()));
   }
 
   async function tick() {
@@ -272,7 +318,8 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       warmController?.abort();
       running = tick().then(async delay => {
         await warming;
-        const next = warmEnabled && !shutdown.signal.aborted && !foreground ? await warmOnce() : warmDelay;
+        const next = warmEnabled && !shutdown.signal.aborted && !foreground &&
+          warmNow() >= warmRestUntil ? await warmOnce() : warmDelay;
         running = undefined;
         arm(delay);
         armWarm(next);
