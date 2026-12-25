@@ -322,8 +322,8 @@ if (process.env.PROBE_DISK) {
   await check('and once more', [true], () => talk(1, ['resume', id], { typed: true }));
   await check('a new conversation on the other number', [true, true], () => talk(2));
   for (const row of report.cases) for (const value of row.words ?? []) console.log(`TIMES ${row.label} ${value}: ${times(value)}`);
-  console.log('STATUS disk ' + (await status()).slice(0, 1200)); const again = await newer(); console.log(`SETUP again exit ${again.code} ${again.text.slice(-500)}`);
-  await check('after setup again', [true], () => talk(1)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
+  if (report.cases.some(row => (row.words ?? []).some(value => times(value) > 1))) { console.log('CASE DIFF something was sent twice'); report.cases.push({ label: 'nothing twice', ok: false }); }
+  console.log('STATUS disk ' + (await status()).slice(0, 1200)); await stopServers(); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
 if (process.env.PROBE_LATE) {
   // After the upgrade: is what is said to each tool in the database, and in which table of which file?

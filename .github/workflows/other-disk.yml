@@ -53,6 +53,8 @@ jobs:
           sudo mkdir -p /mnt/own; sudo mount /dev/loop40 /mnt/own; sudo chown "$(id -u):$(id -g)" /mnt/own; chmod 700 /mnt/own; stat -c 'number %d' /mnt/own
           cat > "$RUNNER_TEMP/move.sh" <<'END'
           set -eu
+          # A restart ends every program.
+          sudo fuser -k -m /mnt/own >/dev/null 2>&1 || true; sleep 3
           for i in $(seq 20); do sudo umount /mnt/own 2>/dev/null && break; sleep 2; done
           if mountpoint -q /mnt/own; then sudo fuser -vm /mnt/own 2>&1 | awk '{print $NF}' | sort | uniq -c; exit 1; fi
           from=$(sudo losetup -j /var/disk.img | cut -d: -f1); to=/dev/loop41; [ "$from" = /dev/loop41 ] && to=/dev/loop40
