@@ -159,7 +159,9 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
   const question = 'Turn on automatic memory for Codex?', folder = at('earlier'); mkdirSync(folder);
   if (spawnSync('tar', ['-xzf', process.env.PROBE_EARLIER, '-C', folder]).status !== 0) throw new Error('the earlier installer does not unpack');
   const old = { program: join(folder, 'package/bin/memory.mjs') };
-  const earlier = await setup({ ...old }, 'setup', ...flags, '--lang', 'en');
+  // PROBE_LATE: which tools the person had there. "both"; "no": Codex refused at its question; "flag": --client claude, as that release says itself on a Mac.
+  const late = process.env.PROBE_LATE, had = late === 'flag' ? ['--client', 'claude'] : []; if (late === 'no') old.no = 'Connect Codex';
+  const earlier = await setup({ ...old }, 'setup', ...flags, ...had, '--lang', 'en');
   console.log(`EARLIER exit ${earlier.code}, hooks ${await approve(launcher).catch(error => clean(error.message))}`);
   if (earlier.code !== 0 || asked === 'next') console.log('EARLIER says ' + earlier.text.slice(-2600));
   if (asked === 'next') {
@@ -175,7 +177,7 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
     const told = await look('after the first run of the earlier installer');
     if (!told.includes('Local cutover active') && !process.env.PROBE_ONCE) {
       // The first run can stay on the former engine. This is what a person does then.
-      const again = await patient(() => setup({ ...old }, 'setup', ...flags, '--lang', 'en'), 'EARLIER'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
+      const again = await patient(() => setup({ ...old }, 'setup', ...flags, ...had, '--lang', 'en'), 'EARLIER'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
       if (again.text.includes('local-cutover --confirm')) { const last = await setup({ ...old }, 'local-cutover', '--confirm', '--lang', 'en'); console.log(`EARLIER confirm: exit ${last.code} ${last.text.slice(0, 1200)}`); }
       console.log('EARLIER hooks now ' + await approve(launcher).catch(error => clean(error.message)));
       await look('after the second run of the earlier installer');
@@ -296,6 +298,20 @@ if (process.env.PROBE_TIME) {
   await approve(native); await check(`${count} turns, only the look`, many.map(() => false), () => editor(native, count));
   const looks = readFileSync(told, 'utf8').trim().split('\n').map(line => JSON.parse(line)); tell(`the look alone, found ${looks.filter(([, found]) => found).length}`, looks.map(([ms]) => ms));
   writeFileSync(out, JSON.stringify(report, null, 2)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
+}
+if (process.env.PROBE_LATE) {
+  // After the upgrade: is what is said to each tool in the database, and in which table of which file?
+  const where = value => files(store).flatMap(file => { let db; try { db = new DatabaseSync(file, { readOnly: true });
+    return db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%'").all().filter(({ name }) => db.prepare(`PRAGMA table_info("${name}")`).all().some(({ name: column }) => db.prepare(`SELECT count(*) AS n FROM "${name}" WHERE CAST("${column}" AS TEXT) LIKE ?`).get('%' + value + '%').n)).map(({ name }) => file.slice(store.length + 1).replace(/[0-9a-f-]{30,}/gu, '#') + ' ' + name);
+  } catch { return []; } finally { db?.close(); } });
+  const tell = label => { for (const row of report.cases.filter(row => row.label === label)) for (const value of row.words ?? []) console.log(`WHERE ${label} ${value}: ${where(value).join(', ') || 'nowhere'}`); };
+  await check('Codex, the first conversation', null, () => talk(2));
+  for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+  await check('Codex, two turns', [true, true], () => talk(2)); tell('Codex, two turns');
+  await check('Claude Code, two turns', [true, true], () => talk(2, [], { program: join(bin, 'claude') })); tell('Claude Code, two turns');
+  console.log('STATUS late ' + (await status()).slice(0, 1800)); console.log('STATUS verbose ' + (await setup('status', '--verbose', '--lang', 'en')).text.slice(0, 2500));
+  console.log('AGAIN ' + (await patient(newer, 'AGAIN')).text.slice(-900));
+  await run(process.execPath, [memory, 'daemon', 'stop', '--local']); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
 // The first conversation starts Codex's background server, whose program has to pass its check first.
 await check('the very first conversation', null, () => talk(2));

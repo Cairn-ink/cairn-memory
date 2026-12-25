@@ -1,8 +1,8 @@
-name: from the published release, Mac
+name: a tool added later, Mac
 # From the published release straight to the next one, with the real Claude Code and Codex: set up twice, set up once, and the cloud.
 on:
   push:
-    branches: [ci/from-078]
+    branches: [ci/late-tool]
 permissions:
   contents: read
 concurrency:
@@ -13,7 +13,7 @@ defaults:
     shell: bash
 jobs:
   run:
-    name: ${{ matrix.os }} from the published release
+    name: ${{ matrix.os }} a tool added later
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
@@ -53,18 +53,39 @@ jobs:
           (sw_vers 2>/dev/null || grep PRETTY_NAME /etc/os-release) | tr '\n' ' '; uname -m; "$RUNNER_TEMP/tools/node_modules/.bin/claude" --version
           { echo "PROBE_BASE=$RUNNER_TEMP"; echo "PROBE_PYTHON=$(command -v python3)"; echo "CODEX=$RUNNER_TEMP/tools/node_modules/.bin/codex"
             echo "PROBE_NATIVE=$(find "$RUNNER_TEMP/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"
-      - name: the release before this one, set up twice, then this one
+      - name: 'both, on the new engine before'
         if: ${{ !cancelled() }}
         run: |
-          export PROBE_SHORT=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
-          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/next.json"
-      - name: the release before this one, set up once, then this one
+          export PROBE_LATE=both PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY both, on the new engine before"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
+      - name: 'both, still on the former engine'
         if: ${{ !cancelled() }}
         run: |
-          export PROBE_SHORT=1 PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
-          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/once.json"
-      - name: the cloud, from the release before this one
+          export PROBE_LATE=both PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY both, still on the former engine"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
+      - name: 'no, on the new engine before'
         if: ${{ !cancelled() }}
         run: |
-          export PROBE_SHORT=1 PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
-          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz cloud-next "$CODEX" "$RUNNER_TEMP/cloud.json"
+          export PROBE_LATE=no PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY no, on the new engine before"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
+      - name: 'no, still on the former engine'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_LATE=no PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY no, still on the former engine"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
+      - name: 'flag, on the new engine before'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_LATE=flag PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY flag, on the new engine before"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
+      - name: 'flag, still on the former engine'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_LATE=flag PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY flag, still on the former engine"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"

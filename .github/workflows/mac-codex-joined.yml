@@ -34,16 +34,13 @@ jobs:
         run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { ref: '${{ steps.source.outputs.ref }}', path: source }
-      # The release before this one, packed from the commit that it is cut from. Its bytes must be those that were checked.
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: { ref: a7dace53d978fe954064ebc6df259faa3b9c01bf, path: before }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with: { node-version: '24.22.2' }
       - name: installers
         run: |
           mkdir -p "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/later"
-          (cd before/packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/earlier" | tail -1)
-          shasum -a 256 "$RUNNER_TEMP"/earlier/*.tgz | grep '^4717b9379d5ca9f11bf00513269ddb98050e0b6bfd60e096bf102ccb53076507 '
+          # The published release: that is where people come from.
+          npm pack @cairn-ink/memory@0.7.8 --pack-destination "$RUNNER_TEMP/earlier" | tail -1; ls "$RUNNER_TEMP/earlier"
           cd source; git rev-parse HEAD
           npm ci --prefix adapters/mcp --ignore-scripts | tail -1
           npm ci --prefix adapters/openai --ignore-scripts | tail -1
