@@ -47,7 +47,7 @@
 - If you forgot or corrected a memory before the upgrade: a conversation that began before that memory was saved, or within half an hour after, can be hidden after the upgrade, and what you say in it later is not saved. Conversations that begin later are saved as usual, so start a new one.
 - On Windows, Chinese text and signs like ✓ can appear as other characters in `setup` and `status`. Only the display is affected. Before you run them, type `[Console]::OutputEncoding = [Text.Encoding]::UTF8` in PowerShell, or `chcp 65001` in Command Prompt. It lasts until you close that window. You can also add `--lang en` to read them in English.
 
-## 0.3.15 — 2026-12-27: what you tell Claude during a turn is saved too
+## 0.3.15 — 2026-12-26: what you tell Claude during a turn is saved too
 
 - **What you say while Claude is working is now saved:** text you type in between, your choices in Claude's menus together with the question, and plans you approve or send back with your reason. Before, only the message that started the turn and Claude's own words were saved, so a decision you made in a menu was missing. From a menu, only the question, the options you chose and what you typed are sent, never the other options, their descriptions or previews. From other tools nothing is sent, as before. Known credential formats are masked on your computer first.
 - **Runs that a program starts (`claude -p` or the Agent SDK) are no longer saved.** What a program tells Claude to do is not your conversation. Cairn still adds memories to their prompts, and nothing that was saved before is deleted. To save something from such a run, let it call Cairn's own tools.
