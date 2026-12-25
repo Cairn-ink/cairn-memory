@@ -143,10 +143,11 @@ const editor = (program, count) => server(program, async api => {
 });
 
 // After Codex its background program keeps the store open for a while. Setup says so, and asks to try again in a minute or two.
+const BUSY = /store is in use|legacy daemon is still running|legacy store changed during verification/u;
 async function patient(again, who) {
   let last = await again(); const began = Date.now();
-  if (last.code === 2 && /store is in use/u.test(last.text)) console.log(`${who} busy: ${last.text.slice(-420)}`);
-  while (last.code === 2 && /store is in use/u.test(last.text) && Date.now() - began < 300000) { await sleep(20000); last = await again(); }
+  if (last.code === 2 && BUSY.test(last.text)) console.log(`${who} busy: ${last.text.slice(-420)}`);
+  while (last.code === 2 && BUSY.test(last.text) && Date.now() - began < 300000) { await sleep(20000); last = await again(); }
   if (Date.now() - began > 1000) console.log(`${who} waited ${Math.round((Date.now() - began) / 1000)} s, then exit ${last.code}`);
   return last;
 }
