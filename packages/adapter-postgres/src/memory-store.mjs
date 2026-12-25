@@ -46,10 +46,12 @@ function readIndexRevision(tx, committed) {
   });
 }
 
-/** @param {Pick<FactMatchPolicy, "hashSessionKey"> & Pick<import("./raw-options.d.mts").RawOptions, "purgeCards">
- *   & {textMarks?: boolean, nearDuplicate?: boolean, allowNonNullNamespace?: boolean}} [options]
+/** `maxOwnRows`: an owner with more rows is searched for similar memories through the shared vector index.
+ * @param {Pick<FactMatchPolicy, "hashSessionKey"> & Pick<import("./raw-options.d.mts").RawOptions, "purgeCards">
+ *   & {textMarks?: boolean, nearDuplicate?: boolean, allowNonNullNamespace?: boolean, maxOwnRows?: number}} [options]
  * @returns {MemoryStore} */
-export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = true, allowNonNullNamespace = false, hashSessionKey, purgeCards } = {}) {
+export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = true, allowNonNullNamespace = false, maxOwnRows, hashSessionKey,
+  purgeCards } = {}) {
   const columns = textMarks ? CONTENT_COLUMNS + ", core_text_marks" : CONTENT_COLUMNS;
   return {
     async insert(tx, scope, row, receipts, nowMs) {
@@ -241,7 +243,7 @@ export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = t
       return runOperation(tx, async (query, run) => {
         const visibility = await readVisibility(query, tx.owner, hashSessionKey, run.visibilityFacts, visibilityFactReader(tx, run));
         const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, nearDuplicate, nearDistance,
-          excluded, approximateNear, textMarks);
+          excluded, approximateNear, textMarks, maxOwnRows);
         return matches.map(group => group.filter(match => match.kind === "prior" || visible.has(match.id)));
       });
     },
@@ -264,7 +266,7 @@ export function createPostgresMemoryStore({ textMarks = false, nearDuplicate = t
         const blockedPositions = queries.flatMap((item, i) => visibility.blocks(selection, item, mode, sourceMemory) ? [i] : []);
         const near = nearDuplicate && options?.nearDuplicate !== false;
         const { matches, visible } = await duplicateMatches(query, selection, ns, visibility, queries, near, NEAR_DUPLICATE_DISTANCE,
-          excluded, approximateNear, textMarks);
+          excluded, approximateNear, textMarks, maxOwnRows);
         const hiddenIds = [...new Set(matches.flatMap(group => group.flatMap(match =>
           match.kind === "stored" && !visible.has(match.id) ? [match.id] : [])))].sort(compareUtf8);
         return { matches, blockedPositions, blockedSession, hiddenIds };

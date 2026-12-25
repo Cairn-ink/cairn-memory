@@ -263,11 +263,11 @@ async function requireLiveToken(query, owner, token, now, columns = "") {
 
 /** @param {CaptureOptions} options @returns {CapturePorts} */
 export function createPostgresCapturePorts(options) {
-  const { now = Date.now, lineageSecret, fingerprintKeys, hashSessionKey, textMarks, nearDuplicate, allowNonNullNamespace,
+  const { now = Date.now, lineageSecret, fingerprintKeys, hashSessionKey, textMarks, nearDuplicate, allowNonNullNamespace, maxOwnRows,
     wholeDocuments = false } = options ?? {};
   const forgetOptions = { fingerprintKeys, wholeDocuments };
   const captureProofs = createCaptureProofs(lineageSecret);
-  const memories = createPostgresMemoryStore({ textMarks, nearDuplicate, allowNonNullNamespace, hashSessionKey });
+  const memories = createPostgresMemoryStore({ textMarks, nearDuplicate, allowNonNullNamespace, maxOwnRows, hashSessionKey });
   /** @type {WeakMap<Tx, Map<string, { lease: string, positions: Set<number> }>>} */
   const selections = new WeakMap();
   // Only the opaque handle travels by identity. The writer validates it

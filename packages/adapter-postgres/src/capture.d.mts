@@ -20,6 +20,8 @@ export interface CaptureOptions {
   textMarks?: boolean;
   nearDuplicate?: boolean;
   allowNonNullNamespace?: boolean;
+  /** As for the memory store. */
+  maxOwnRows?: number;
 }
 
 export function createPostgresCapturePorts(options: CaptureOptions): Required<CaptureClaim> & SourceFilter & Required<CaptureFinish>;
