@@ -208,6 +208,11 @@ const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,a
 
 // Local mode without --client: with it, a first install gets the former engine.
 const newer = () => setup('setup', ...flags, '--lang', 'en');
+if (process.env.PROBE_FIRST) {
+  // The new installer connects Codex by itself first, while the person is still on the former engine. Only then comes the upgrade.
+  const { code, text } = await patient(() => setup('setup', ...flags, '--client', 'codex', '--lang', 'en'), 'FIRST'); console.log(`FIRST exit ${code} ${text.slice(-1100)}`);
+  console.log('FIRST hooks ' + await approve(launcher).catch(error => clean(error.message))); await check('Codex, connected before the upgrade', null, () => talk(2));
+}
 let first = asked === 'next' ? await patient(newer, 'NOW') : await newer();
 if (asked === 'next') console.log('NOW says ' + first.text.slice(-2600));
 if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(first.text)) {
