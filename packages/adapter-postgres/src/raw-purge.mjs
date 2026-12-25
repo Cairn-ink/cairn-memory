@@ -13,7 +13,7 @@ import { namespaceKey } from "./memory-input.mjs";
 import { sourceAddressClientPredicates } from "./memory-rows.mjs";
 import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions, isSavedDocument, savedDocumentSql } from "./raw-session.mjs";
-import { createRawScanFingerprints, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
+import { createRawScanFingerprints, createUnrelatedCheck, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawFactVerdict } from "./raw-visibility.mjs";
 
 /** @import { Scope } from "../../core/src/ports/common.d.ts" */
@@ -144,8 +144,9 @@ export async function rawTextDefinitelyWithheld(content, legacy, keys, facts, sc
 }
 
 /** @param {Scope} scope @param {FingerprintKeys} keys @param {readonly PreparedRowMatchFact[]} facts
- * @param {RawScanFingerprints} [scanFingerprints] @param {ReadonlySet<string>} [grams] */
-export function prepareRawTextMatcher(scope, keys, facts, scanFingerprints, grams) {
+ * @param {RawScanFingerprints} [scanFingerprints] @param {ReadonlySet<string>} [grams]
+ * @param {(content: string) => boolean} [unrelated] Tells whether a message needs no fingerprints. */
+export function prepareRawTextMatcher(scope, keys, facts, scanFingerprints, grams, unrelated) {
   /** @type {Map<string, boolean>} */
   const contentMatches = new Map();
   let cachedLength = 0;
@@ -158,8 +159,8 @@ export function prepareRawTextMatcher(scope, keys, facts, scanFingerprints, gram
     if (content === "" || !facts.length) return false;
     let matched = contentMatches.get(content);
     if (matched === undefined) {
-      const passages = await fingerprintPassages(content, keys, false, scanFingerprints, grams);
-      matched = passages.some(passage => matchesPassage(content, passage));
+      matched = !unrelated?.(content) && (await fingerprintPassages(content, keys, false, scanFingerprints, grams))
+        .some(passage => matchesPassage(content, passage));
       if (contentMatches.size < TEXT_MATCH_CACHE_ENTRIES && cachedLength + content.length <= TEXT_MATCH_CACHE_UTF16) {
         contentMatches.set(content, matched);
         cachedLength += content.length;
@@ -244,14 +245,20 @@ export function archiveDenialKeys(fingerprintKeys, wholeDocuments) {
   };
 }
 
-/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} keys */
-export function forgottenSourceFilter(scope, facts, keys) {
+/** @param {Scope} scope @param {readonly StoredFact[]} facts @param {RawFactVerdictOptions} keys
+ * @param {(content: string) => boolean} [unrelated] Tells whether a message needs no fingerprints. */
+export function forgottenSourceFilter(scope, facts, keys, unrelated) {
   const forget = facts.filter(({ fact }) =>
     fact.kind === "text" && fact.origin === "forget" && (fact.namespace ?? null) === scope.namespace);
   if (!forget.length) return undefined;
   const verdict = createRawFactVerdict(scope, forget, keys);
+  /** Whether these facts can settle any message: one without words is visible then.
+   * It is judged as a message, because a document is compared with less. @type {Promise<boolean> | undefined} */
+  let settles;
   /** @param {Parameters<SourceMatch>[0]} source @param {boolean} [positiveOnly] */
   const denies = async (source, positiveOnly = false) => {
+    if (unrelated?.(source.content) &&
+        await (settles ??= verdict({ ...source, sessionId: "", content: "-" }).then(result => result === "visible"))) return false;
     const result = await verdict(source, positiveOnly);
     return positiveOnly ? result === "withheld" : result !== "visible";
   };
@@ -365,9 +372,16 @@ async function siblingSources(query, scope, facts) {
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
  * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
 export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
+  // The first message that is compared brings the keys and the grams. From then on, others can be skipped.
+  /** @type {Awaited<ReturnType<typeof createUnrelatedCheck>>} */
+  let unrelated;
   const denies = forgottenSourceFilter(scope, facts, {
-    ...keys, scanFingerprints, verifyGrams: forgetTexts && (signers => verifyForgetGrams(facts, signers, forgetTexts)),
-  });
+    ...keys, scanFingerprints, verifyGrams: forgetTexts && (async signers => {
+      const grams = await verifyForgetGrams(facts, signers, forgetTexts);
+      unrelated = grams && await createUnrelatedCheck(facts, signers, forgetTexts, grams);
+      return grams;
+    }),
+  }, content => unrelated?.(content) === true);
   if (!denies) return 0;
   const keeps = keys.keepSiblingMemories ? await siblingSources(query, scope, facts) : undefined;
   const raw = await scanRawText(query, scope, { denies, keeps, record });
@@ -387,17 +401,18 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
       !keys.some(({ key }) => key.id === fact.text.keyId))) throw new CoreError("forget_key_unavailable");
   const grams = options.forgetTexts && await verifyForgetGrams(facts, signers(), options.forgetTexts);
   const scanFingerprints = options.scanFingerprints ?? (grams && createRawScanFingerprints(grams));
+  const unrelated = grams && options.forgetTexts && await createUnrelatedCheck(facts, signers(), options.forgetTexts, grams);
   const forget = facts.filter(({ fact }) => fact.origin === "forget");
-  const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact), scanFingerprints, grams);
+  const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact), scanFingerprints, grams, unrelated);
   const matchForget = !forget.length ? undefined : forget.length === facts.length ? matchText :
-    prepareRawTextMatcher(scope, keys, forget.map(prepareRowMatchFact), scanFingerprints, grams);
+    prepareRawTextMatcher(scope, keys, forget.map(prepareRowMatchFact), scanFingerprints, grams, unrelated);
   /** @param {LedgerMessage} message */
   const matches = ({ content, legacy_fingerprint }) => matchText(content, legacy_fingerprint);
   /** @type {LedgerMatch | undefined} */
   const matchesForget = matchForget && (({ content, legacy_fingerprint }) => matchForget(content, legacy_fingerprint));
   const { wholeDocuments, forgottenDocuments = [] } = options;
   const denies = forgottenSourceFilter(scope, facts, { fingerprintKeys: signers, scanFingerprints, wholeDocuments,
-    verifyGrams: grams && (() => Promise.resolve(grams)) });
+    verifyGrams: grams && (() => Promise.resolve(grams)) }, unrelated);
   const keeps = options.keepSiblingMemories ? await siblingSources(query, scope, facts) : undefined;
   const namedDocuments = wholeDocuments ? forgottenDocuments : undefined;
   const masked = facts.some(({ fact }) => fact.text.maskedSpans !== undefined);
