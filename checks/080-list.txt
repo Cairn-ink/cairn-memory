@@ -1,0 +1,1 @@
+node packaging/test/core-local-card-scan-stall.check.mjs
