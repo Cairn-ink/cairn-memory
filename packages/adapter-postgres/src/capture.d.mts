@@ -22,6 +22,8 @@ export interface CaptureOptions {
   allowNonNullNamespace?: boolean;
   /** See `RawOptions.originalText`. */
   originalText?: boolean;
+  /** As for the memory store. */
+  maxOwnRows?: number;
 }
 
 export function createPostgresCapturePorts(options: CaptureOptions): Required<CaptureClaim> & SourceFilter & Required<CaptureFinish>;
