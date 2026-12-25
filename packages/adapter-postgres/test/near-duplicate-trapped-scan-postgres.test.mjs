@@ -17,6 +17,13 @@ async function insert(pool, owner, rows) {
   [owner, rows.map(([id]) => id), rows.map(([, embedding]) => JSON.stringify(embedding))]);
 }
 
+// The index is only read for an owner with more than 2,000 rows. Historical ones count, but they are never compared.
+const addHistorical = (pool, owner) => pool.query(`INSERT INTO memories
+  (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind, currentness)
+  SELECT 'past-' || n, $1, 'past', md5('past' || n) || md5('past' || n), 'fact',
+    ('[-1,' || n || repeat(',0', 1534) || ']')::vector, 'fixture', 'mcp', 'historical'
+  FROM generate_series(1, 2000) AS n`, [owner]);
+
 function recordingUnitOfWork(source) {
   const reads = [];
   const uow = createPostgresUnitOfWork({
@@ -57,6 +64,8 @@ test("approximate duplicate reads fall back to exact when the index scan stops s
   // therefore always has more eligible rows than the scan returns, whatever shape the graph took.
   await insert(pool, scope.owner, [["owner-near", vector(1, 0.2)], ["owner-far", vector(0, 1)], ["owner-zero", vector(0, 0)]]);
 
+  await addHistorical(pool, scope.owner);
+
   const { uow, reads } = recordingUnitOfWork(source);
   const memories = createPostgresMemoryStore();
   await uow.run(scope.owner, { readOnly: true }, async tx => {
@@ -85,6 +94,8 @@ test("approximate duplicate reads with enough rows skip the eligibility count an
     const angle = (n + 1) * Math.PI / 400;
     return [`owner-${String(n).padStart(3, "0")}`, vector(Math.cos(angle), Math.sin(angle))];
   }));
+
+  await addHistorical(pool, scope.owner);
 
   const { uow, reads } = recordingUnitOfWork(source);
   const memories = createPostgresMemoryStore();

@@ -19,6 +19,13 @@ const exactNearSql = `SELECT id, core_namespace, revision, (EXTRACT(EPOCH FROM u
           AND currentness IS DISTINCT FROM 'historical'
         ORDER BY embedding <=> $3::vector, updated_at DESC, id COLLATE "C" DESC LIMIT $6`;
 
+// The index is only read for an owner with more than 2,000 rows. Historical ones count, but they are never compared.
+const addHistorical = (pool, owner) => pool.query(`INSERT INTO memories
+  (id, user_id, text, text_hash, kind, embedding, embedding_model, source_kind, currentness)
+  SELECT 'past-' || n, $1, 'past', md5('past' || n) || md5('past' || n), 'fact',
+    ('[-1,' || n || repeat(',0', 1534) || ']')::vector, 'fixture', 'mcp', 'historical'
+  FROM generate_series(1, 2000) AS n`, [owner]);
+
 test("Postgres duplicate options preserve exact SQL, filters, hash lookup, and final ranking", migrationDbTest, async t => {
   const { pool, source } = await migrationDatabase(t);
   await pool.query("INSERT INTO users (id) VALUES ($1), ('other-owner')", [scope.owner]);
@@ -43,6 +50,8 @@ test("Postgres duplicate options preserve exact SQL, filters, hash lookup, and f
       VALUES ($1, $2, $1, $3, 'fact', $4, 'fixture', 'mcp', $5, $6, $7)`,
     [id, owner, hash(key), JSON.stringify([...vector]), date, currentness, namespace]);
   }
+
+  await addHistorical(pool, scope.owner);
 
   const nearReads = [];
   const settings = [];

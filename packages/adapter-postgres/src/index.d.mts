@@ -207,7 +207,8 @@ export function readVisibility(
 export function selectMemory(query: Connection["query"], owner: string, namespace: null, id: string): Promise<MemoryEntry | null>;
 
 type MemoryReadOptions = SessionHashOptions & { textMarks?: boolean; allowNonNullNamespace?: boolean };
-export function createPostgresMemoryCandidates(options?: MemoryReadOptions): { lexical: LexicalCandidates; vector: VectorCandidates };
+/** An owner with more than `maxOwnVectors` embedded memories (5,000 by default) is searched through the shared vector index. */
+export function createPostgresMemoryCandidates(options?: MemoryReadOptions & { maxOwnVectors?: number }): { lexical: LexicalCandidates; vector: VectorCandidates };
 export function createPostgresRawReads(options: RawReadOptions): RawCandidates & ListRawMessages;
 export function createPostgresMemoryReads(options?: MemoryReadOptions | (MemoryReadOptions & RawReadOptions)): {
   durableSourceDenials: true;

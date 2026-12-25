@@ -133,7 +133,7 @@ test("ANN pagination restores sorting before receipt reads and disables it for t
 });
 
 function vector(tx) {
-  return createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 1);
+  return createPostgresMemoryCandidates({ maxOwnVectors: 0 }).vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 1);
 }
 
 for (const readOnly of [true, false]) {

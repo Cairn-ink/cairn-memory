@@ -42,7 +42,7 @@ test("ANN coverage reports the statement pool sizes and omits them on other path
       };
     },
   });
-  const { vector } = createPostgresMemoryCandidates();
+  const { vector } = createPostgresMemoryCandidates({ maxOwnVectors: 0 });
   const axis = new Float32Array(1536);
   axis[0] = 1;
   const cases = [
