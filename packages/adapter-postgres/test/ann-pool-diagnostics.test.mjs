@@ -52,7 +52,7 @@ test("pool totals preserve the ANN coverage rule", async t => {
           };
         },
       });
-      const { vector } = createPostgresMemoryCandidates();
+      const { vector } = createPostgresMemoryCandidates({ maxOwnVectors: 0 });
       const result = await uow.run(owner, { readOnly: true },
         tx => vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 2));
       assert.equal(result.rows.length, 2);

@@ -14,6 +14,9 @@ const BATCH_SIZE = 128;
 const ANN_POOL_SIZE = 400;
 const MAX_VECTOR_PAGES = 8;
 const MAX_VECTOR_OVERFETCH = 512;
+// The vector index is shared by all owners, and a scan passes the entries of the others until it has filled its pool.
+// Up to this many embedded memories, the distances of all of the owner's own ones are computed instead.
+const MAX_OWN_VECTORS = 5_000;
 const VECTOR_DIMENSION = 1536;
 const MAX_COVERAGE_DENIAL_CHECKS = 1000;
 const SUPPRESSION_CUTOFF = SUPPRESSION_DISTANCE + SUPPRESSION_DISTANCE_TOLERANCE;
@@ -118,9 +121,10 @@ export function factVectorsJson(facts, stats) {
   return sent.length ? `[${sent.join(",")}]` : null;
 }
 
-/** @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & {textMarks?: boolean, allowNonNullNamespace?: boolean}} [options]
+/** `maxOwnVectors`: an owner with more embedded memories is searched through the shared vector index.
+ * @param {Pick<import("../../core/src/index.mjs").FactMatchPolicy, "hashSessionKey"> & {textMarks?: boolean, allowNonNullNamespace?: boolean, maxOwnVectors?: number}} [options]
  * @returns {{ lexical: LexicalCandidates, vector: VectorCandidates }} */
-export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = false, allowNonNullNamespace = false } = {}) {
+export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = false, allowNonNullNamespace = false, maxOwnVectors = MAX_OWN_VECTORS } = {}) {
   return {
     lexical: {
       async lexical(tx, scope, queryText, depth) {
@@ -185,6 +189,8 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             FROM memories WHERE ${MEMORY_FILTER}`, [...params, matchesDimension, model]);
           let eligible = Number(counts.eligible);
           let embedded = Number(counts.embedded);
+          // An exact read also returns the memories that are hidden below.
+          const embeddedRows = embedded;
           const gap = eligible - embedded;
 
           const identities = visibility.identityFacts(namespaces).map(fact => ({
@@ -223,7 +229,11 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
           const forgottenVectors = visibility.hasVectors(namespaces);
           const columns = visibility.candidateColumns(namespaces, { skipEmbedding: true, textMarks });
           const pageSize = Math.min(depth * 4, MAX_VECTOR_OVERFETCH);
-          const preferIndex = embedded > pageSize * MAX_VECTOR_PAGES;
+          const preferIndex = embedded > Math.max(pageSize * MAX_VECTOR_PAGES, maxOwnVectors);
+          // Hidden memories can take up whole pages of an exact read. If the pages could not hold every row, the later
+          // ones are larger, so that the read ends at the depth or at the last row and not at the page limit.
+          const laterPageSize = embeddedRows <= pageSize * MAX_VECTOR_PAGES ? pageSize
+            : Math.ceil(embeddedRows / (MAX_VECTOR_PAGES - 1));
           const zeroQuery = values.every(value => value === 0);
           /** @type {Set<string>} */
           const seen = new Set();
@@ -238,7 +248,6 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
           async function collect(mode) {
             const ann = mode === "ann";
             const exact = mode === "exact";
-            const size = ann ? ANN_POOL_SIZE : pageSize;
             const distance = ann || exact ? "embedding <=> $8::vector" : "1::float8";
             const filter = ann ? `AND id <> ALL ($10::text[]) AND ${distance} <> 'NaN'::float8`
               : exact ? `AND ($10::float8 IS NULL OR ${distance} > $10)
@@ -262,6 +271,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
               // Under relaxed ordering a distance boundary can skip candidates on extension.
               // Exclude every previously checked ID in the same snapshot, including hidden rows.
               const cursor = ann ? [...seen] : exact ? afterDistance : page * pageSize;
+              const size = ann ? ANN_POOL_SIZE : exact && page > 0 ? laterPageSize : pageSize;
               const arguments_ = [...params, model, JSON.stringify(values), size, cursor];
               if (ann && previousSortOn && !sortDisabled) {
                 await query(DISABLE_SORT);

@@ -124,7 +124,7 @@ test("every candidate page compares with the stored forgotten vectors, and sends
       };
     },
   });
-  await run(owner, { readOnly: true }, tx => createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 50));
+  await run(owner, { readOnly: true }, tx => createPostgresMemoryCandidates({ maxOwnVectors: 0 }).vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 50));
   assert.ok(sent.length >= 2, `pages read: ${sent.length}`);
   for (const count of sent) assert.equal(count, 10);
 });

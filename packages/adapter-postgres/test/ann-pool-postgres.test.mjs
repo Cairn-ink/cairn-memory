@@ -111,7 +111,7 @@ test("a 400-row ANN pool recovers the exact top 50 and feeds the existing fusion
   await seed(pool, false);
   const pages = [];
   const uow = createPostgresUnitOfWork(recordingSource(pool, pages, 8));
-  const candidates = createPostgresMemoryCandidates();
+  const candidates = createPostgresMemoryCandidates({ maxOwnVectors: 0 });
   let strictMisses = 0;
   for (const angle of [0.04, 0.21, 0.44, 0.72, 0.95]) {
     const vector = direction(angle);
@@ -160,7 +160,7 @@ test("pool extension has no gaps or duplicates and honors committed suppression"
   await seed(pool, true);
   const vector = direction(0);
   const pages = [];
-  const candidates = createPostgresMemoryCandidates();
+  const candidates = createPostgresMemoryCandidates({ maxOwnVectors: 0 });
   const uow = createPostgresUnitOfWork(recordingSource(pool, pages));
   const search = depth => uow.run(owner, readOnly, tx => candidates.vector.vector(tx, scope, vector, model, depth));
   const before = await search(5);
@@ -226,7 +226,7 @@ test("zero-vector fallback cannot complete a bounded ANN scan", migrationDbTest,
   const vector = direction(0);
   const pages = [];
   const uow = createPostgresUnitOfWork(recordingSource(pool, pages, 1, 1));
-  const candidates = createPostgresMemoryCandidates();
+  const candidates = createPostgresMemoryCandidates({ maxOwnVectors: 0 });
   const result = await uow.run(owner, readOnly, tx => candidates.vector.vector(tx, scope, vector, model, 3));
   assert.equal(pages.length, 1);
   const annIds = pages[0].rows.map(row => row.id);

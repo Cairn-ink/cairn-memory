@@ -67,7 +67,7 @@ test("Postgres batches preserve timeouts, ANN plans, ordered IDs and enable_sort
       // Use the active connection directly for SHOW, which is outside the adapter SQL lint.
       assert.equal(await show("lock_timeout"), "5s");
       assert.equal(await show("statement_timeout"), "30s");
-      const result = await createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 5);
+      const result = await createPostgresMemoryCandidates({ maxOwnVectors: 0 }).vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 5);
       assert.equal(result.coverage.complete, true);
       assert.equal(await show("enable_sort"), initialSort);
       return result.rows.map(row => row.ref.id);

@@ -48,7 +48,7 @@ test("ANN emits a materialized 400-row pool and the same exact SQL with and with
       };
     } });
     const result = await uow.run(owner, { readOnly: true },
-      tx => createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 50));
+      tx => createPostgresMemoryCandidates({ maxOwnVectors: 0 }).vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 50));
     assert.equal(result.rows.length, 50);
     assert.deepEqual(result.coverage, { eligible: 2000, embedded: 2000, complete: true, pool: { requested: 400, returned: 400 } });
 
@@ -120,7 +120,7 @@ test("ANN coverage distinguishes filled, exhausted, and cut-off pools", async t 
         };
       } });
       const result = await uow.run(owner, { readOnly: true },
-        tx => createPostgresMemoryCandidates().vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 2));
+        tx => createPostgresMemoryCandidates({ maxOwnVectors: 0 }).vector.vector(tx, { owner, namespaces: [null] }, axis, "test", 2));
       assert.deepEqual(observed, calls);
       assert.equal(result.rows.length, 2);
       assert.deepEqual(result.coverage, { eligible: embedded, embedded, complete, pool: { requested: 400, returned: ann } });

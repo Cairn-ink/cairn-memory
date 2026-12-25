@@ -163,7 +163,7 @@ test("a broad ANN read without queryBatch preserves the default statement trace"
   const owner = "owner";
   const vector = new Float32Array(1536);
   vector[0] = 1;
-  const candidates = createPostgresMemoryCandidates();
+  const candidates = createPostgresMemoryCandidates({ maxOwnVectors: 0 });
   await uow.run(owner, { readOnly: true }, tx =>
     candidates.vector.vector(tx, { owner, namespaces: [null] }, vector, "test", 1));
 

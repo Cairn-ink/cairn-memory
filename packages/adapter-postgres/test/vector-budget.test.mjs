@@ -61,7 +61,7 @@ async function vector(candidates, depth, annPools = []) {
     },
   });
   return uow.run(owner, { readOnly: true },
-    tx => createPostgresMemoryCandidates().vector.vector(tx, scope, axis, "test", depth));
+    tx => createPostgresMemoryCandidates({ maxOwnVectors: 0 }).vector.vector(tx, scope, axis, "test", depth));
 }
 
 test("P1-6 and P1-11 budget cannot report complete after skipping the only visible vector", async () => {
