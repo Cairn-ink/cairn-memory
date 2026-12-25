@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 
-import { open, readdir, readFile, stat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, readFile, stat, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { constants, existsSync, mkdirSync, rmSync } from "node:fs";
 import { accountFingerprint as fingerprintOf, accountFingerprintNow } from "../lib/account.mjs";
 import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine, noticeAction, startedByProgram } from "../lib/automatic-memory.mjs";
 
@@ -79,6 +79,50 @@ const prepareContextRead = action === "recall" && token && contextReadEnabled &&
 const contextReadStateModule = prepareContextRead
   ? import("../lib/context-read-state.mjs").catch(() => undefined) : undefined;
 let fingerprint;
+// Claude Code makes this plugin's data folder with the account's umask. Where that lets the
+// group write (0002, as on Ubuntu), every later check refuses the folder, and nothing is saved.
+// The folder is Cairn's alone, so it takes that permission away and the checks stay as they are.
+async function ownFolderOnly(path) {
+  const own = process.getuid?.();
+  const folder = own === undefined ? undefined
+    : await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => undefined);
+  if (!folder) return;
+  const canWrite = async () => ((await folder.stat()).mode & 0o022) !== 0;
+  // What another account could put here before is never taken for ours: the checks go on refusing.
+  const ours = async () => {
+    for (const name of await readdir(path)) {
+      const entry = await lstat(join(path, name)).catch((error) => { if (error.code !== "ENOENT") throw error; });
+      if (entry && (entry.uid !== own || entry.isSymbolicLink())) return false;
+    }
+    const opened = await folder.stat();
+    return opened.uid === own && sameFile(await lstat(path), opened);
+  };
+  try {
+    if (!await canWrite() || !await ours()) return;
+    await withFileLock(join(path, "own-folder.lock"), async () => {
+      if (!await canWrite() || !await ours()) return; // Another hook was first, or somebody put something here.
+      // Nothing could be saved here so far, and nothing noted whose words those were. So saving begins now,
+      // as after a pause: this has to be on the disk before the folder counts as ours.
+      const begins = join(path, "hosted-pause-rotation.json"), mark = randomUUID(), written = `${begins}.${mark}`;
+      try {
+        const file = await open(written, "wx", 0o600);
+        try { await file.writeFile(mark); await file.sync(); } finally { await file.close(); }
+        await rename(written, begins);
+        await folder.sync();
+      } catch (error) {
+        await unlink(written).catch(() => {});
+        throw error;
+      }
+      const { mode } = await folder.stat();
+      let kept = false;
+      try {
+        await folder.chmod(mode & 0o7755);
+        // Now nobody else can put anything here, so this look is the one that counts.
+        kept = await ours() && await readFile(begins, "utf8") === mark;
+      } finally { if (!kept) await folder.chmod(mode & 0o7777); }
+    }, { timeoutMs: 500, pollMs: 10 });
+  } catch { /* The checks refuse what could not be looked at. */ } finally { await folder.close(); }
+}
 const accountFingerprint = () => fingerprint ??= fingerprintOf(endpoint, token);
 // Every saved position of a transcript names its account, so that what one
 // account could not save is never sent to another one. With a single thread-pool
@@ -123,7 +167,7 @@ const { prepareRecallQuery } = await import("../lib/recall-query.mjs");
 const { resolveClient, clientProjectId, parsePairingRecord } = await import("../lib/pairing.mjs");
 const { VERSION } = await import("../lib/version.mjs");
 const { checkStateLock } = await import("../lib/state-lock.mjs");
-const { canonicalHostRoot, privateRead } = await import("../lib/private-state.mjs");
+const { canonicalHostRoot, privateRead, sameFile } = await import("../lib/private-state.mjs");
 const { optionalHostSessionId } = await import("../lib/hosted-contract.mjs");
 const { inspectAutomaticPolicy } = await import("../lib/automatic-policy.mjs");
 const { hostedPauseStatus, completeHostedPauseRotation, observeHostedPause, deferHostedPauseStatus, withHostedPauseGate, hostedPauseMode } = await import("../lib/hosted-pause.mjs");
@@ -1241,6 +1285,14 @@ async function control() {
     return;
   }
   const state = await readControlState(dataDir);
+  const { refusedFolder } = await import("../lib/refused-folder.mjs");
+  // While automatic memory is off, that is the reason, and the hooks leave the folder alone.
+  const off = statusOffMarker && existsSync(statusOffMarker);
+  const refused = hostedConfig?.lexicalRoot && !off && await refusedFolder(dataDir, state.paused, captureStatusNote);
+  if (refused) {
+    process.stdout.write(`Cairn automatic memory: NOT saving and not looking up memories${refused}\n`);
+    return;
+  }
   const quota = quotaTarget ? await hostedQuotaStatus(quotaTarget) : { mode: "open" };
   const quotaNote = quota.mode === "invalid" ? "; quota_state_invalid; run resume to repair" :
     quota.mode === "unavailable" || quota.status === "unavailable" ? "; quota gate unavailable" :
@@ -1314,6 +1366,13 @@ try {
         // is only re-checked under the gate; a retargeted alias fails closed.
         hostedConfig.lexicalRoot = hostedConfig.root;
         dataDir = hostedConfig.root = await canonicalHostRoot(hostedConfig.lexicalRoot);
+        if (!binding.paired && !["status", "pause", "resume"].includes(action)) {
+          await ownFolderOnly(hostedConfig.lexicalRoot);
+          // The hook that began a new count may have been stopped before the end, or may still be at it. The
+          // count has to be there before anything reads one, or else the first prompt gets no memories.
+          if (existsSync(join(dataDir, "hosted-pause-rotation.json")))
+            await completeHostedPauseRotation(hostedConfig, { signal: recallSignal, deadlineMs: performance.now() + 1000 }).catch(() => {});
+        }
       }
       quotaTarget = { root: dataDir, targetId: hostedTargetId({ endpoint, token }) };
       post = createJsonPoster({ endpoint, token, ...quotaTarget });

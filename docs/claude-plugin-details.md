@@ -82,7 +82,9 @@ items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`
   hash. Models never supply this id, and it is never logged or sent in telemetry.
   Only the exact old recall schema rejection permits one retry without the field.
 - `/cairn-memory:pause` and `/cairn-memory:resume` control automatic capture and recall.
-- `/cairn-memory:status` reports state without printing the credential.
+- `/cairn-memory:status` reports state without printing the credential. From 0.3.15 it also says when
+  nothing can be saved because other accounts on the computer can change the plugin's data folder. It
+  still says active when the whole folder belongs to another account.
 - Remote endpoints require HTTPS; plain HTTP is accepted only on explicit loopback hosts for local
   development.
 - Content-free telemetry can be disabled in plugin configuration. Its schema accepts only event
