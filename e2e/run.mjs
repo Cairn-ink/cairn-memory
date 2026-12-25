@@ -305,6 +305,26 @@ if (process.env.PROBE_TIME) {
   const looks = readFileSync(told, 'utf8').trim().split('\n').map(line => JSON.parse(line)); tell(`the look alone, found ${looks.filter(([, found]) => found).length}`, looks.map(([ms]) => ms));
   writeFileSync(out, JSON.stringify(report, null, 2)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
+if (process.env.PROBE_DISK) {
+  // The same files on a disk with another number, as after a restart: the command moves the whole home and Codex itself.
+  const device = () => statSync(home).dev, times = value => service.saved.filter(text => text.includes(value)).length, last = () => JSON.parse(readFileSync(under(join(codexHome, 'sessions'), /^rollout-.*\.jsonl$/u)[0], 'utf8').split('\n', 1)[0]).payload.id;
+  const move = async () => { await stopServers(); await sleep(8000); const old = device(), { code, text } = await run('/bin/bash', [process.env.PROBE_DISK], { cwd: '/' }); console.log(`DISK ${old} -> ${device()} exit ${code} ${text.trim().slice(-600)}`); if (code !== 0 || old === device()) throw new Error('the number did not change'); };
+  await check('the first conversation', null, () => talk(2));
+  for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+  await check('before, two turns', [true, true], () => talk(2)); const id = last(), said = report.cases.at(-1).words;
+  if (process.env.PROBE_OFF) {
+    // Cairn's hooks are off for one turn of that conversation. It must never come later.
+    const on = readFileSync(config, 'utf8'); writeFileSync(config, on.replace(/\n\[hooks\.state\.[\s\S]*$/u, '\n'), { mode: 0o600 });
+    await check('said while the hooks were off', [false], () => talk(1, ['resume', id], { typed: true })); said.push(...report.cases.at(-1).words); await stopServers(); writeFileSync(config, on, { mode: 0o600 });
+  }
+  await move();
+  await check('the same conversation on the other number', [true], () => talk(1, ['resume', id], { typed: true }));
+  await check('and once more', [true], () => talk(1, ['resume', id], { typed: true }));
+  await check('a new conversation on the other number', [true, true], () => talk(2));
+  for (const row of report.cases) for (const value of row.words ?? []) console.log(`TIMES ${row.label} ${value}: ${times(value)}`);
+  console.log('STATUS disk ' + (await status()).slice(0, 1200)); const again = await newer(); console.log(`SETUP again exit ${again.code} ${again.text.slice(-500)}`);
+  await check('after setup again', [true], () => talk(1)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
+}
 if (process.env.PROBE_LATE) {
   // After the upgrade: is what is said to each tool in the database, and in which table of which file?
   const where = value => files(store).flatMap(file => { let db; try { db = new DatabaseSync(file, { readOnly: true });
