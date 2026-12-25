@@ -211,7 +211,8 @@ const newer = () => setup('setup', ...flags, '--lang', 'en');
 if (process.env.PROBE_FIRST) {
   // The new installer connects Codex by itself first, while the person is still on the former engine. Only then comes the upgrade.
   const { code, text } = await patient(() => setup('setup', ...flags, '--client', 'codex', '--lang', 'en'), 'FIRST'); console.log(`FIRST exit ${code} ${text.slice(-1100)}`);
-  console.log('FIRST hooks ' + await approve(launcher).catch(error => clean(error.message))); await check('Codex, connected before the upgrade', null, () => talk(2));
+  // "quiet": nothing approved and nothing said before the upgrade.
+  if (process.env.PROBE_FIRST !== 'quiet') console.log('FIRST hooks ' + await approve(launcher).catch(error => clean(error.message))), await check('Codex, connected before the upgrade', null, () => talk(2));
 }
 let first = asked === 'next' ? await patient(newer, 'NOW') : await newer();
 if (asked === 'next') console.log('NOW says ' + first.text.slice(-2600));

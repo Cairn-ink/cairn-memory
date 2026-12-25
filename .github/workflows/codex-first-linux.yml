@@ -59,9 +59,9 @@ jobs:
           export PROBE_LATE=no PROBE_ONCE=1 PROBE_FIRST=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
           echo "WAY no, still on the former engine, Codex first"
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
-      - name: 'flag, still on the former engine, Codex first'
+      - name: 'flag, still on the former engine, Codex first and nothing in between'
         if: ${{ !cancelled() }}
         run: |
-          export PROBE_LATE=flag PROBE_ONCE=1 PROBE_FIRST=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
-          echo "WAY flag, still on the former engine, Codex first"
+          export PROBE_LATE=flag PROBE_ONCE=1 PROBE_FIRST=quiet PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY flag, still on the former engine, Codex first and nothing in between"
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/late.json"
