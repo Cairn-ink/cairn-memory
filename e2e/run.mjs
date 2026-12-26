@@ -152,8 +152,32 @@ async function patient(again, who) {
   if (Date.now() - began > 1000) console.log(`${who} waited ${Math.round((Date.now() - began) / 1000)} s, then exit ${last.code}`);
   return last;
 }
+// Codex's own background servers of this run, with their managers.
+const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number(line.trim().split(' ')[0]));
+async function stopServers() {
+  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
+  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
+  return old.length;
+}
+// PROBE_DISK=<command>: the same files on a disk with another number, as after a restart. It moves the whole home.
+async function otherNumber() {
+  await stopServers(); if (!service) await stopCairn(); await sleep(8000);
+  const old = statSync(home).dev, { code, text } = await run('/bin/bash', [process.env.PROBE_DISK], { cwd: '/' });
+  console.log(`DISK ${old} -> ${statSync(home).dev} exit ${code} ${text.trim().slice(-600)}`);
+  if (code !== 0 || old === statSync(home).dev) throw new Error('the number did not change');
+}
+// A restart ends every program of the person.
+async function stopCairn() {
+  const mine = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(home) && !line.includes('run.mjs')).map(line => Number(line.trim().split(' ')[0]));
+  for (const signal of ['SIGTERM', 'SIGKILL']) { for (const pid of mine()) try { process.kill(pid, signal); } catch { /* it ended */ } for (const end = Date.now() + 10000; Date.now() < end && mine().length; await sleep(300)); }
+}
+// How often a sentence is in the table of the conversations.
+const times = value => files(store).reduce((sum, file) => { let db; try { db = new DatabaseSync(file, { readOnly: true }); return sum + db.prepare('PRAGMA table_info(cairn_raw_messages)').all().filter(({ type }) => /TEXT|BLOB|^$/iu.test(type)).reduce((most, { name }) => Math.max(most, db.prepare(`SELECT count(*) AS n FROM cairn_raw_messages WHERE CAST("${name}" AS TEXT) LIKE ?`).get('%' + value + '%').n), 0); } catch { return sum; } finally { db?.close(); } }, 0);
+const last = { Codex: () => JSON.parse(readFileSync(under(join(codexHome, 'sessions'), /^rollout-.*\.jsonl$/u)[0], 'utf8').split('\n', 1)[0]).payload.id,
+  'Claude Code': () => under(join(home, '.claude/projects'), /^[0-9a-f-]{36}\.jsonl$/u)[0].split('/').pop().slice(0, -6) };
+const say = { Codex: (count, id) => id ? talk(count, ['resume', id], { typed: true }) : talk(count), 'Claude Code': (count, id) => talk(count, id ? ['--resume', id] : [], { program: join(bin, 'claude') }) };
 const flags = mode === 'cloud' ? ['--cloud', '--endpoint', service.url, '--no-browser', '--client', 'codex'] : ['--local'];
-let early; const before = [];
+let early; const before = [], earlyIds = {};
 if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.env.PROBE_EARLIER)) {
   // A released installer: with it, a Mac saves nothing from Codex.
   const question = 'Turn on automatic memory for Codex?', folder = at('earlier'); mkdirSync(folder);
@@ -182,6 +206,13 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
       console.log('EARLIER hooks now ' + await approve(launcher).catch(error => clean(error.message)));
       await look('after the second run of the earlier installer');
     }
+    if (process.env.PROBE_DISK === undefined || service) { /* no other number */ } else {
+      for (const who of ['Codex', 'Claude Code']) earlyIds[who] = last[who]();
+      await otherNumber();
+      const { code, text } = await setup({ ...old }, 'status', '--lang', 'en'); console.log(`EARLIER status on the other number: exit ${code} ${text.slice(0, 1200)}`);
+      for (const who of ['Codex', 'Claude Code']) await check(`${who} with the earlier version on the other number`, null, () => say[who](1));
+      await stopServers(); await stopCairn();
+    }
   } else await check('set up by an earlier installer', mac ? [false] : null, () => talk(1));
   early = JSON.parse(readFileSync(under(join(codexHome, 'sessions'), /^rollout-.*\.jsonl$/u)[0], 'utf8').split('\n', 1)[0]).payload.id;
   if (mode === 'cloud') {
@@ -195,13 +226,6 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
     });
   }
   before.push(...report.cases.filter(row => !row.label.startsWith('Claude Code')).flatMap(row => row.words ?? []));
-}
-// Codex's own background servers of this run, with their managers.
-const servers = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(codexHome) && line.includes(' app-server ')).map(line => Number(line.trim().split(' ')[0]));
-async function stopServers() {
-  const old = servers(); for (const pid of old) try { process.kill(pid, 'SIGTERM'); } catch { /* it ended with its parent */ }
-  for (const end = Date.now() + 15000; Date.now() < end && servers().length; await sleep(200));
-  return old.length;
 }
 // Every program of this run, with its parent.
 const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,args='], { encoding: 'utf8', maxBuffer: 1 << 26 }).stdout.split('\n').filter(line => line.includes(root) && !line.includes('run.mjs')).map(line => '  ' + clean(line.trim()).slice(0, 230)).join('\n');
@@ -313,6 +337,21 @@ if (process.env.PROBE_TIME) {
   await approve(native); await check(`${count} turns, only the look`, many.map(() => false), () => editor(native, count));
   const looks = readFileSync(told, 'utf8').trim().split('\n').map(line => JSON.parse(line)); tell(`the look alone, found ${looks.filter(([, found]) => found).length}`, looks.map(([ms]) => ms));
   writeFileSync(out, JSON.stringify(report, null, 2)); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
+}
+if (process.env.PROBE_DISK && !service) {
+  const tools = ['Codex', 'Claude Code'], ids = {}, text = async label => { const { code, text } = await setup('status', '--lang', 'en'); console.log(`STATUS ${label}: exit ${code} ${text.slice(0, 1500)}`); };
+  await check('Codex, the first conversation', null, () => talk(2));
+  for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
+  for (const who of tools) if (earlyIds[who]) await check(`${who}, a conversation from before the update`, [true], () => say[who](1, earlyIds[who]));
+  for (const who of tools) { await check(`${who}, two turns before`, [true, true], () => say[who](2)); ids[who] = last[who](); }
+  await text('before');
+  for (const round of ['the other number', 'the next number']) {
+    await otherNumber(); await text('on ' + round);
+    for (const who of tools) { await check(`${who}, the same conversation on ${round}`, [true], () => say[who](1, ids[who])); await check(`${who}, a new conversation on ${round}`, [true, true], () => say[who](2)); }
+  }
+  for (const row of report.cases) for (const [i, value] of (row.words ?? []).entries()) { const n = times(value), wrong = row.expected && (row.expected[i] ? n !== 1 : n !== 0); console.log(`TIMES ${row.label} ${value}: ${n}${wrong ? ' WRONG' : ''}`); if (wrong && row.ok) { report.cases.push({ label: 'once: ' + value, ok: false }); console.log('CASE DIFF not exactly once: ' + row.label); } }
+  const again = await patient(newer, 'AGAIN'); console.log(`AGAIN exit ${again.code} ${again.text.slice(-500)}`); if (again.code !== 0) { report.cases.push({ label: 'setup again', ok: false }); console.log('CASE DIFF setup again'); }
+  await text('at the end'); await stopServers(); await stopCairn(); model.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
 if (process.env.PROBE_DISK) {
   // The same files on a disk with another number, as after a restart: the command moves the whole home and Codex itself.
