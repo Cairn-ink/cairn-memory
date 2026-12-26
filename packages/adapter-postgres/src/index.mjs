@@ -14,6 +14,7 @@ export { createPostgresTopicStore } from "./topics.mjs";
 export { createPostgresCapturePorts } from "./capture.mjs";
 export { createPostgresRawPorts } from "./raw.mjs";
 export { createForgottenTextCheck } from "./raw-purge.mjs";
+export { createScannedMessages } from "./raw-text-fingerprints.mjs";
 export { withholdForgottenMessages } from "./message-copies.mjs";
 export { createPostgresMemoryStore } from "./memory-store.mjs";
 export { createPostgresContextReadStore } from "./context-read.mjs";

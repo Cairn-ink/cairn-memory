@@ -89,8 +89,16 @@ export function createPostgresSuppressionStore(
       sessionRefs?: "plain" | "hashed";
       allowNonNullNamespace?: boolean;
       lineageSecret?: string;
+      /** For forgets that follow each other in one transaction. */
+      scannedMessages?: ScannedMessages;
     },
 ): SuppressionStore;
+export type ScannedMessages = import("./raw-text-fingerprints.mjs").ScannedMessages;
+/** Remembers which stored messages are about something else than the texts of these memories, which one transaction forgets one
+ * after another. Pass it to the suppression store of every one of these forgets: then all of them together read those messages
+ * once. Between two forgets it holds no text of a message. Without it, or for another text, a forget reads them once by itself.
+ * Do not use it in another transaction. A message can be corrected in between. */
+export function createScannedMessages(texts: readonly string[]): ScannedMessages;
 export { createPostgresCapturePorts, type CaptureOptions } from "./capture.mjs";
 export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { reviewPostgresForgottenSources } from "./review-forgotten-sources.mjs";

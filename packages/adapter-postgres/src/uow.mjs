@@ -9,13 +9,14 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
 /** @import { PostgresRunOptions, PostgresUnitOfWork } from "./index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { PreparedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
-/** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
+/** @import { RawFingerprintMemo, ScannedMessages } from "./raw-text-fingerprints.mjs" */
 /** @typedef {{ connection: Connection, pending: Set<Promise<unknown>>, operationTail?: Promise<unknown>,
  * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
  * mapError?: typeof toPostgresError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
  * visibilityFacts?: VisibilityFactsCache, preparedVisibilityFacts: PreparedVisibilityFacts,
- * forgetFingerprints?: RawFingerprintMemo, forgottenText?: import("./raw-purge.mjs").ForgottenText }} Run */
+ * forgetFingerprints?: RawFingerprintMemo, scannedMessages?: ScannedMessages,
+ * forgottenText?: import("./raw-purge.mjs").ForgottenText }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
 const PAUSE_LOCK_KEY = "hashtextextended('cairn:memory-pause:' || $1, 0)";

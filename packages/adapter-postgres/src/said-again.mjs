@@ -58,7 +58,7 @@ export async function citedWords(query, scope, facts) {
     JOIN raw_messages r ON (r.user_id, r.client, r.session_id, r.message_id) = (c.user_id, c.client, c.session_id, c.message_id)
     WHERE m.user_id = $1 AND m.id = $2 AND r.role = 'user'`, [scope.owner, memoryId]);
   const said = new Set(rows.filter(({ text, content }) => isAbout(content, text)).map(({ content }) => normalizeForHash(content)));
-  return said.size ? { memoryId, has: (/** @type {string} */ text) => said.has(normalizeForHash(text)) } : undefined;
+  return said.size ? { memoryId, said, has: (/** @type {string} */ text) => said.has(normalizeForHash(text)) } : undefined;
 }
 
 /** Record erased repeats as sources that were forgotten with the memory, so that they are not stored again. This denies nothing.

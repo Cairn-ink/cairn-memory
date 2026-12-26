@@ -17,6 +17,13 @@ const MAX_FINGERPRINT_ENTRIES = 4_096;
 const MAX_FINGERPRINT_UTF16 = 1_048_576;
 const MAX_SCAN_FINGERPRINT_UTF16 = 12 * MAX_FINGERPRINT_UTF16;
 
+/** The grams of each spelling of a text. @param {string} text */
+function spellingGrams(text) {
+  const spellings = new Set(textVariants(text, prepareCoreText(text)).map(([spelling]) => normalizeForHash(spelling)));
+  // Rows build grams from well-formed text, so lone surrogates become U+FFFD on both sides.
+  return [...spellings].map(spelling => shingleGrams(/** @type {string & {toWellFormed(): string}} */ (spelling).toWellFormed()));
+}
+
 /** @param {readonly StoredFact[]} facts @param {readonly FingerprintKey[]} keys
  * @param {ForgetFactTexts} texts */
 export async function verifyForgetGrams(facts, keys, texts) {
@@ -34,15 +41,7 @@ export async function verifyForgetGrams(facts, keys, texts) {
       if (typeof text !== "string" || fact.kind !== "text" || fact.origin !== "forget" || fact.mode !== "full" ||
           fact.text.keyId !== key.id || !Array.isArray(fact.text.shingles)) return undefined;
 
-      /** @type {Set<string>} */
-      const grams = new Set();
-      const spellings = new Set(textVariants(text, prepareCoreText(text)).map(([spelling]) => normalizeForHash(spelling)));
-      // Rows build grams from well-formed text, so lone surrogates become U+FFFD on both sides.
-      for (const spelling of spellings) {
-        for (const gram of shingleGrams(/** @type {string & {toWellFormed(): string}} */ (spelling).toWellFormed())) {
-          grams.add(gram);
-        }
-      }
+      const grams = new Set(spellingGrams(text).flatMap(spelling => [...spelling]));
       const unsigned = [...grams].filter(gram => !macByGram.has(gram));
       const signed = await signShingleGrams(unsigned, key, coreFingerprintLabels);
       for (const [index, gram] of unsigned.entries()) macByGram.set(gram, signed[index]);
@@ -72,6 +71,43 @@ export function lettersOf(text) {
 
 // The sentences of a message are compared in up to three spellings.
 const SENTENCE_SPELLINGS = 3;
+
+/** A message in the form that is compared, or undefined if it always has to be compared with everything.
+ * @param {string} content */
+function plainMessage(content) {
+  if (content.length > RAW_MESSAGE_MAX_UNITS || /[\0\p{Surrogate}]/u.test(content)) return undefined;
+  const normalized = normalizeForHash(content);
+  if (/\[redacted\]|core-exact:/u.test(normalized)) return undefined;
+  // All spellings have to be this text. A mask changes the characters beside it, and the core policy finds every secret that the
+  // earlier ones find. For a few characters, the order of the steps matters, or lowercase is not the last form.
+  if (redactCore(content) !== content || normalizeForHash(prepareCoreText(content)) !== normalized ||
+      normalizeForHash(normalized) !== normalized) return undefined;
+  return normalized;
+}
+
+/** Whether comparing the runs of sentences comes to an end before its limit.
+ * @param {string} content @param {ReadonlySet<string>} grams The grams of the forgotten texts. @param {number} comparisons */
+function comparesAllSentences(content, grams, comparisons) {
+  const plain = content.normalize("NFKC");
+  // A mark can end two sentences, if a quote closes after it.
+  const most = 2 * (plain.match(/[.!?。\r\n\u2028\u2029]/gu)?.length ?? 0) + 1;
+  if (comparisons * most * (most + 1) / 2 <= MAX_BOUNDARY_SIGNATURES) return true;
+  // A fullwidth period ends a sentence in some spellings only.
+  const sentences = content.includes("．") ? null : sentencesOf(plain);
+  if (!sentences) return false;
+  // Only runs that start with a gram of a text are tried. The gram of a short sentence goes on in the next one.
+  let joined = "";
+  const offsets = sentences.map(({ text, spaceBefore }) => {
+    if (joined && spaceBefore) joined += " ";
+    joined += text;
+    return joined.length - text.length;
+  });
+  const starts = offsets.filter(offset => grams.has(Array.from(joined.slice(offset, offset + 8)).slice(0, 4).join(""))).length;
+  return comparisons * starts * sentences.length <= MAX_BOUNDARY_SIGNATURES;
+}
+
+/** @param {number} shared @param {number} grams */
+const tooFewGrams = (shared, grams) => shared < grams * CONTAINMENT_THRESHOLD - 1e-9;
 
 /** Makes a check that tells whether a message is about something else than these forgotten texts, so that a forget needs no
  * fingerprints of it. Such a message
@@ -113,38 +149,107 @@ export async function createUnrelatedCheck(facts, keys, texts, grams) {
     return undefined;
   }
 
-  /** Whether comparing the runs of sentences comes to an end before its limit. @param {string} content @param {string} plain */
-  function comparesAllSentences(content, plain) {
-    // A mark can end two sentences, if a quote closes after it.
-    const most = 2 * (plain.match(/[.!?。\r\n\u2028\u2029]/gu)?.length ?? 0) + 1;
-    if (comparisons * most * (most + 1) / 2 <= MAX_BOUNDARY_SIGNATURES) return true;
-    // A fullwidth period ends a sentence in some spellings only.
-    const sentences = content.includes("．") ? null : sentencesOf(plain);
-    if (!sentences) return false;
-    // Only runs that start with a gram of a text are tried. The gram of a short sentence goes on in the next one.
-    let joined = "";
-    const offsets = sentences.map(({ text, spaceBefore }) => {
-      if (joined && spaceBefore) joined += " ";
-      joined += text;
-      return joined.length - text.length;
-    });
-    const starts = offsets.filter(offset => grams.has(Array.from(joined.slice(offset, offset + 8)).slice(0, 4).join(""))).length;
-    return comparisons * starts * sentences.length <= MAX_BOUNDARY_SIGNATURES;
-  }
-
   return content => {
-    if (content.length > RAW_MESSAGE_MAX_UNITS || /[\0\p{Surrogate}]/u.test(content)) return false;
-    const normalized = normalizeForHash(content);
-    if (/\[redacted\]|core-exact:/u.test(normalized)) return false;
-    // All spellings have to be this text. A mask changes the characters beside it, and the core policy finds every secret that the
-    // earlier ones find. For a few characters, the order of the steps matters, or lowercase is not the last form.
-    if (redactCore(content) !== content || normalizeForHash(prepareCoreText(content)) !== normalized ||
-        normalizeForHash(normalized) !== normalized) return false;
-    if (shingleGrams(normalized, grams).size >= fewestGrams * CONTAINMENT_THRESHOLD - 1e-9) return false;
+    const normalized = plainMessage(content);
+    if (normalized === undefined || !tooFewGrams(shingleGrams(normalized, grams).size, fewestGrams)) return false;
     const letters = lettersOf(content);
-    return !wanted.some(forgotten => letters.includes(forgotten)) && comparesAllSentences(content, content.normalize("NFKC"));
+    return !wanted.some(forgotten => letters.includes(forgotten)) && comparesAllSentences(content, grams, comparisons);
   };
 }
+
+const MAX_RECENT_MESSAGES = 64;
+
+/** A short number for a message. Different messages can have the same one. @param {string} normalized */
+function messageNumber(normalized) {
+  let number = 0x811c9dc5;
+  for (let at = 0; at < normalized.length; at++) number = Math.imul(number ^ normalized.charCodeAt(at), 0x01000193);
+  return number;
+}
+
+/** Remembers which stored messages are about something else than the texts that one transaction forgets. The later scans leave
+ * them unread. It says the same as `createUnrelatedCheck` for each of the texts. When a forget is over, it holds no text of a
+ * message, only which of the texts each row has to be compared with, and a number for each message.
+ * A row is known in the version that was read, so a row that changed since is read again.
+ * @param {readonly string[]} texts */
+export function createScannedMessages(texts) {
+  /** @type {Map<string, {at: number, letters: string, grams: ReadonlySet<string>, fewestGrams: number}>} */
+  const forgotten = new Map();
+  /** @type {Map<string, number[]>} */
+  const textsWith = new Map();
+  for (const text of new Set(texts)) {
+    const letters = lettersOf(text), spellings = spellingGrams(text), grams = new Set(spellings.flatMap(spelling => [...spelling]));
+    if (!letters || !grams.size) continue;
+    const at = forgotten.size;
+    forgotten.set(text, { at, letters, grams, fewestGrams: Math.min(...spellings.map(spelling => spelling.size)) });
+    for (const gram of grams) textsWith.set(gram, [...textsWith.get(gram) ?? [], at]);
+  }
+  const allGrams = new Set(textsWith.keys());
+  /** @type {number | undefined} */
+  let comparisons;
+
+  /** The texts that a message has to be compared with. @typedef {{about: readonly number[], number: number}} Known */
+  /** @param {string} content @returns {Known | undefined} */
+  function compare(content) {
+    const normalized = plainMessage(content);
+    if (normalized === undefined) return undefined;
+    const shared = Array(forgotten.size).fill(0), letters = lettersOf(content);
+    for (const gram of shingleGrams(normalized, allGrams)) for (const at of textsWith.get(gram) ?? []) shared[at]++;
+    const about = [...forgotten.values()].filter(text => !tooFewGrams(shared[text.at], text.fewestGrams) ||
+      letters.includes(text.letters) || !comparesAllSentences(content, text.grams, comparisons ?? Infinity));
+    return { about: about.map(({ at }) => at), number: messageNumber(normalized) };
+  }
+
+  /** @type {Map<string, {version: string, about: readonly number[], numbers: readonly number[]}>} */
+  const rows = new Map();
+  return {
+    /** @param {string} text */
+    has: text => forgotten.has(text),
+    size: () => rows.size,
+    /** What is known for the forget of one of the texts. Undefined if its fact was made from something else.
+     * @param {string} text @param {number} shingles The number in its fact. @param {ReadonlySet<string>} grams What
+     * `verifyForgetGrams` returned for it. @param {number} keys */
+    forgetting(text, shingles, grams, keys) {
+      const own = forgotten.get(text);
+      comparisons ??= SENTENCE_SPELLINGS * keys;
+      if (!own || shingles < own.fewestGrams || comparisons !== SENTENCE_SPELLINGS * keys || grams.size !== own.grams.size ||
+          [...grams].some(gram => !own.grams.has(gram))) return undefined;
+      // A scan asks for a message several times before it goes on to the next one.
+      /** @type {Map<string, Known | undefined>} */
+      const recent = new Map();
+      /** @param {string} content */
+      const look = content => {
+        if (!recent.has(content)) {
+          if (recent.size >= MAX_RECENT_MESSAGES) recent.clear();
+          recent.set(content, compare(content));
+        }
+        return recent.get(content);
+      };
+      return {
+        /** @param {string} content */
+        unrelated: content => look(content)?.about.includes(own.at) === false,
+        /** Whether a row in this version has nothing to do with the text, nor with these other messages.
+         * @param {string} row @param {string} version @param {ReadonlySet<number>} [messages] */
+        skips(row, version, messages) {
+          const known = rows.get(row);
+          return known?.version === version && !known.about.includes(own.at) &&
+            !(messages && known.numbers.some(number => messages.has(number)));
+        },
+        /** @param {string} row @param {string} version @param {readonly string[]} contents */
+        remember(row, version, contents) {
+          const messages = contents.map(look);
+          if (messages.includes(undefined)) return;
+          const found = /** @type {Known[]} */ (messages);
+          rows.set(row, { version, about: [...new Set(found.flatMap(({ about }) => about))], numbers: found.map(({ number }) => number) });
+        },
+      };
+    },
+  };
+}
+
+/** @typedef {ReturnType<typeof createScannedMessages>} ScannedMessages */
+/** @typedef {NonNullable<ReturnType<ScannedMessages["forgetting"]>>} KnownMessages */
+/** The numbers of these messages, for `skips`. @param {Iterable<string>} normalized */
+export const messageNumbers = normalized => new Set([...normalized].map(messageNumber));
 
 /** @param {string} content @param {(grams?: ReadonlySet<string>) => number} gramDomain
  * @param {(units: number) => boolean} [reserve] @param {ReadonlySet<string>} [defaultGrams] */

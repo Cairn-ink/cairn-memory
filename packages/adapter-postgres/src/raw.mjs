@@ -540,13 +540,14 @@ export function createPostgresRawPorts(options) {
         });
         return async (query, run) => {
           const scanFingerprints = run.forgetFingerprints;
-          run.forgetFingerprints = undefined;
+          const { scannedMessages } = run;
+          run.forgetFingerprints = run.scannedMessages = undefined;
           /** @type {RawSourceTuple[] | undefined} */
           const deletedSources = includeDeletedSources || purgeCards ? [] : undefined;
           /** @type {import("./raw-purge.mjs").MessageAddress[] | undefined} */
           const ledgerSources = purgeCards ? [] : undefined;
           const { rawDeleted, ledgerBlanked, ledgerChanged, denied, forgotten, repeats, documents } = await purgeRawText(query, target, selected,
-            { fingerprintKeys, forgetTexts, scanFingerprints, keepSiblingMemories, signer: captureProofs, wholeDocuments, forgottenDocuments },
+            { fingerprintKeys, forgetTexts, scanFingerprints, scannedMessages, keepSiblingMemories, signer: captureProofs, wholeDocuments, forgottenDocuments },
             deletedSources, ledgerSources);
           run.forgottenText = forgotten;
           if (wholeDocuments) onDocuments?.(documents);

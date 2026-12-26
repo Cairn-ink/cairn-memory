@@ -3,7 +3,7 @@ import { toPostgresError } from "./errors.mjs";
 import { buildFactStorage, canonicalDigests, matchesFactSlot } from "./facts.mjs";
 import { decodeCoreFact, readCreatedAtMs, readEpoch } from "./memory-visibility.mjs";
 import { denyWithheldRawText } from "./raw-purge.mjs";
-import { createRawFingerprintMemo } from "./raw-text-fingerprints.mjs";
+import { createRawFingerprintMemo, createScannedMessages } from "./raw-text-fingerprints.mjs";
 import { createSuppressionReads } from "./suppression-read.mjs";
 import { requireLiveRun, runOperation } from "./uow.mjs";
 
@@ -13,7 +13,8 @@ import { requireLiveRun, runOperation } from "./uow.mjs";
  * Pick<import("./raw-visibility.mjs").RawReadOptions, "fingerprintKeys"> & {
  *   textMarks?: boolean, sessionRefs?: "plain" | "hashed", allowNonNullNamespace?: boolean, lineageSecret?: string,
  *   explicitSaveGraceMs?: number
- * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories" | "wholeDocuments">} SuppressionOptions */
+ * } & Pick<import("./raw-options.mjs").RawOptions, "keepSiblingMemories" | "wholeDocuments"> &
+ *   {scannedMessages?: import("./raw-text-fingerprints.mjs").ScannedMessages}} SuppressionOptions */
 
 const HEX64 = /^[0-9a-f]{64}$/u;
 const CREATED_AT_US = "trunc(EXTRACT(EPOCH FROM created_at) * 1000000)::text AS created_at_us";
@@ -126,10 +127,12 @@ export async function storeFact(query, run, stored, incarnation, options = {}, f
     const forgetTexts = forgetText === undefined ? undefined : new Map([[factId, forgetText]]);
     // Purge reads current rows after fencing, so only content-derived evidence is reusable.
     const fingerprints = run.forgetFingerprints = createRawFingerprintMemo();
+    const scanned = run.scannedMessages = forgetText === undefined || options.scannedMessages?.has(forgetText) ? options.scannedMessages
+      : createScannedMessages([forgetText]);
     // The live keyed forget can be retried by its caller when the owner's signer is unavailable.
     await denyWithheldRawText(query, { owner, namespace: stored.fact.namespace ?? null },
       [{ fact: stored.fact, factId, incarnation, epoch, createdAtMs }],
-      { ...options, throwOnKeyFailure: forgetTexts ? "forget" : undefined }, undefined, forgetTexts, fingerprints);
+      { ...options, throwOnKeyFailure: forgetTexts ? "forget" : undefined }, undefined, forgetTexts, fingerprints, scanned);
   }
   return { factId, epoch, createdAtMs, created: true };
 }

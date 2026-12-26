@@ -14,7 +14,7 @@ import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { copiesOfSources } from "./message-copies.mjs";
 import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions, isSavedDocument, savedDocumentSql } from "./raw-session.mjs";
-import { createRawScanFingerprints, createUnrelatedCheck, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
+import { createRawScanFingerprints, createUnrelatedCheck, messageNumbers, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawFactVerdict } from "./raw-visibility.mjs";
 import { citedWords, markForgotten } from "./said-again.mjs";
 
@@ -25,7 +25,7 @@ import { citedWords, markForgotten } from "./said-again.mjs";
 /** @import { Signer } from "./capture-source.mjs" */
 /** @import { Connection } from "./driver.mjs" */
 /** @import { RawOptions } from "./raw-options.d.mts" */
-/** @import { RawScanFingerprints } from "./raw-text-fingerprints.mjs" */
+/** @import { KnownMessages, RawScanFingerprints, ScannedMessages } from "./raw-text-fingerprints.mjs" */
 /** @import { RawFactVerdictOptions } from "./raw-visibility.mjs" */
 /** @import { Repeat } from "./said-again.mjs" */
 /** @import { Run } from "./uow.mjs" */
@@ -35,7 +35,9 @@ import { citedWords, markForgotten } from "./said-again.mjs";
 /** @typedef {Session & {messageId?: string}} SourceAddress */
 /** @typedef {Session & {messageId: string}} MessageAddress */
 /** @typedef {Pick<RawOptions, "fingerprintKeys" | "keepSiblingMemories" | "wholeDocuments" | "forgottenDocuments"> & {forgetTexts?: ForgetFactTexts,
- *   scanFingerprints?: RawScanFingerprints, signer: Signer}} FactOptions */
+ *   scanFingerprints?: RawScanFingerprints, scannedMessages?: ScannedMessages, signer: Signer}} FactOptions */
+/** @typedef {{skips: (row: string, version: string, source: Session) => boolean, remember: KnownMessages["remember"]}} KnownRows
+ *   Which rows a scan can leave unread, because an earlier one of the same transaction found nothing in them for this forget. */
 /** @typedef {Pick<RawFactVerdictOptions, "fingerprintKeys" | "throwOnKeyFailure" | "wholeDocuments"> &
  *   Pick<RawOptions, "keepSiblingMemories">} ReadKeys */
 /** @typedef {{id: string, role?: string, content: string, occurred_at?: string, normalized_empty?: true,
@@ -56,6 +58,8 @@ const TEXT_MATCH_CACHE_ENTRIES = 4_096;
 const TEXT_MATCH_CACHE_UTF16 = 1_048_576;
 export const RAW_SOURCE_COLUMNS = `r.client, r.session_id AS "sessionId", r.message_id AS "messageId", r.role,
   (EXTRACT(EPOCH FROM r.occurred_at) * 1000)::double precision AS "occurredAtMs"`;
+/** Another one after every change of the row. @param {string} row */
+const versionOf = row => `${row}.xmin::text || ${row}.ctid::text AS row_version`;
 
 /** @template {{payload_bytes: number}} T @param {T[]} rows @param {number} budget */
 export function* chunksByBytes(rows, budget) {
@@ -387,22 +391,36 @@ async function siblingSources(query, scope, facts) {
 }
 
 /** @param {Query} query @param {Scope} scope @param {readonly StoredFact[]} facts @param {ReadKeys} keys
- * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints] */
-export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints) {
+ * @param {RecordDenials} [record] @param {ForgetFactTexts} [forgetTexts] @param {RawScanFingerprints} [scanFingerprints]
+ * @param {ScannedMessages} [scannedMessages] */
+export async function denyWithheldRawText(query, scope, facts, keys, record, forgetTexts, scanFingerprints, scannedMessages) {
   // The first message that is compared brings the keys and the grams. From then on, others can be skipped.
   /** @type {Awaited<ReturnType<typeof createUnrelatedCheck>>} */
   let unrelated;
+  /** @type {KnownMessages | undefined} */
+  let messages;
   const denies = forgottenSourceFilter(scope, facts, {
     ...keys, scanFingerprints, verifyGrams: forgetTexts && (async signers => {
       const grams = await verifyForgetGrams(facts, signers, forgetTexts);
       unrelated = grams && await createUnrelatedCheck(facts, signers, forgetTexts, grams);
+      messages = grams && unrelated && knownMessages(facts, forgetTexts, grams, signers.length, scannedMessages);
+      if (messages) unrelated = messages.unrelated;
       return grams;
     }),
   }, content => unrelated?.(content) === true);
   if (!denies) return 0;
   const keeps = keys.keepSiblingMemories ? await siblingSources(query, scope, facts) : undefined;
-  const raw = await scanRawText(query, scope, { denies, keeps, record });
-  const ledger = await scrubLedger(query, scope, [], { denies, keeps, record });
+  // The first message that is compared brings what earlier scans found out. If there is something, a message without words goes
+  // first. It also tells whether these facts can settle any message.
+  const settles = !!scannedMessages?.size() &&
+    !await denies({ client: "", sessionId: "", messageId: "", content: "-", occurredAtMs: null }).catch(() => true);
+  /** @type {KnownRows | undefined} */
+  const known = scannedMessages && {
+    skips: (row, version) => settles && messages?.skips(row, version) === true,
+    remember: (row, version, contents) => messages?.remember(row, version, contents),
+  };
+  const raw = await scanRawText(query, scope, { denies, keeps, record, known });
+  const ledger = await scrubLedger(query, scope, [], { denies, keeps, record, known });
   return raw.denied + ledger.denied;
 }
 
@@ -418,7 +436,10 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
       !keys.some(({ key }) => key.id === fact.text.keyId))) throw new CoreError("forget_key_unavailable");
   const grams = options.forgetTexts && await verifyForgetGrams(facts, signers(), options.forgetTexts);
   const scanFingerprints = options.scanFingerprints ?? (grams && createRawScanFingerprints(grams));
-  const unrelated = grams && options.forgetTexts && await createUnrelatedCheck(facts, signers(), options.forgetTexts, grams);
+  const { forgetTexts } = options;
+  const alone = grams && forgetTexts && await createUnrelatedCheck(facts, signers(), forgetTexts, grams);
+  const messages = alone && knownMessages(facts, forgetTexts, grams, keys.length, options.scannedMessages);
+  const unrelated = messages?.unrelated ?? alone;
   const forget = facts.filter(({ fact }) => fact.origin === "forget");
   const matchText = prepareRawTextMatcher(scope, keys, facts.map(prepareRowMatchFact), scanFingerprints, grams, unrelated);
   const matchForget = !forget.length ? undefined : forget.length === facts.length ? matchText :
@@ -428,7 +449,8 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   const [{ fact }] = facts;
   const memoryId = facts.length === 1 && scope.namespace === null && fact.origin === "forget" ? fact.sourceMemory?.id : undefined;
   const copies = memoryId === undefined ? [] : await copiesOfSources(query, scope, memoryId, options.signer);
-  const copied = new Set(copies.map(addressKey));
+  const copied = new Set(copies.map(addressKey)), copiedSessions = new Set(copies.map(sessionKey));
+  const citedNumbers = messages && cited && messageNumbers(cited.said);
   /** @type {Repeat[]} */
   const repeated = [];
   /** @type {OnErase | undefined} */
@@ -467,10 +489,19 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   const visibleBeforePurge = new Set();
   /** @type {Map<string, string>} */
   const deletedOriginals = new Map();
+  // A copy and a repeat match without the text. What a document is compared with besides, its sentences, has all letters of it.
+  /** @type {KnownRows | undefined} */
+  const known = messages && {
+    skips: (row, version, source) => !copiedSessions.has(sessionKey(source)) && messages.skips(row, version, citedNumbers),
+    remember: messages.remember,
+  };
   const { rawDeleted, denied, documents } = await scanRawText(query, scope,
-    { matches, mentions, matchesForget, denies, keeps, namedDocuments, deletedSources, visibleBeforePurge, deletedOriginals, onErase });
+    { matches, mentions, matchesForget, denies, keeps, namedDocuments, deletedSources, visibleBeforePurge, deletedOriginals, onErase,
+      known });
   const { denied: ledgerDenied, ...scrubbed } = await scrubLedger(query, scope, [],
-    { matches, mentions, matchesForget, ledgerSources, denies, keeps, namedDocuments, documents, visibleBeforePurge, deletedOriginals, onErase });
+    { matches, mentions, matchesForget, ledgerSources, denies, keeps, namedDocuments, documents, visibleBeforePurge, deletedOriginals, onErase,
+      // The original of a corrected message is found by its address.
+      known: deletedOriginals.size ? undefined : known });
   if (cited) await markForgotten(query, scope.owner, cited.memoryId, repeated);
   if (memoryId !== undefined) await markForgotten(query, scope.owner, memoryId, copies);
   for (const copy of copies) ledgerSources?.push(copy);
@@ -478,6 +509,21 @@ export async function purgeRawText(query, scope, facts, options, deletedSources,
   return { rawDeleted, ...scrubbed, denied: denied + ledgerDenied > 0, forgotten, repeats,
     documents: documents.size ? await stayingDocuments(query, scope.owner, [...documents], forgotten?.memoryId) : [] };
 }
+
+/** What earlier scans found out for the forget of this one text.
+ * @param {readonly StoredFact[]} facts @param {ForgetFactTexts} texts @param {ReadonlySet<string>} grams @param {number} keys
+ * @param {ScannedMessages} [scannedMessages] */
+function knownMessages(facts, texts, grams, keys, scannedMessages) {
+  const [{ fact, factId }] = facts, text = factId === undefined ? undefined : texts.get(factId);
+  if (facts.length !== 1 || text === undefined || fact.kind !== "text") return undefined;
+  return scannedMessages?.forgetting(text, fact.text.shingles?.length ?? 0, grams, keys);
+}
+
+/** @param {Session} session */
+const sessionKey = ({ client, sessionId }) => JSON.stringify([client, sessionId]);
+
+/** Never an ID of a Raw message. @param {{client?: string, event_id?: string}} event */
+const eventKey = ({ client, event_id }) => JSON.stringify([client, event_id]);
 
 /** @param {MessageAddress} address */
 function addressKey({ client, sessionId, messageId }) {
@@ -515,10 +561,10 @@ const documentRole = (sessionId, namedDocuments) => namedDocuments === undefined
 /** @param {Query} query @param {Scope} scope
  * @param {{matches?: LedgerMatch, mentions?: LedgerMatch, matchesForget?: LedgerMatch, denies?: SourceMatch, keeps?: SiblingSources,
  *   record?: RecordDenials, namedDocuments?: readonly string[], deletedSources?: RawSourceTuple[], visibleBeforePurge?: Set<string>,
- *   deletedOriginals?: Map<string, string>, onErase?: OnErase}} options */
+ *   deletedOriginals?: Map<string, string>, onErase?: OnErase, known?: KnownRows}} options */
 async function scanRawText(query, scope, {
   matches, mentions, matchesForget, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
-  namedDocuments, deletedSources, visibleBeforePurge, deletedOriginals, onErase,
+  namedDocuments, deletedSources, visibleBeforePurge, deletedOriginals, onErase, known,
 }) {
   let rawDeleted = 0;
   let denied = 0;
@@ -528,15 +574,17 @@ async function scanRawText(query, scope, {
   let after = null;
   if (scope.namespace !== null) return { rawDeleted, denied, documents };
   for (;;) {
-    const { rows } = await query(`SELECT id, octet_length(content) AS payload_bytes FROM raw_messages
+    const { rows } = await query(`SELECT id, octet_length(content) AS payload_bytes${known ? `, client, session_id AS "sessionId",
+        ${versionOf("raw_messages")}` : ""} FROM raw_messages
       WHERE user_id = $1 AND ($2::text IS NULL OR id > $2)
       ORDER BY id LIMIT ${RAW_PURGE_PAGE}`, [scope.owner, after]);
     if (!rows.length) break;
     const ids = [];
     const corrected = new Map();
     const withheld = [];
-    for (const chunk of chunksByBytes(rows, RAW_PURGE_PAGE_BYTES)) {
-      const payload = `SELECT r.user_id, r.id, r.content, ${RAW_SOURCE_COLUMNS} FROM raw_messages r
+    const unknown = known ? rows.filter(row => !known.skips(row.id, row.row_version, row)) : rows;
+    for (const chunk of chunksByBytes(unknown, RAW_PURGE_PAGE_BYTES)) {
+      const payload = `SELECT r.user_id, r.id, r.content, ${RAW_SOURCE_COLUMNS}${known ? `, ${versionOf("r")}` : ""} FROM raw_messages r
         WHERE r.user_id = $1 AND r.id = ANY($2::text[])`;
       const { rows: payloads } = await query(`${selectPostgresCorrectionHistory(payload)} ORDER BY r.id`,
         [scope.owner, chunk.map(row => row.id)]);
@@ -557,6 +605,9 @@ async function scanRawText(query, scope, {
           }
           if (!denies && !matchesForget) break;
         }
+        // Corrections are in another table, so the version of the row says nothing about them. Writing one takes the owner's lock,
+        // which this transaction holds, so a message without one stays without.
+        if (!row.steps.length && !row.applied) known?.remember(row.id, row.row_version, [row.content]);
         const purge = says && !stays;
         if (says && stays) documents.add(row.sessionId);
         if (purge) {
@@ -652,10 +703,10 @@ export async function eraseReceiptRaw(query, run, scope, memoryId, purgeCards) {
  * @param {{matches?: LedgerMatch, mentions?: LedgerMatch, matchesForget?: LedgerMatch, messageIds?: Map<string, Set<string>>,
  *   ledgerSources?: MessageAddress[], denies?: SourceMatch, keeps?: SiblingSources, record?: RecordDenials,
  *   namedDocuments?: readonly string[], documents?: Set<string>, visibleBeforePurge?: Set<string>,
- *   deletedOriginals?: Map<string, string>, onErase?: OnErase}} [options] */
+ *   deletedOriginals?: Map<string, string>, onErase?: OnErase, known?: KnownRows}} [options] */
 export async function scrubLedger(query, scope, sessions, {
   matches, mentions, matchesForget, messageIds, ledgerSources, denies, keeps, record = sources => denyForgottenSources(query, scope, sources),
-  namedDocuments, documents, visibleBeforePurge, deletedOriginals, onErase,
+  namedDocuments, documents, visibleBeforePurge, deletedOriginals, onErase, known,
 } = {}) {
   const targets = JSON.stringify(sessions.map(({ client, sessionId }) => ({ client, session_id: sessionId })));
   const namespace = namespaceKey(scope.namespace, true);
@@ -671,7 +722,8 @@ export async function scrubLedger(query, scope, sessions, {
   let afterEvent = null;
   for (;;) {
     const { rows } = await query(`SELECT client, session_id, event_id,
-        octet_length(raw_request::text) + coalesce(octet_length(core_outbox_metadata::text), 0) AS payload_bytes
+        octet_length(raw_request::text) + coalesce(octet_length(core_outbox_metadata::text), 0) AS payload_bytes${known ? `,
+        ${versionOf("e")}` : ""}
       FROM capture_events e
       WHERE e.user_id = $1 AND ${namespace === null ? "e.core_namespace IS NULL" : "e.core_namespace = $6"}
         AND ($2::text IS NULL OR (e.client, e.event_id) > ($2, $3))
@@ -683,23 +735,30 @@ export async function scrubLedger(query, scope, sessions, {
       ORDER BY e.client, e.event_id LIMIT ${LEDGER_SCRUB_PAGE}${denialOnly ? "" : " FOR UPDATE"}`,
     [scope.owner, afterClient, afterEvent, targets, !!(matches || denies), ...(parameter == null ? [] : [parameter])]);
     if (!rows.length) return { ledgerBlanked, ledgerChanged, denied };
-    for (const chunk of chunksByBytes(rows, LEDGER_SCRUB_PAGE_BYTES)) {
+    const unknown = known ? rows.filter(({ client, session_id: sessionId, event_id, row_version }) =>
+      !known.skips(eventKey({ client, event_id }), row_version, { client, sessionId })) : rows;
+    for (const chunk of chunksByBytes(unknown, LEDGER_SCRUB_PAGE_BYTES)) {
       /** @type {MessageAddress[]} */
       const withheld = [];
       const { rows: payloads } = await query(`SELECT e.client, e.session_id, e.event_id, e.raw_request, e.core_outbox_metadata${namedDocuments ? `,
-          e.status <> 'completed' AND e.core_failure_code IS NULL AS waiting` : ""}
+          e.status <> 'completed' AND e.core_failure_code IS NULL AS waiting` : ""}${known ? `, ${versionOf("e")}` : ""}
         FROM capture_events e
         JOIN unnest($2::text[], $3::text[]) AS wanted(client, event_id)
           ON (e.client, e.event_id) = (wanted.client, wanted.event_id)
         WHERE e.user_id = $1 AND ${namespace === null ? "e.core_namespace IS NULL" : "e.core_namespace = $4"}
         ORDER BY e.client, e.event_id`,
       [scope.owner, chunk.map(row => row.client), chunk.map(row => row.event_id), ...(namespace === null ? [] : [namespace])]);
-      for (const { client, session_id, event_id, raw_request, core_outbox_metadata, waiting } of payloads) {
+      for (const { client, session_id, event_id, raw_request, core_outbox_metadata, waiting, row_version } of payloads) {
         const role = documentRole(session_id, namedDocuments);
         const legacy = typeof raw_request === "string";
         const request = /** @type {{messages: LedgerMessage[]}} */ (decodeRequest(raw_request));
         const metadata = matches || messageIds || denies ? decodeRequest(core_outbox_metadata) : null;
         const ids = messageIds?.get(JSON.stringify([client, session_id]));
+        // Stored fingerprints are compared too, and a time that cannot be read is taken out.
+        if (known && request.messages.every(message => typeof message.content === "string" && !message.legacy_fingerprint &&
+            (!Object.hasOwn(message, "occurred_at") || validHostedTime(message.occurred_at)))) {
+          known.remember(eventKey({ client, event_id }), row_version, request.messages.map(({ content }) => content));
+        }
         const removed = [];
         /** @type {MessageAddress[]} */
         const beforeBlank = [];
