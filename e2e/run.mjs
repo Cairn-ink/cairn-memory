@@ -184,11 +184,11 @@ const say = { Codex: (count, id) => id ? talk(count, ['resume', id], { typed: tr
 // What a person meets between two releases (PROBE_CARE). "choice": saving was turned off and on again with the earlier installer, and nobody
 // went back to the conversations from before. "entries": Cairn's entries are gone from the settings of Claude Code when the upgrade comes.
 const older = {}, settings = { 'Claude Code': join(home, '.claude/settings.json'), Codex: join(codexHome, 'hooks.json') }, option = { 'Claude Code': 'claude', Codex: 'codex' };
-const told = (label, ok, note = '') => { report.cases.push({ label, ok: Boolean(ok) }); console.log(`CASE ${ok ? 'ok  ' : 'DIFF'} ${label}${ok ? '' : ' | ' + note.slice(-1500)}`); };
+const mark = (label, ok, note = '') => { report.cases.push({ label, ok: Boolean(ok) }); console.log(`CASE ${ok ? 'ok  ' : 'DIFF'} ${label}${ok ? '' : ' | ' + note.slice(-1500)}`); };
 const withoutCairn = who => { const { hooks, ...rest } = JSON.parse(readFileSync(settings[who], 'utf8')); console.log(`GONE ${who}: ${Object.keys(hooks ?? {}).length} events`); writeFileSync(settings[who], JSON.stringify(rest, null, 2) + '\n', { mode: 0o600 }); };
 // The commands that the screen names, one after the other, as they stand there.
 const named = text => { const from = text.indexOf('To repair this, run these commands in this order.'); return from < 0 ? [] : [...text.slice(from).matchAll(/npx @cairn-ink\/memory ((?:uninstall|setup|local-cutover)(?: --(?:local|capture|no-capture|abort|confirm|client (?:claude|codex))\b)+)/gu)].map(match => match[1]); };
-async function follow(steps) { let row; for (const step of steps) { row = await patient(() => setup(...step.split(' '), '--lang', 'en'), 'STEP'); console.log(`STEP ${step}: exit ${row.code} ${row.text.slice(-500)}`); told('the printed command: ' + step, row.code === 0, row.text); } return row; }
+async function follow(steps) { let row; for (const step of steps) { row = await patient(() => setup(...step.split(' '), '--lang', 'en'), 'STEP'); console.log(`STEP ${step}: exit ${row.code} ${row.text.slice(-500)}`); mark('the printed command: ' + step, row.code === 0, row.text); } return row; }
 async function checked(program) { const about = async () => (await setup(...(program ? [{ program }] : []), 'status', '--lang', 'en')).text; for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await about()); await sleep(3000)); await sleep(5000); }
 const flags = mode === 'cloud' ? ['--cloud', '--endpoint', service.url, '--no-browser', '--client', 'codex'] : ['--local'];
 let early; const before = [], earlyIds = {};
@@ -226,7 +226,7 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
       for (const who of those) { older[who] = {}; for (const kind of ['quiet', 'spoke']) { await check(`${who}, a conversation from before (${kind})`, [true], () => say[who](1)); older[who][kind] = last[who](); } }
       const off = await setup({ ...old }, 'config', '--local-capture', 'off', '--lang', 'en'); console.log(`CHOICE off: exit ${off.code} ${off.text.slice(-300)}`);
       for (const who of those) await check(`${who}, said while saving was off`, [false], () => say[who](1, older[who].spoke));
-      const on = await setup({ ...old }, 'config', '--local-capture', 'on', '--lang', 'en'); console.log(`CHOICE on: exit ${on.code} ${on.text.slice(-300)}`); told('saving is turned off and on with the earlier installer', off.code === 0 && on.code === 0, off.text + on.text);
+      const on = await setup({ ...old }, 'config', '--local-capture', 'on', '--lang', 'en'); console.log(`CHOICE on: exit ${on.code} ${on.text.slice(-300)}`); mark('saving is turned off and on with the earlier installer', off.code === 0 && on.code === 0, off.text + on.text);
       console.log('EARLIER hooks again ' + await approve(launcher).catch(error => clean(error.message)));
     }
     if (care === 'entries') { older['Claude Code'] = { quiet: last['Claude Code']() }; withoutCairn('Claude Code'); }
@@ -261,7 +261,9 @@ if (care === 'entries') {
   // Nothing starts: the screen says which file, and what to do. The other tool goes on.
   await check('Claude Code, its entries are gone', [false], () => talk(1, [], { program: join(bin, 'claude') }));
   const { code, text } = await patient(newer, 'CARE'), steps = named(text); console.log(`CARE exit ${code} ${text.slice(-1700)}`); console.log('PRINTED ' + (steps.join(' ; ') || 'nothing'));
-  told('the upgrade does not start, and names the file and the commands', code === 2 && text.includes('/.claude/settings.json') && steps.length >= 2 && !text.includes('local-cutover --confirm'), text);
+  // On the former engine nothing starts, and the file is named. The other engine takes its new version, and Codex has to be approved again.
+  const former = steps.at(-1) === 'setup --local'; if (!former) console.log('HOOKS beside it ' + await approve(launcher).catch(error => clean(error.message)));
+  mark('setup says that Claude Code is not saved, and names the commands', former === Boolean(process.env.PROBE_ONCE) && code === 2 && steps.length === (former ? 3 : 2) && !text.includes('local-cutover --confirm') && (former ? text.includes('/.claude/settings.json') : text.includes('Claude Code: conversation saving is OFF')), text);
   await check('Codex, while the upgrade does not start', mac ? [false] : null, () => talk(1));
   const done = await follow(steps); if (steps.at(-1) === 'setup --local') printed = done;
 }
@@ -375,34 +377,43 @@ if (care) {
   const tools = ['Codex', 'Claude Code'], statusOf = async label => { const { code, text } = await setup('status', '--lang', 'en'); console.log(`STATUS ${label}: exit ${code} ${text.slice(0, 1900)}`); return text; };
   const both = async (label, expected, count = 1) => { for (const who of tools) await check(`${who}, ${label}`, expected && Array.from({ length: count }, () => expected[0]), () => say[who](count)); };
   await check('Codex, the first conversation', null, () => talk(2)); await checked();
-  let text = await statusOf('after the upgrade'); told('status has nothing to repair', !/run these commands|Node: missing|stopped and do not continue/u.test(text), text);
+  let text = await statusOf('after the upgrade'); mark('status has nothing to repair', !/run these commands|Node: missing|stopped and do not continue/u.test(text), text);
   // What was there before the upgrade goes on.
   for (const who of tools) for (const [kind, id] of Object.entries(older[who] ?? {})) for (const nth of care === 'choice' ? ['first', 'second'] : ['first']) await check(`${who}, a conversation from before the upgrade (${kind}), its ${nth} turn`, care === 'choice' ? [true] : null, () => say[who](1, id));
   await both('two turns after the upgrade', [true], 2);
+
+  // This release turns saving off and on again. What is said in between never comes.
+  const resting = {}; for (const who of tools) { await check(`${who}, before saving is turned off`, [true], () => say[who](1)); resting[who] = last[who](); }
+  let turned = await setup('config', '--local-capture', 'off', '--lang', 'en'); mark('saving is turned off', turned.code === 0, turned.text);
+  for (const who of tools) await check(`${who}, said while saving is off`, [false], () => say[who](1, resting[who]));
+  text = await statusOf('while saving is off'); mark('status says that it is off', tools.every(who => text.includes(`${who} local capture: off (off).`)), text);
+  turned = await setup('config', '--local-capture', 'on', '--lang', 'en'); console.log(`CHOICE on: exit ${turned.code} ${turned.text.slice(-400)}`); mark('saving is turned on again', turned.code === 0, turned.text);
+  console.log('HOOKS after that ' + await approve(launcher).catch(error => clean(error.message)));
+  for (const who of tools) await check(`${who}, the same conversation, saving is on again`, [true], () => say[who](1, resting[who]));
 
   // The entries of both tools are gone.
   const gap = {}; for (const who of tools) withoutCairn(who);
   for (const who of tools) { await check(`${who}, without its entries`, [false], () => say[who](1)); gap[who] = last[who](); }
   text = await statusOf('without the entries'); let steps = named(text); console.log('PRINTED ' + (steps.join(' ; ') || 'nothing'));
-  told('status names both files and the commands', text.includes('/.claude/settings.json') && text.includes('/.codex/hooks.json') && tools.every(who => steps.includes(`uninstall --local --client ${option[who]}`) && steps.includes(`setup --local --capture --client ${option[who]}`)), text);
+  mark('status names both files and the commands', text.includes('/.claude/settings.json') && text.includes('/.codex/hooks.json') && tools.every(who => steps.includes(`uninstall --local --client ${option[who]}`) && steps.includes(`setup --local --capture --client ${option[who]}`)), text);
   await follow(steps); console.log('HOOKS again ' + await approve(launcher).catch(error => clean(error.message)));
   await both('after the printed commands', [true]); for (const who of tools) await check(`${who}, the conversation of that gap goes on`, null, () => say[who](1, gap[who]));
-  text = await statusOf('with the entries again'); told('status has nothing to repair any more', !/run these commands|Node: missing/u.test(text), text);
+  text = await statusOf('with the entries again'); mark('status has nothing to repair any more', !/run these commands|Node: missing/u.test(text), text);
 
   // Homebrew takes a new version of Node: the folder of the old one is gone.
   renameSync(cellar('1'), cellar('2')); link('2'); await stopServers();
   for (const who of tools) { await check(`${who}, the Node of the hooks is gone`, [false], () => say[who](1)); gap[who] = last[who](); }
-  text = await statusOf('without that Node'); told('status says that Node is missing, and what to do', text.includes('Node: missing, rerun setup --local'), text);
-  const again = await patient(newer, 'NODE'); console.log(`NODE setup again: exit ${again.code} ${again.text.slice(-900)}`); told('setup again, with the new Node', again.code === 0, again.text);
+  text = await statusOf('without that Node'); mark('status says that Node is missing, and what to do', text.includes('Node: missing, rerun setup --local'), text);
+  const again = await patient(newer, 'NODE'); console.log(`NODE setup again: exit ${again.code} ${again.text.slice(-900)}`); mark('setup again, with the new Node', again.code === 0, again.text);
   console.log('HOOKS with the new Node ' + await approve(launcher).catch(error => clean(error.message)));
   await both('with the new Node', [true]); for (const who of tools) await check(`${who}, the conversation from that time goes on`, null, () => say[who](1, gap[who]));
-  text = await statusOf('with the new Node'); told('status finds Node again', !text.includes('Node: missing'), text);
+  text = await statusOf('with the new Node'); mark('status finds Node again', !text.includes('Node: missing'), text);
 
   // A conversation of Claude Code that stopped, as a full disk leaves it.
   await check('Claude Code, before it stops', [true], () => say['Claude Code'](1)); const id = last['Claude Code']();
   const [position_] = under(store, /^[0-9a-f]{64}\.json$/u).filter(path => path.includes('/capture/claude/')); writeFileSync(position_, JSON.stringify({ ...JSON.parse(readFileSync(position_, 'utf8')), blockedReason: 'capture_refused' }), { mode: 0o600 });
   await check('Claude Code, the conversation that stopped', [false], () => say['Claude Code'](1, id));
-  text = await statusOf('with a stopped conversation'); told('status counts it, and says what to do', text.includes('Claude Code: 1 conversations stopped and do not continue. To go on, open a new conversation.'), text);
+  text = await statusOf('with a stopped conversation'); mark('status counts it, and says what to do', text.includes('Claude Code: 1 conversations stopped and do not continue. To go on, open a new conversation.'), text);
   await check('Claude Code, a new conversation after that', [true], () => say['Claude Code'](1));
 
   // Codex takes a new version.
@@ -411,8 +422,8 @@ if (care) {
     await check('Codex, the first conversation of a newer version', null, () => talk(2)); await statusOf('with a newer Codex'); await checked();
     await check('Codex, the newer version', [true, true], () => talk(2)); await statusOf('with the newer Codex, checked');
   }
-  for (const row of report.cases) for (const [i, value] of (row.words ?? []).entries()) { const n = times(value), wrong = row.expected && (row.expected[i] ? n !== 1 : n !== 0); console.log(`TIMES ${row.label} ${value}: ${n}${wrong ? ' WRONG' : ''}`); if (wrong && row.ok) told('exactly once: ' + row.label, false, value + ' ' + n); }
-  const end = await patient(newer, 'AGAIN'); console.log(`AGAIN exit ${end.code} ${end.text.slice(-500)}`); told('setup again', end.code === 0, end.text);
+  for (const row of report.cases) for (const [i, value] of (row.words ?? []).entries()) { const n = times(value), wrong = row.expected && (row.expected[i] ? n !== 1 : n !== 0); console.log(`TIMES ${row.label} ${value}: ${n}${wrong ? ' WRONG' : ''}`); if (wrong && row.ok) mark('exactly once: ' + row.label, false, value + ' ' + n); }
+  const end = await patient(newer, 'AGAIN'); console.log(`AGAIN exit ${end.code} ${end.text.slice(-500)}`); mark('setup again', end.code === 0, end.text);
   writeFileSync(out, JSON.stringify(report, null, 2)); await stopServers(); await stopCairn(); model.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
 if (process.env.PROBE_DISK && !service) {
