@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.8.0 — 2026-12-26
+## 0.8.0 — not published
+
+These changes will be published as part of 0.8.1, planned for 2026-12-29.
 
 - **A new Codex version no longer stops automatic saving just because it is new.** Cairn now checks only the parts of Codex that it reads, and saving goes on during the check. Before, any difference in the format of a new Codex version stopped saving until Cairn was updated. If a message contains something that Cairn does not know, that message is left out and the rest of the conversation is still saved. `status` says when a version has not been checked yet.
 - If Codex changes something that Cairn reads, saving stops, and Codex tells you to update Cairn. After the update, conversations that were saved before catch up on the time in between, including what you typed and the replies. If you do not want that, start a new conversation after the update. `status` says how many conversations stopped, and why.
