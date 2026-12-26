@@ -51,7 +51,7 @@ jobs:
           CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
       - name: programs
         run: |
-          npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357 | tail -1
+          npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358 | tail -1
           sw_vers | tr '\n' ' '; uname -m; sysctl -n hw.ncpu; "$RUNNER_TEMP/tools/node_modules/.bin/claude" --version
           { echo "PROBE_BASE=$RUNNER_TEMP"; echo "PROBE_PYTHON=$(command -v python3)"; echo "CODEX=$RUNNER_TEMP/tools/node_modules/.bin/codex"
             echo "PROBE_NATIVE=$(find "$RUNNER_TEMP/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"

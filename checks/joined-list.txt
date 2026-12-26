@@ -7,3 +7,8 @@ setup packages/setup/test/codex-macos.test.mjs
 setup packages/setup/test/handoff-helper.test.mjs
 setup packages/setup/test/handoff-install.test.mjs
 setup packages/setup/test/handoff-live-profile.test.mjs
+setup packages/setup/test/node-path.test.mjs
+setup packages/setup/test/first-message.test.mjs
+setup packages/setup/test/plugin-auto-update.test.mjs
+setup packages/setup/test/capture-metadata.test.mjs
+node plugins/cairn-memory/test/own-folder.test.mjs

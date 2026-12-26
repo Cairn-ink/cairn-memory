@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        os: [macos-latest]
+        os: [macos-latest, macos-15-intel]
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
@@ -55,7 +55,7 @@ jobs:
           stat -f 'number %d' "$RUNNER_TEMP/disk"; stat -f 'number of the machine %d' "$HOME"
           { echo "T=$RUNNER_TEMP"; cat <<'END'
           set -eu
-          mounted() { mount | grep -q " $T/disk ("; }
+          mounted() { /sbin/mount | grep -q " $T/disk ("; }
           for i in $(seq 15); do hdiutil detach "$T/disk" >/dev/null 2>&1 || true; mounted || break; sleep 2; done
           if mounted; then lsof -t +f -- "$T/disk" | xargs -n1 ps -o comm= -p | sort | uniq -c; hdiutil detach -force "$T/disk"; fi
           # Another image takes the number that is free now, or gives it back.
@@ -65,7 +65,7 @@ jobs:
           } > "$RUNNER_TEMP/move.sh"
       - name: programs
         run: |
-          npm install --prefix "$RUNNER_TEMP/disk/tools" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357 | tail -1
+          npm install --prefix "$RUNNER_TEMP/disk/tools" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358 | tail -1
           (sw_vers 2>/dev/null || grep PRETTY_NAME /etc/os-release) | tr '\n' ' '; uname -m; "$RUNNER_TEMP/disk/tools/node_modules/.bin/claude" --version
           { echo "PROBE_BASE=$RUNNER_TEMP/disk"; echo "PROBE_PYTHON=$(command -v python3)"; echo "CODEX=$RUNNER_TEMP/disk/tools/node_modules/.bin/codex"
             echo "PROBE_NATIVE=$(find "$RUNNER_TEMP/disk/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"

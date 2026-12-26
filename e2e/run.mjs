@@ -210,7 +210,7 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
       for (const who of ['Codex', 'Claude Code']) earlyIds[who] = last[who]();
       await otherNumber();
       const { code, text } = await setup({ ...old }, 'status', '--lang', 'en'); console.log(`EARLIER status on the other number: exit ${code} ${text.slice(0, 1200)}`);
-      for (const who of ['Codex', 'Claude Code']) await check(`${who} with the earlier version on the other number`, null, () => say[who](1));
+      for (const who of ['Codex', 'Claude Code']) await check(`${who} with the earlier version on the other number`, null, () => say[who](1)), await check(`${who} with the earlier version on the other number, the same conversation`, null, () => say[who](1, earlyIds[who]));
       await stopServers(); await stopCairn();
     }
   } else await check('set up by an earlier installer', mac ? [false] : null, () => talk(1));
