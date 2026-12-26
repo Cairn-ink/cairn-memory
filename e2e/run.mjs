@@ -238,8 +238,9 @@ if (process.env.PROBE_FIRST === 'printed') {
   const { code, text } = await patient(newer, 'FIRST'); console.log(`FIRST exit ${code} ${text.slice(-1500)}`);
   const from = text.search(/is not connected to local memory/u), steps = from < 0 ? [] : [...text.slice(from).matchAll(/npx @cairn-ink\/memory ((?:local-cutover|setup)(?: --(?:abort|local|client (?:codex|claude))\b)+)/gu)].slice(0, 3).map(match => match[1]);
   console.log('PRINTED ' + (steps.join(' ; ') || 'nothing')); if (steps.length !== 3) { report.cases.push({ label: 'three commands are printed', ok: false }); console.log('CASE DIFF three commands are printed'); }
-  // Between the first run and these commands the person goes on working.
-  await check('Claude Code, while the upgrade waits', [true, true], () => talk(2, [], { program: join(bin, 'claude') }));
+  // Between the first run and these commands the person goes on working. The screen says that this is not saved, and it must not come later.
+  if (!text.includes('are not saved until the upgrade is finished')) { report.cases.push({ label: 'the pause is told', ok: false }); console.log('CASE DIFF the screen does not say that nothing is saved now'); }
+  await check('Claude Code, while the upgrade waits', [false, false], () => talk(2, [], { program: join(bin, 'claude') }));
   for (const step of steps) { printed = await patient(() => setup(...step.split(' '), '--lang', 'en'), 'STEP'); console.log(`STEP ${step}: exit ${printed.code} ${printed.text.slice(-700)}`); }
 } else if (process.env.PROBE_FIRST) {
   // The new installer connects Codex by itself first, while the person is still on the former engine. Only then comes the upgrade.
@@ -263,7 +264,7 @@ if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(firs
 }
 // An upgrade of the local engine is prepared first. The person confirms it with a command that setup names.
 if (['upgrade', 'next'].includes(asked) && first.code === 0 && first.text.includes('local-cutover --confirm')) { first = await patient(() => setup('local-cutover', '--confirm', '--lang', 'en'), 'CONFIRM'); console.log(`CONFIRM exit ${first.code} ${first.text.slice(0, 700)}`); }
-report.setup = first.code; console.log(`SETUP ${mode} exit ${first.code}`); if (first.code !== 0) console.log(first.text.slice(-1800));
+report.setup = first.code; console.log(`SETUP ${mode} exit ${first.code}`); if (first.code !== 0 && process.env.PROBE_DISK) { console.log('CASE DIFF setup after the other number'); console.log(first.text.slice(-1800)); process.exit(1); } if (first.code !== 0) console.log(first.text.slice(-1800));
 if (mode === 'local') { report.engine = first.text.includes('ready on the current local engine') || (await setup('status', '--lang', 'en')).text.includes('Local cutover active') ? 'current' : 'former'; console.log('ENGINE', report.engine); if (report.engine === 'former') console.log(first.text.slice(-1500)); }
 report.hooks = await approve(launcher).catch(error => clean(error.message)); console.log('HOOKS', report.hooks);
 const status = async () => { const { text } = await setup('status', '--lang', 'en'); return text; };

@@ -50,32 +50,32 @@ jobs:
       - name: a disk of its own
         run: |
           sudo truncate -s 6G /var/disk.img; sudo mkfs.ext4 -q /var/disk.img; sudo losetup /dev/loop40 /var/disk.img || { sudo mknod /dev/loop40 b 7 40; sudo losetup /dev/loop40 /var/disk.img; }
-          sudo mkdir -p /mnt/own; sudo mount /dev/loop40 /mnt/own; sudo chown "$(id -u):$(id -g)" /mnt/own; chmod 700 /mnt/own; stat -c 'number %d' /mnt/own
+          sudo mkdir -p /srv/own; sudo mount /dev/loop40 /srv/own; sudo chown "$(id -u):$(id -g)" /srv/own; chmod 700 /srv/own; stat -c 'number %d' /srv/own
           cat > "$RUNNER_TEMP/move.sh" <<'END'
           set -eu
           # A restart ends every program.
-          sudo fuser -k -m /mnt/own >/dev/null 2>&1 || true; sleep 3
-          for i in $(seq 20); do sudo umount /mnt/own 2>/dev/null && break; sleep 2; done
-          if mountpoint -q /mnt/own; then sudo fuser -vm /mnt/own 2>&1 | awk '{print $NF}' | sort | uniq -c; exit 1; fi
+          sudo fuser -k -m /srv/own >/dev/null 2>&1 || true; sleep 3
+          for i in $(seq 20); do sudo umount /srv/own 2>/dev/null && break; sleep 2; done
+          if mountpoint -q /srv/own; then sudo fuser -vm /srv/own 2>&1 | awk '{print $NF}' | sort | uniq -c; exit 1; fi
           from=$(sudo losetup -j /var/disk.img | cut -d: -f1); to=/dev/loop41; [ "$from" = /dev/loop41 ] && to=/dev/loop40
           sudo losetup -d "$from"; [ -b "$to" ] || sudo mknod "$to" b 7 "${to#/dev/loop}"
-          sudo losetup "$to" /var/disk.img; sudo mount "$to" /mnt/own; echo "$from -> $to"
+          sudo losetup "$to" /var/disk.img; sudo mount "$to" /srv/own; echo "$from -> $to"
           END
       - name: programs
         run: |
-          npm install --prefix "/mnt/own/tools" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357 | tail -1
-          (sw_vers 2>/dev/null || grep PRETTY_NAME /etc/os-release) | tr '\n' ' '; uname -m; "/mnt/own/tools/node_modules/.bin/claude" --version
-          { echo "PROBE_BASE=/mnt/own"; echo "PROBE_PYTHON=$(command -v python3)"; echo "CODEX=/mnt/own/tools/node_modules/.bin/codex"
-            echo "PROBE_NATIVE=$(find "/mnt/own/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"
+          npm install --prefix "/srv/own/tools" @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.357 | tail -1
+          (sw_vers 2>/dev/null || grep PRETTY_NAME /etc/os-release) | tr '\n' ' '; uname -m; "/srv/own/tools/node_modules/.bin/claude" --version
+          { echo "PROBE_BASE=/srv/own"; echo "PROBE_PYTHON=$(command -v python3)"; echo "CODEX=/srv/own/tools/node_modules/.bin/codex"
+            echo "PROBE_NATIVE=$(find "/srv/own/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"
       - name: 'on the new engine before'
         if: ${{ !cancelled() }}
         run: |
-          export PROBE_DISK="$RUNNER_TEMP/move.sh" PROBE_CLAUDE="/mnt/own/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          export PROBE_DISK="$RUNNER_TEMP/move.sh" PROBE_CLAUDE="/srv/own/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
           echo "WAY on the new engine before"
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/disk.json"
       - name: 'still on the former engine'
         if: ${{ !cancelled() }}
         run: |
-          export PROBE_DISK="$RUNNER_TEMP/move.sh" PROBE_ONCE=1 PROBE_CLAUDE="/mnt/own/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          export PROBE_DISK="$RUNNER_TEMP/move.sh" PROBE_ONCE=1 PROBE_CLAUDE="/srv/own/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
           echo "WAY still on the former engine"
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/disk.json"
