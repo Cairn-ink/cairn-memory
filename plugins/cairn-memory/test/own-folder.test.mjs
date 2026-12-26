@@ -182,6 +182,16 @@ test('the controls do not change the folder', async (t) => {
   assert.equal(await mode(f.data), 0o775);
 });
 
+test('a file that goes away while status looks is not taken for something of another account', async (t) => {
+  const f = await account(t, { preload: `import fsp from 'node:fs/promises'; import { syncBuiltinESMExports } from 'node:module';
+const { readdir } = fsp;
+fsp.readdir = async (...given) => { const names = await readdir(...given); return typeof names[0] === 'object' ? names : [...names, 'gone.lock']; };
+syncBuiltinESMExports();
+` });
+  assert.equal((await f.control('status')).stdout, `${open(f.data)}.
+`);
+});
+
 test('the path in the commands can hold a quote and a space', async (t) => {
   const f = await account(t, { parts: ["it's data", "cairn's memory"] });
   assert.equal((await f.control('status')).stdout, `${open(f.data)}.\n`);

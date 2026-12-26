@@ -1,3 +1,4 @@
+import { clientWritable } from './client-permissions.mjs';
 import { lstat, mkdir, open, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { codexHome, inspectCodexServers, runCodex, snapshot, unchanged, codexEnvironmentCause } from './codex.mjs';
@@ -48,7 +49,7 @@ async function withCodexLock(home, work, cutover) {
   await mkdir(home, { recursive: true, mode: 0o700 });
   const info = await lstat(home);
   if (!info.isDirectory() || info.isSymbolicLink() || (process.getuid && info.uid !== process.getuid()) ||
-      (info.mode & 0o022)) throw new SetupError('codex_directory');
+      clientWritable(home, info)) throw new SetupError('codex_directory');
   const path = join(home, '.cairn-setup.lock'); let lock;
   try { lock = await open(path, 'wx', 0o600); }
   catch (error) {
@@ -83,7 +84,7 @@ export async function registerCodex({ root, checkpoint, env = process.env, write
   const home = dirname(checkpoint.destination), { desired } = checkpoint;
   try {
     const original = await lstat(codexHome(env));
-    if (!original.isDirectory() || original.isSymbolicLink() || (process.getuid && original.uid !== process.getuid()) || (original.mode & 0o022)) throw new SetupError('codex_directory');
+    if (!original.isDirectory() || original.isSymbolicLink() || (process.getuid && original.uid !== process.getuid()) || clientWritable(codexHome(env), original)) throw new SetupError('codex_directory');
   } catch (error) { if (error.code !== 'ENOENT') throw localFilesystemError(error, 'codex_mcp_unverified'); }
   const manual = () => { write(t('local_manual_codex')); write.literal(codexSnippet(root, desired)); };
   if (!(capable ?? await codexCapabilities(env))) { write(t('codex_mcp_required')); manual(); return 'manual'; }

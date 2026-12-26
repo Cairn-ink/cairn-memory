@@ -3,7 +3,7 @@ import { realpath } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkedPath, privateRead } from '../../integrations/client/private-state.mjs';
-import { captureStoreIdentity } from './capture-binding.mjs';
+import { captureStoreIdentity, sameInode } from './capture-binding.mjs';
 import { localProviderConsentFile, localProviderConsentVersion } from './provider-config.mjs';
 
 const packageRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -44,8 +44,8 @@ export async function assertActiveAuthority(generation, options, { modelConsent 
   const receipt = JSON.parse(await privateRead(join(maintenance, 'activation.json')));
   const { device, inode } = await captureStoreIdentity(expected);
   if (Object.keys(receipt).length !== 5 || receipt.version !== 1 || receipt.phase !== 'active' ||
-      receipt.attempt !== cutover.attemptId || !/^\d+:\d+$/u.test(receipt.source) ||
-      receipt.target !== device + ':' + inode) throw refuse();
+      receipt.attempt !== cutover.attemptId || ![receipt.source, receipt.target].every(id => /^\d+:\d+$/u.test(id)) ||
+      !sameInode({ inode }, { inode: receipt.target.split(':')[1] })) throw refuse();
   const store = { path: expected, dev: device, ino: inode };
   if (!modelConsent) return store;
   const consent = await privateRead(join(maintenance, localProviderConsentFile), { missing: true });

@@ -13,7 +13,7 @@ const { inspectPreparation } = await cutoverImport('preparation');
 const { events, mergeNative, nativeSnapshot, nativeWrite } = await cutoverImport('files');
 const { setupRequest } = await cutoverImport('request');
 const { nativeSettingsLock } = await cutoverImport('settings');
-const { captureStoreIdentity, trustedBinding } = await cutoverImport('binding');
+const { captureStoreIdentity, sameInode, trustedBinding } = await cutoverImport('binding');
 const { entry } = await cutoverImport('paths');
 const { byteDigest } = await cutoverImport('backup');
 
@@ -29,7 +29,7 @@ export async function hasCaptureActivation(maintenance) {
   return Object.keys(clients).some(client => entry(journalPath(maintenance, client)));
 }
 
-function nativeVector(settings, request, record, node, executable, directory) {
+export function nativeVector(settings, request, record, node, executable, directory) {
   // First opt-in after --no-capture has no legacy hooks to replace.
   // Validate the original with the engine's conflict rules and add only
   // candidate commands, leaving the original bytes in the abort journal.
@@ -160,7 +160,7 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
   const { migration } = descriptor, { cutover } = migration;
   const record = await legacyRecord(root, client, cutover, maintenance);
   const { saved, request, paused } = record;
-  const { captureSettings, mayEnable } = await import('./local-capture.mjs');
+  const { captureSettings, dropEarlierPositions, mayEnable } = await import('./local-capture.mjs');
   const enabled = mayEnable(await captureSettings(root), client, { current: true, live: true });
   stageOnly ||= !enabled;
   // The standalone migration command retains its original admission check.
@@ -205,8 +205,7 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
       const binding = trustedBinding(parseStrictJSON(await privateRead(path)), directory);
       if (enabled && binding.phase !== 'armed' || before.text !== current.published || binding.executable !== executable ||
           binding.database !== captureTargetFor(cutover.sourcePath, cutover.attemptId)) throw refuse('cutover_capture_changed');
-      const actual = await captureStoreIdentity(binding.database);
-      if (actual.device !== binding.device || actual.inode !== binding.inode) throw refuse('cutover_target_changed');
+      if (!sameInode(await captureStoreIdentity(binding.database), binding)) throw refuse('cutover_target_changed');
       captureAdapter(binding).check();
       if (!enabled) await writeBinding(directory, { ...binding, phase: 'staged' });
       return { state: 'capture-armed', client, generation: current.generation, targetPath: binding.database };
@@ -215,8 +214,11 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     await reattest();
     const { target, identity } = stagedStore ?? await stageStore(cutover, reattest);
     await advance('capture-store-staged');
+    // The computer can have started again since the last try, and the disk can have another device number.
+    const earlier = await privateRead(path, { missing: true });
+    const { device } = earlier === undefined ? identity : trustedBinding(parseStrictJSON(earlier), directory);
     const binding = trustedBinding({ version: 'core-local-capture-v1', phase: 'staged', generation: current.generation,
-      database: target, ...identity, attemptId: cutover.attemptId, migrationId: cutover.result.migrationId, attestation: cutover.result.attestation,
+      database: target, device, inode: identity.inode, attemptId: cutover.attemptId, migrationId: cutover.result.migrationId, attestation: cutover.result.attestation,
       legacyDigest: current.legacyDigest, sourceRoot: request.sourceRoot, sourceIdentity: saved.sourceIdentity,
       authority, supportPath, executable }, directory);
     captureAdapter(binding).check();
@@ -233,6 +235,7 @@ export async function activateCapture({ root, maintenance, descriptor, manifest,
     current.publishedMode = published.mode;
     await advance('capture-native-published');
     if (stageOnly) return { state: 'capture-native-published', client };
+    await dropEarlierPositions(record.directory, binding.authority);
     // The checkpoint may outlive the source lease or the settings snapshot.
     await reattest();
     const latest = await nativeSnapshot(current.settings, request);

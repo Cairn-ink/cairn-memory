@@ -709,3 +709,4 @@ export async function run(selection, { installer = checkout, minutes = Infinity,
     failed, executed, msPerCommand: executed && Math.round(elapsed / executed), totalMs: Date.now() - start }));
   return done.length !== selection.length ? 3 : failed ? 1 : 0;
 }
+export { fixture, invoke };

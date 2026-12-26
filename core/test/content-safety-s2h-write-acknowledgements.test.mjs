@@ -328,6 +328,7 @@ test('r4 every literal identity-shaped acknowledgement field and projection occu
   // the ids of a record to that table as keys. qualification.mjs lists the fields that
   // a Codex version has to offer. All of them are names in Codex's own input that the
   // reader compares: no canonical content identity, no writer acknowledgement field.
+  // own-group.mjs: `uid` is the number of the computer account, never a memory or conversation identity.
   const expected=JSON.parse(readFileSync(new URL('./fixtures/content-safety-write-fields.json',import.meta.url),'utf8'));
   const files=JSON.parse(readFileSync(new URL('../../packaging/artifact-files.json',import.meta.url),'utf8'));
   const actual={};

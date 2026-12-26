@@ -53,6 +53,12 @@ export async function readActivation(maintenance, cutover) {
       (value.phase === 'staging' ? value.target !== null : !/^\d+:\d+$/u.test(value.target ?? ''))) {
     throw refuse('cutover_activation_changed');
   }
+  // A disk can get another device number when the computer starts again. The
+  // numbers of the files on it stay. Both stores are next to each other.
+  const parent = entry(dirname(cutover.sourcePath));
+  for (const name of ['source', 'target']) {
+    if (parent && value[name]) value[name] = parent.dev + ':' + value[name].split(':')[1];
+  }
   return value;
 }
 
@@ -173,9 +179,12 @@ export async function retireLegacy({ maintenance, cutover, receipt, targetIdenti
     if (phase === 'active') {
       await assertTombstone(source);
       const path = join(maintenance, 'retired-marker.json');
-      const bytes = JSON.stringify({ attempt: cutover.attemptId, marker: inode(privateFile(source)) }) + '\n';
-      if (!entry(path)) await privateWrite(path, bytes, { exclusive: true });
-      if (await privateRead(path) !== bytes) throw refuse('cutover_activation_changed');
+      const { dev, ino } = privateFile(source);
+      const record = disk => JSON.stringify({ attempt: cutover.attemptId, marker: disk + ':' + ino }) + '\n';
+      if (!entry(path)) await privateWrite(path, record(dev), { exclusive: true });
+      // An earlier try can have written it under another device number.
+      const saved = await privateRead(path), [, disk] = /"marker":"(\d+):/u.exec(saved) ?? [];
+      if (!disk || saved !== record(disk)) throw refuse('cutover_activation_changed');
       delete receipt.automatic;
     }
     receipt.phase = phase;

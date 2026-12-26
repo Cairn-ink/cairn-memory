@@ -1,5 +1,6 @@
 // Read the native qualification evidence produced by setup. This entry has
 // no provider or subprocess launch path.
+import { othersCanWrite } from '../../integrations/client/own-group.mjs';
 import { readFile, readlink, stat, lstat, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join } from 'node:path';
@@ -27,7 +28,7 @@ export const KNOWN_FORMATS = Object.freeze([
   '01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c',
   '1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656',
   '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
-  '20762e4170dde4b3a07fb17890102fd4642f1334898f460e8cb1cf3aa2da4e90',
+  '34d1e4786c2c1119f8a7f5ba135171fa0567844edaa3cd0746e0f69d7e77235d',
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
 // The previous engine, and a version with another list of formats, keep their
@@ -42,7 +43,8 @@ export function readableCreator(version) {
 export async function binaryIdentity(binaryPath) {
   if (typeof binaryPath!=='string' || !binaryPath.startsWith('/') || binaryPath.includes('\0')) throw new Error('invalid_binary');
   const info = await stat(binaryPath,{bigint:true});
-  if (!info.isFile() || info.size<=0n || info.size>1073741824n || (info.mode&0o022n)) throw new Error('unsafe_binary');
+  if (!info.isFile() || info.size<=0n || info.size>1073741824n || othersCanWrite(info) ||
+      ((info.mode & 0o020n) && info.uid !== BigInt(process.getuid()))) throw new Error('unsafe_binary');
   return sha(canonical([process.platform,info.dev.toString(),info.ino.toString(),info.size.toString(),
     info.mtimeNs.toString(),info.ctimeNs.toString()]));
 }
@@ -62,7 +64,7 @@ export function execInvocation(args) {
   return false;
 }
 export async function detectRunningHost({pid=process.ppid,proc='/proc',read=readFile,link=readlink,identity=binaryIdentity}={}) {
-  if (process.platform!=='linux') return undefined;
+  if (process.platform!=='linux') return process.platform==='darwin' ? (await import('../../integrations/codex/running-host-darwin.mjs')).detectDarwinHost({pid,identity}) : undefined;
   const visited=new Set();
   let host, execSession=false;
   for(let depth=0;depth<24 && pid>1 && !visited.has(pid);depth++) {
@@ -88,7 +90,7 @@ const directory = configPath => join(dirname(configPath),'qualification');
 async function safeCache(configPath) {
   const parent=dirname(configPath),home=dirname(parent);
   const info=await lstat(home);
-  if(!info.isDirectory() || info.isSymbolicLink() || info.uid!==process.getuid() || (info.mode&0o022))throw new Error('unsafe_home');
+  if(!info.isDirectory() || info.isSymbolicLink() || info.uid!==process.getuid() || othersCanWrite(info))throw new Error('unsafe_home');
   await checkedPath(parent,{directory:true});
   await checkedPath(directory(configPath),{directory:true});
 }

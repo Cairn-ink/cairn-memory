@@ -1,11 +1,14 @@
-import { join } from 'node:path';
-import { boundedJSON, localRoot, readDescriptor, withLocalLock } from './local-descriptor.mjs';
+import { clientBlocked } from './client-permissions.mjs';
+import { dirname, join } from 'node:path';
+import { boundedJSON, executableNode, localRoot, readDescriptor, withLocalLock } from './local-descriptor.mjs';
 import { installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
+import { availableClient } from './codex.mjs';
+import { entriesMissing, entriesNotExchangeable, entriesReturn, generations } from './local-cutover-detach.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { codexUnsupported, currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, replacedFolder, showCapture, showEntriesBack, showStoppedClaude, showUnsavedCodex } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -114,6 +117,26 @@ function writeCutoverState(state, { write, t }) {
     write.literal('npx @cairn-ink/memory local-cutover --confirm');
     write(t('local_cutover_abort_before_confirm'));
     write.literal('npx @cairn-ink/memory local-cutover --abort');
+  }
+}
+
+async function refuseChangedEntries(root, descriptor, context) {
+  const changed = descriptor?.state === 'installed' ? await entriesNotExchangeable(root, descriptor).catch(() => []) : [];
+  for (const { client, settings } of changed) {
+    context.write(context.t('local_cutover_entries_changed', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
+    context.write.literal(settings);
+  }
+  const choices = changed.length ? (await captureSettings(root).catch(() => ({ clients: {} }))).clients : {};
+  if (changed.length) showEntriesBack(context, changed.map(tool => ({ ...tool, off: choices[tool.client]?.enabled === false })), { first: descriptor.migration?.cutover ? ['local-cutover --abort'] : [], last: ['setup --local'] });
+  return changed.length > 0;
+}
+
+// This engine saves only for tools that were connected before the upgrade.
+function noteLeftOutTools(descriptor, { write, t }) {
+  for (const [client, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
+    if (descriptor.clients[client] || !availableClient(client)) continue;
+    write(t('local_cutover_left_out', { client: label }));
+    for (const step of ['local-cutover --abort', 'setup --local --client ' + client, 'setup --local']) write.literal('npx @cairn-ink/memory ' + step);
   }
 }
 
@@ -325,11 +348,15 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     write.literal('npx @cairn-ink/memory setup --local');
     return 2;
   }
-  writeCutoverState(current.state, context);
-  if (current.state === 'paused') await writePausedRecovery(root, descriptor, context, current);
+  const refused = current.state !== 'active' && await refuseChangedEntries(root, descriptor, context);
+  if (!refused) {
+    if (current.state === 'verified') noteLeftOutTools(descriptor, context);
+    writeCutoverState(current.state, context);
+    if (current.state === 'paused') await writePausedRecovery(root, descriptor, context, current);
+  }
   if (current.state !== 'active') {
     await noteUnsavedConversations(root, context).catch(() => {});
-    return current.state === 'paused' ? 2 : 0;
+    return current.state === 'paused' || refused && retryPrepare ? 2 : 0;
   }
   // The engine serves MCP in-process when injected Node or loader settings
   // would otherwise reach the shared daemon (daemon-entry.mjs daemonSkipped).
@@ -337,10 +364,23 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
     write(context.t('local_mcp_in_process'));
   }
   const bundled = (await readBundledCoreLocal().catch(() => undefined))?.engineId;
+  // The hooks and the memory tools start with the Node that setup found. An update of Node can remove it.
+  const nodeOK = await executableNode(descriptor.node);
+  if (!nodeOK) write(context.t('local_status_node_missing'));
+  const missing = [];
   for (const [client, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
     const journal = await optionalJSON(join(current.maintenance, `capture-${client}.json`));
     if (journal?.attempt !== current.cutover.attemptId ||
-        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) continue;
+        !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u.test(journal.generation ?? '')) {
+      // This engine cannot save for a tool that was connected later. Setup says so too.
+      // Hooks read only the binding: without the journal, an armed one can still save. Then nothing is said here.
+      if (descriptor.clients[client] && !(await generations(join(root, 'capture', client))).length) {
+        const chosen = await currentSavingStatus(root, client, context);
+        showCapture(client, { status: 'disabled' }, context);
+        if (chosen) write(context.t('local_capture_client_added', { client: label }));
+      }
+      continue;
+    }
     const binding = await optionalJSON(join(root, 'capture', client, 'core-' + journal.generation, 'binding.json'));
     const armed = binding?.phase === 'armed';
     // A hook from an earlier installer cannot read the choice. It saves until its binding is staged.
@@ -355,18 +395,38 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
       showCapture(client, { status: 'disabled' }, context);
       continue;
     }
+    if (!nodeOK) {
+      showCapture(client, { status: 'blocked', reason: 'runtime_unavailable' }, { ...context, advice: [] });
+      continue;
+    }
+    if (await clientBlocked(client, context, { saving: true, sourceRoot: binding.sourceRoot })) continue;
+    // Setup records that it turned saving on. Without that record nothing is known about what the settings should hold.
+    const chosen = await captureSettings(root).then(({ clients }) => clients[client]?.enabled === true, () => true);
+    if (chosen && await entriesMissing(journal, join(root, 'capture', client, 'core-' + journal.generation), binding.executable).catch(() => false)) {
+      showCapture(client, { status: 'blocked', reason: 'configuration_changed' }, { ...context, advice: [] });
+      write(context.t('local_capture_entries_missing', { client: label }));
+      write.literal(journal.settings);
+      missing.push(await entriesReturn(root, current.maintenance, client, descriptor.node));
+      continue;
+    }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    const check = client === 'codex' && (context.platform ?? process.platform) === 'linux' ?
+    const unsupported = await codexUnsupported(join(dirname(binding.executable), '../..'), client, context);
+    const check = client === 'codex' && !unsupported ?
       await currentCodexCheck(binding, descriptor.node, context, join(root, 'capture', client, 'core-' + journal.generation)) : undefined;
-    if (check && check.status !== 'qualified') {
-      showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
+    const folder = await replacedFolder(root, client, binding);
+    if (unsupported) {
+      showCapture(client, { status: 'active' }, { ...context, unsupported, folder }, skippedOverLimitRecords);
+    } else if (folder || check && check.status !== 'qualified') {
+      showCapture(client, { status: 'active', qualification: check ?? { status: 'qualified' } }, { ...context, folder }, skippedOverLimitRecords);
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
+    if (client === 'codex') await showUnsavedCodex(root, { ...context, unsupported });
+    else if (!folder) await showStoppedClaude(root, context);
     if (check?.diagnostics) {
-      if (check.diagnostics.skips >= 3) write(context.t('local_capture_codex_skips'));
-      // The text about the last kind promises that new conversations are saved.
-      for (const kind of ['format', 'refused', ...(check.status === 'changed' ? [] : ['stopped'])]) {
+      if (!folder && check.diagnostics.skips >= 3) write(context.t('local_capture_codex_skips'));
+      // The text about the last kind promises that new conversations are saved. An update does not bring back a folder.
+      for (const kind of folder ? ['refused'] : ['format', 'refused', ...(check.status === 'changed' ? [] : ['stopped'])]) {
         const count = check.diagnostics[kind];
         if (count > 0) write(context.t('local_capture_codex_' + kind, { count }));
       }
@@ -376,6 +436,7 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
       write(`${label} capture archived Raw without saving memories for a chunk (${failure.code}).`);
     }
   }
+  if (missing.length) showEntriesBack(context, missing);
   return 0;
 }
 
@@ -440,6 +501,10 @@ export async function runInstalledCutover(action, context, { requestModel = fals
       const { turnOffCapture } = await import('./local-cutover-capture-repair.mjs');
       if (await turnOffCapture(root, context)) return 2;
     }
+    if (!fresh && action !== 'abort' && await refuseChangedEntries(root, await readDescriptor(root, { allowV2: true }), context)) {
+      await noteUnfinishedUpgrade(root, context).catch(() => {});
+      return 2;
+    }
     const manifest = action === 'abort' ? undefined : await readBundledCoreLocal();
     const { runLocalCutover } = await import('./local-cutover.mjs');
     if (action === 'prepare-activation' && reprepare) {
@@ -464,9 +529,19 @@ export async function runInstalledCutover(action, context, { requestModel = fals
       const expected = { 'prepare-activation': 'verified', 'confirm-activation': 'active', abort: 'aborted' };
       return result.state === expected[action] ? 0 : 2;
     }
+    if (result.state === 'verified') noteLeftOutTools(await readDescriptor(root, { allowV2: true }), context);
     writeCutoverState(result.state, context);
     if (result.state !== 'active') await noteUnsavedConversations(root, context).catch(() => {});
-    else if (action === 'confirm-activation') await checkUpgradedCodex(root, context).catch(() => {});
+    else if (action === 'confirm-activation') {
+      // Hooks save for a tool whose binding is armed, unless the person turned it off.
+      const folderOf = async client => {
+        const [armed] = await generations(join(root, 'capture', client));
+        if (armed && await currentSavingStatus(root, client, { ...context, write: { literal() {} } })) return replacedFolder(root, client, armed.binding);
+      };
+      const [claude, codex] = await Promise.all(['claude', 'codex'].map(client => folderOf(client).catch(() => {})));
+      if (claude) showCapture('claude', { status: 'active' }, { ...context, folder: claude });
+      await checkUpgradedCodex(root, { ...context, folder: codex }).catch(() => {});
+    }
     return 0;
   } catch (error) {
     if (error.key === 'local_lock_stale') {

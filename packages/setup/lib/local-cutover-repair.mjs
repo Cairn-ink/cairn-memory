@@ -103,7 +103,9 @@ export async function repairActiveLocal(options, selection, detection, context, 
         if (!states[client].available || states[client].localUnknown) throw recovery();
       }
       await privateWrite(intentPath, JSON.stringify({ version: 1, from: intent?.from ?? old, to: next }) + '\n');
-      if (!activeDaemonStopped(await runActiveDaemon('stop', root, current))) throw recovery();
+      const answer = await runActiveDaemon('stop', root, current);
+      // No answer means that setup could not look, so waiting would not help.
+      if (!activeDaemonStopped(answer)) throw new SetupError(answer.stdout ? 'local_cutover_daemon_busy' : 'local_cutover_daemon_unavailable', 2);
     }
     const expected = { ...desired, node: current.node, engineId: intent?.from ?? old };
     let published = !switchGeneration;

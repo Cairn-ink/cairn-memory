@@ -39,7 +39,7 @@ export async function computer(t, { portable = false } = {}) {
     await f.before?.(request, text);
     if (f.offline) { response.destroy(); return; }
     response.setHeader('content-type', 'application/json');
-    if (request.url === '/api/memory/pause-state') { response.end('{"paused":false,"generation":0,"enforced":true}'); return; }
+    if (request.url === '/api/memory/pause-state') { response.end(JSON.stringify({ paused: false, generation: 0, enforced: true, ...f.pause })); return; }
     if (request.url === '/api/memory/capture') {
       f.bodies.push(JSON.parse(text)); f.tokens.push(request.headers.authorization.split(' ')[1]);
       if (!f.up) { response.writeHead(503); response.end('{}'); return; }

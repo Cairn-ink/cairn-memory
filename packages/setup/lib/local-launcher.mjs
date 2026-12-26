@@ -90,7 +90,9 @@ export async function checkLauncher(root, maintenance) {
   if (!Array.isArray(record) || !record.length && text !== undefined || record.length > 2 ||
       record.some(id => typeof id !== 'string' || !/^\d+:\d+:\d+$/u.test(id))) throw conflict();
   const previous = identity(launcherPath(root));
-  if (previous && !record.includes(previous)) throw conflict();
+  // The first number is the disk's. It can change when the computer starts again.
+  const file = id => id.slice(id.indexOf(':'));
+  if (previous && !record.some(id => file(id) === file(previous))) throw conflict();
   return previous;
 }
 

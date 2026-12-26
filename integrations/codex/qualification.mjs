@@ -1,5 +1,5 @@
-// Qualification is format-based. Hooks only stat the running binary and read a
-// private verdict; schema generation belongs to setup/status/background work.
+// Format-based: hooks only stat the running binary and read a private verdict; setup, status and background work generate the schemas.
+import { othersCanWrite } from '../client/own-group.mjs';
 import { readFile, readlink, stat, realpath, mkdtemp, rm, open, unlink, lstat, mkdir, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, delimiter, resolve } from 'node:path';
@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { privateRead, privateWrite, checkedPath, privateDirectory } from '../client/private-state.mjs';
 import { collectEvidence } from './schema-evidence.mjs';
+import { detectDarwinHost } from './running-host-darwin.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 export const canonical = value => JSON.stringify(sort(value));
@@ -37,7 +38,7 @@ export const validVersion = value => typeof value==='string' && /^\d+\.\d+\.\d+(
 export async function binaryIdentity(binaryPath) {
   if (typeof binaryPath!=='string' || !binaryPath.startsWith('/') || binaryPath.includes('\0')) throw new Error('invalid_binary');
   const info = await stat(binaryPath,{bigint:true});
-  if (!info.isFile() || info.size<=0n || info.size>1073741824n || (info.mode&0o022n)) throw new Error('unsafe_binary');
+  if (!info.isFile() || info.size<=0n || info.size>1073741824n || othersCanWrite(info) || (info.mode&0o020n && info.uid!==BigInt(process.getuid()))) throw new Error('unsafe_binary');
   return sha(canonical([process.platform,info.dev.toString(),info.ino.toString(),info.size.toString(),
     info.mtimeNs.toString(),info.ctimeNs.toString()]));
 }
@@ -57,7 +58,7 @@ export function execInvocation(args) {
   return false;
 }
 export async function detectRunningHost({pid=process.ppid,proc='/proc',read=readFile,link=readlink,identity=binaryIdentity}={}) {
-  if (process.platform!=='linux') return undefined;
+  if (process.platform!=='linux') return process.platform==='darwin' ? detectDarwinHost({pid,identity}) : undefined;
   const visited=new Set();
   let host, execSession=false;
   for(let depth=0;depth<24 && pid>1 && !visited.has(pid);depth++) {
@@ -79,20 +80,22 @@ export async function detectRunningHost({pid=process.ppid,proc='/proc',read=read
   return host && {...host,...(execSession?{execSession:true}:{})};
 }
 
-export async function resolveCLI(env=process.env) {
+export async function resolveCLI(env=process.env, inspect) {
   for(const directory of (env.PATH??'').split(delimiter)) {
     try {
       const launcher=await realpath(resolve(directory||'.','codex'));
       // Official npm launcher: resolve the same platform package as codex.js.
       if(basename(launcher)==='codex.js') {
-        const triple=process.arch==='arm64'?'aarch64-unknown-linux-musl':'x86_64-unknown-linux-musl';
-        const packageName=process.arch==='arm64'?'@openai/codex-linux-arm64':'@openai/codex-linux-x64';
+        const mac=process.platform==='darwin',arm=process.arch==='arm64',packageName=`@openai/codex-${mac?'darwin':'linux'}-${arm?'arm64':'x64'}`;
         let vendor;
         try {vendor=join(dirname(createRequire(launcher).resolve(packageName+'/package.json')),'vendor');}
         catch {vendor=join(dirname(launcher),'..','vendor');}
+        const triple=(arm?'aarch64':'x86_64')+(mac?'-apple-darwin':'-unknown-linux-musl');
         const binaryPath=await realpath(join(vendor,triple,'bin','codex'));
+        await inspect?.(binaryPath);
         return {binaryPath,identity:await binaryIdentity(binaryPath),kind:'cli'};
       }
+      await inspect?.(launcher);
       return {binaryPath:launcher,identity:await binaryIdentity(launcher),kind:'cli'};
     } catch {/* next PATH candidate */}
   }
@@ -103,7 +106,7 @@ export async function resolveCLI(env=process.env) {
 // this stays the same and the way of checking it changes.
 function neededFields() {
   const input = { session_id: 'string', cwd: 'string', transcript_path: 'string' };
-  const agent = { agent_id: 'string', agent_type: 'string' };
+  const turn = { ...input, turn_id: 'string' }, agent = { agent_id: 'string', agent_type: 'string' };
   const textPart = { properties: { type: { literal: 'text' }, text: 'string' } };
   // With a mark in any other form, the reader would hide ordinary replies too.
   const moderation = { only: ['null', 'object'], properties: { moderated: { only: ['boolean'] } } };
@@ -111,10 +114,10 @@ function neededFields() {
     hooks: {
       'session-start.command.input': { properties: { ...input, hook_event_name: { literal: 'SessionStart' }, source: 'string' },
         optional: agent },
-      'user-prompt-submit.command.input': { properties: { ...input, ...agent,
+      'user-prompt-submit.command.input': { properties: { ...turn, ...agent,
         hook_event_name: { literal: 'UserPromptSubmit' }, prompt: 'string' }, optional: { source: 'string' } },
-      'stop.command.input': { properties: { ...input, hook_event_name: { literal: 'Stop' } }, optional: { ...agent, source: 'string' } },
-      'pre-compact.command.input': { properties: { ...input, ...agent, hook_event_name: { literal: 'PreCompact' } },
+      'stop.command.input': { properties: { ...turn, hook_event_name: { literal: 'Stop' } }, optional: { ...agent, source: 'string' } },
+      'pre-compact.command.input': { properties: { ...turn, ...agent, hook_event_name: { literal: 'PreCompact' } },
         optional: { source: 'string' } },
       'user-prompt-submit.command.output': { properties: { hookSpecificOutput: { properties: {
         hookEventName: { literal: 'UserPromptSubmit' }, additionalContext: 'string' } } } },
@@ -242,7 +245,7 @@ async function safeCache(configPath,{create=false}={}) {
     if(!create || error.code!=='ENOENT')throw error;
     await mkdir(home,{recursive:true,mode:0o700});info=await lstat(home);
   }
-  if(!info.isDirectory() || info.isSymbolicLink() || info.uid!==process.getuid() || (info.mode&0o022))throw new Error('unsafe_home');
+  if(!info.isDirectory() || info.isSymbolicLink() || info.uid!==process.getuid() || othersCanWrite(info))throw new Error('unsafe_home');
   await checkedPath(parent,{directory:true,missing:true});
   if(create)await privateDirectory(parent);
   await checkedPath(parent,{directory:true});

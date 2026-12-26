@@ -24,18 +24,30 @@ const localProviderDisclosure = {
   zh: `新版的本機引擎${upgradedProviderDisclosure.zh}\n舊版的本機引擎會使用 MCP server 環境中的金鑰。舊版只有在用 --raw-semantic 啟用，或明確設定 --context-embedder 時，才會把保存的對話傳給 OpenAI。在舊版引擎上，--no-context-semantic 只會關閉 embeddings。有金鑰時，回想和其他模型功能仍可能把記憶文字傳給 OpenAI。`,
 };
 const localCaptureSetupNotice = {
-  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Shared Raw cap: 200,000,000 bytes. Forgetting or correcting a memory hides the messages recorded within 30 minutes of its save time, and in some cases the whole conversation; this can include unrelated text and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off. If you chose off on first install, turn it on with setup --local --capture. Otherwise, before upgrading, you can turn capture back on with config --local-capture on. After upgrading, you cannot turn it back on.",
-  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。共用 Raw 上限為 200,000,000 bytes。忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話，其中可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
+  en: "{client} local capture: on by default. Conversation text from this tool's sessions on this computer is saved as plaintext Raw in the local store, without a key or model calls. Forgetting or correcting a memory hides the messages recorded within 30 minutes of its save time, and in some cases the whole conversation; this can include unrelated text and miss other conversations about the same subject. To remove one, use raw list, then raw delete <conversation-id> (preview); add --yes to delete. Turn off with setup --local --no-capture or config --local-capture off. If you chose off on first install, turn it on with setup --local --capture. Otherwise, before upgrading, you can turn capture back on with config --local-capture on. After upgrading, you cannot turn it back on.",
+  zh: "{client} 本機擷取預設開啟，會把這台電腦上該工具的對話文字，以明文 Raw 存進本機資料庫，不需要金鑰，也不呼叫模型。忘記或更正記憶時，也會隱藏記憶保存時間前後 30 分鐘內記錄的訊息，有時會隱藏整段對話，其中可能包含無關的內容，也可能漏掉其他談到相同主題的對話。要移除對話，先用 raw list，再用 raw delete <conversation-id> 預覽；加上 --yes 才會刪除。關閉方式：setup --local --no-capture 或 config --local-capture off。第一次安裝時若選擇關閉，可用 setup --local --capture 開啟。其他情況，升級前可用 config --local-capture on 重新開啟。升級後無法重新開啟擷取。",
 };
 
 export const messages = {
+  local_client_directory_unsafe: {
+    en: "The local memory directory is unsafe.",
+    zh: "本機記憶目錄不安全。",
+  },
+  client_writable: {
+    en: "Other accounts on this computer could change {path}.\nchmod go-w {path}",
+    zh: "這台電腦上的其他帳號可能會更改 {path}。\nchmod go-w {path}",
+  },
+  client_not_saving: {
+    en: "Cairn may not be saving your {client} conversations.",
+    zh: "{client} 的對話現在可能沒有存下來。",
+  },
   installation_unverified: {
     zh: "記憶已設定。Cairn 尚未確認這個工具的連線狀態，請在工具中試用記憶後再檢查。",
     en: "Memory is configured. Cairn could not verify this tool's connection indicator. Try a memory tool and check again.",
   },
   handoff_option: {
-    zh: "臨時交辦請使用 setup --cloud --handoff。",
-    en: "Use setup --cloud --handoff for temporary tasks.",
+    zh: "臨時交辦請使用 npx @cairn-ink/memory@latest setup --cloud --handoff。",
+    en: "Use npx @cairn-ink/memory@latest setup --cloud --handoff for temporary tasks.",
   },
   handoff_windows: {
     zh: "? Windows 的 Codex 尚未支援自動記憶。要為 Codex 加入臨時交辦嗎？ (y/N) ",
@@ -66,20 +78,32 @@ export const messages = {
     en: "Confirm temporary tasks with the same Cairn account as memory. Send only the work you choose. Messages stay for 7 days.",
   },
   handoff_ready: {
-    zh: "已設定 {client} 的臨時交辦。重新開啟工具，若畫面要求請確認收件提醒。可以先問「Cairn 可以交辦給誰？」",
-    en: "Temporary tasks configured for {client}. Reopen the app and approve reply hooks if prompted. Try asking “Who can I send a task to in Cairn?”",
+    zh: "已為 {client} 設定臨時交辦。請重新開啟程式，依提示允許收件提醒。更新後可能要再允許一次。沒允許就不會收到提醒。接著開新對話問「Cairn 可以交辦給誰？」",
+    en: "Temporary tasks are set up for {client}. Reopen the app and approve reply notifications when prompted. An update may ask you to approve them again. Without approval, you won’t get reminders. In a new chat, ask “Who can I send a task to through Cairn?”",
   },
   handoff_saved: {
-    zh: "{client} 臨時交辦已設定。這次僅檢查本機設定，尚未測試送達。",
-    en: "{client} temporary tasks configured locally. Delivery was not tested.",
+    zh: "{client} 臨時交辦已設定。這次只檢查本機設定，還沒測試能否送達。請回到交辦時的對話，試著問「請幫我查一下，上次交辦的事有回覆了嗎？」閒置時，可能要等下次提問才會看到提醒。",
+    en: "{client} temporary tasks configured locally. Delivery was not tested. Return to the conversation where you sent the task and try asking “Can you check whether my last task has a reply?” If the app is idle, you may see the reminder when you next send a message.",
   },
   handoff_check: {
-    zh: "請檢查 {client} 的臨時交辦設定。記憶和交辦的授權各自獨立。",
-    en: "Check temporary task setup in {client}. Memory and task approvals are separate.",
+    zh: "請檢查 {client} 的臨時交辦設定。記憶和交辦分開授權。要修復交辦，請執行 npx @cairn-ink/memory@latest setup --cloud --handoff，重新開啟程式後問「Cairn 可以交辦給誰？」",
+    en: "Check temporary tasks in {client}. Memory and task permissions are separate. To repair task setup, run npx @cairn-ink/memory@latest setup --cloud --handoff, reopen the app and ask “Who can I send a task to through Cairn?”",
+  },
+  handoff_missing: {
+    zh: "之前已連過臨時交辦，但目前的 {client} 設定檔找不到這項設定。請先確認使用的是哪個設定檔。要補上交辦功能，請執行 npx @cairn-ink/memory@latest setup --cloud --handoff，再重新開啟程式。",
+    en: "You previously set up temporary tasks, but they’re missing from this {client} profile. Check which profile you’re using. To add temporary tasks, run npx @cairn-ink/memory@latest setup --cloud --handoff and reopen the app.",
   },
   handoff_failed: {
-    zh: "未完成臨時交辦。請確認 Cairn 已開放此功能，關閉正在編輯設定的工具後重試。已完成的記憶設定會保留。",
-    en: "Temporary task setup stopped. Check access in Cairn, close apps editing settings, and retry. Completed memory setup is preserved.",
+    zh: "臨時交辦沒有裝完。請確認 Cairn 已開放此功能，再執行一次同樣的指令。已完成的記憶設定會保留。",
+    en: "Temporary task setup did not finish. Check access in Cairn, then run the same command again. Completed memory setup is preserved.",
+  },
+  handoff_left: {
+    zh: "這個檔可能還留著一點臨時交辦的設定，沒辦法確認，請自己看一下：{path}",
+    en: "This file may still hold part of the temporary task settings. Setup could not confirm it, so please look at it yourself: {path}",
+  },
+  handoff_busy: {
+    zh: "臨時交辦沒有裝完：Claude Code 或 Codex 一直在改同一個設定檔。請再執行一次同樣的指令，不用關掉它們。已完成的記憶設定會保留。",
+    en: "Temporary task setup did not finish: Claude Code or Codex kept changing the same settings file. Run the same command again. You do not need to close them. Completed memory setup is preserved.",
   },
   handoff_account: {
     zh: "無法確認記憶和臨時交辦使用相同帳號及網址。請加上 --reauthorize 重試，並登入同一個 Cairn 帳號。",
@@ -98,8 +122,8 @@ export const messages = {
     "en": "  Last successful capture: {date} (local time)"
   },
   "codex_last_capture_none": {
-    "zh": "  上次成功保存：尚無紀錄",
-    "en": "  Last successful capture: none recorded yet"
+    "zh": "  · 沒有存過任何一則 Codex 對話的紀錄。",
+    "en": "  · There is no record of a saved Codex conversation yet."
   },
   "engine_bundle_invalid": {
     "zh": "本機引擎套件損壞，請重新下載安裝程式。",
@@ -168,6 +192,18 @@ export const messages = {
   "handoff_cli_missing": {
     "zh": "找不到 {client} 的命令列工具。",
     "en": "CLI for {client}: not installed or not on PATH."
+  },
+  "sudo_root": {
+    "zh": "你用了 sudo。這樣 Cairn 會裝給系統管理員（root），不是你平常的帳號（{user}），你自己打開 Claude Code 或 Codex 時不會有作用。",
+    "en": "You used sudo. Cairn would then be set up for the administrator account (root), not for yours ({user}), and it would do nothing in your own Claude Code or Codex."
+  },
+  "sudo_continue": {
+    "zh": "? 還是要裝給 root？ (y/N) ",
+    "en": "? Set it up for root anyway? (y/N) "
+  },
+  "sudo_stopped": {
+    "zh": "好，沒有改動任何東西。請不要加 sudo，再跑一次：",
+    "en": "OK. Nothing was changed. Run it again without sudo:"
   },
   "clients_declined": {
     "zh": "好，這次沒有連接任何工具，也沒有改動任何設定。",
@@ -666,6 +702,72 @@ export const messages = {
       "  1. Reopen Claude Code and send a message.\n" +
       "  2. Check status: type /cairn-memory:status in Claude Code"
   },
+  "node_path_none": {
+    "zh": "找不到 Node",
+    "en": "cannot find Node"
+  },
+  "node_path_old": {
+    "zh": "用的是 Node {version}，Cairn 需要 22.16 以上",
+    "en": "use Node {version}, and Cairn needs 22.16 or later"
+  },
+  "node_path_missing": {
+    "zh": "\n注意：新開的終端機和編輯器{problem}，那樣 Cairn 完全不會動。\n" +
+      "請先貼上這一行，再把 Claude Code 全部關掉重開：",
+    "en": "\nNote: new terminals and editors {problem}. Cairn does nothing in Claude Code then.\n" +
+      "Paste this line first, then close Claude Code everywhere and open it again:"
+  },
+  "node_path_editor": {
+    "zh": "\n注意：編輯器（例如 VS Code）{problem}，那樣 Cairn 在編輯器裡完全不會動。從終端機打開 Claude Code 沒有問題。\n" +
+      "會用編輯器的話，請貼上這一行，再把編輯器全部關掉重開：",
+    "en": "\nNote: editors such as VS Code {problem}. Cairn does nothing in them. Claude Code opened from a terminal works.\n" +
+      "If you use an editor, paste this line, then close the editor completely and open it again:"
+  },
+  "node_path_folder": {
+    "zh": "（這不是指令，要自己改設定檔）把這個資料夾加進你的 shell 的 PATH：{directory}",
+    "en": "(Not a command: this one is for your shell's settings file.) Add this folder to the PATH of your shell: {directory}"
+  },
+  "first_message_wait": {
+    "zh": "\n現在跟 Claude Code 說一句話，這裡會告訴你有沒有接上。\n" +
+      "沒有反應的話，把 Claude Code 全部關掉再打開，再說一次。\n" +
+      "（安裝已經完成。想用這個視窗，按 Ctrl+C 就好。）",
+    "en": "\nSend Claude Code a message now. You will see here whether Cairn is connected.\n" +
+      "If nothing happens, close all of Claude Code, open it again and send another.\n" +
+      "(Setup is done. Press Ctrl+C to use this window.)"
+  },
+  "first_message_started": {
+    "zh": "✓ Claude Code 已經載入 Cairn。跟它說一句話。",
+    "en": "✓ Claude Code has loaded Cairn. Send it a message."
+  },
+  "first_message_ok": {
+    "zh": "✓ 收到了，Claude Code 已經接上 Cairn。",
+    "en": "✓ Got it. Claude Code is connected to Cairn."
+  },
+  "first_message_rejected": {
+    "zh": "Cairn 不接受這台電腦的鑰匙。請重新登入：",
+    "en": "Cairn did not accept this computer's key. Sign in again:"
+  },
+  "first_message_unreachable": {
+    "zh": "Claude Code 已經載入 Cairn，但連不到 Cairn 網站。請檢查網路，再跟它說一句話。",
+    "en": "Claude Code has loaded Cairn but cannot reach the Cairn website. Check your connection, then send another message."
+  },
+  "first_message_silent": {
+    "zh": "Claude Code 已經載入 Cairn，但還沒收到你說的話。之後說一句，再輸入 /cairn-memory:status 確認就好。",
+    "en": "Claude Code has loaded Cairn, but no message has arrived yet. Send one later and check with /cairn-memory:status."
+  },
+  "first_message_nothing": {
+    "zh": "還沒看到 Claude Code 載入 Cairn。請試試：\n" +
+      "  1. 開一個新的終端機，輸入 claude。看到紅字 Executable not found in $PATH: \"node\"，就是找不到 Node（編輯器裡看不到這行字）。\n" +
+      "     請先做這一步，再打開 Claude Code：",
+    "en": "Claude Code has not loaded Cairn yet. Try this:\n" +
+      "  1. Open a new terminal and type claude. Red text saying Executable not found in $PATH: \"node\" means it cannot find Node (an editor does not show this).\n" +
+      "     Do this first, then open Claude Code again:"
+  },
+  "first_message_nothing_more": {
+    "zh": "  2. 沒有紅字：把開著的 Claude Code 全部關掉，再打開，說一句話。\n" +
+      "  3. 還是不行，在 Claude Code 輸入 /plugin，看 cairn-memory 有沒有錯誤。",
+    "en": "  2. No red text: close every open Claude Code window, open it again and send a message.\n" +
+      "  3. If that does not help, type /plugin in Claude Code and look for an error at cairn-memory."
+  },
   "setup_failed": {
     "zh": "安裝沒有完成。",
     "en": "Setup did not finish."
@@ -700,6 +802,10 @@ export const messages = {
     "zh": "Codex 自動記憶尚未開啟（這個版本還沒驗證）。",
     "en": "Codex automatic memory is off (this version has not been verified)."
   },
+  "codex_automatic_ready": {
+    "zh": "Codex 自動記憶尚未開啟。想打開的話，再執行一次 setup。",
+    "en": "Codex automatic memory is off. To turn it on, run setup again."
+  },
   "codex_explicit_only": {
     "zh": "目前可以在 Codex 用 /mcp 的 Cairn 工具手動存取記憶。",
     "en": "You can use the Cairn tools in Codex /mcp to save and find memories manually."
@@ -709,34 +815,24 @@ export const messages = {
     "en": "Automatic memory is not supported for Codex on Windows yet."
   },
   "codex_macos": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。",
-    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools."
+    "zh": "Codex：自動記憶現在支援 macOS，這台電腦上的還沒打開。要打開，請再執行一次：\n" +
+      "npx @cairn-ink/memory setup",
+    "en": "Codex: automatic memory now works on macOS, but it is not on here yet.\n" +
+      "  To turn it on, run setup once more:\n" +
+      "npx @cairn-ink/memory setup"
   },
-  "codex_macos_privacy": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。\n" +
-      "  Codex 用到這些工具時，才會送出內容。完整說明：{privacy}",
-    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
-      "  Nothing is sent until Codex uses one of these tools. Details: {privacy}"
+  "codex_macos_new": {
+    "zh": "Codex：自動記憶現在支援 macOS。這台電腦上目前只有記憶工具。",
+    "en": "Codex: automatic memory now works on macOS. Right now, this computer has\n" +
+      "  only the memory tools."
+  },
+  "codex_macos_start": {
+    "zh": "? 打開 Codex 的自動記憶？ (y/N) ",
+    "en": "? Turn on automatic memory for Codex? (y/N) "
   },
   "codex_macos_setting": {
-    "zh": "設定已存好，目前在 macOS 上還不會生效。",
-    "en": "The setting is saved. It has no effect on macOS yet."
-  },
-  "codex_macos_skipped": {
-    "zh": "Codex：macOS 目前還不支援自動記憶，只支援記憶工具。這次不會改到 Codex。\n" +
-      "  要在 Codex 加入記憶工具：\n" +
-      "npx @cairn-ink/memory setup --client codex",
-    "en": "Codex: automatic memory isn't supported on macOS yet, only the memory tools.\n" +
-      "  This run does not change Codex. To add the tools to it:\n" +
-      "npx @cairn-ink/memory setup --client codex"
-  },
-  "codex_macos_next": {
-    "zh": "Codex 接下來：登入後才能用記憶工具，然後重新開啟 Codex，輸入 /mcp 確認 cairn。\n" +
-      "  登入（只要一次）：\n" +
-      "codex mcp login cairn",
-    "en": "Next for Codex: the memory tools need a sign-in. Then reopen Codex and check\n" +
-      "  cairn in /mcp. Sign in once:\n" +
-      "codex mcp login cairn"
+    "zh": "設定已存好，打開 Codex 的自動記憶以後才會生效。",
+    "en": "The setting is saved. It takes effect once automatic memory for Codex is on."
   },
   "codex_tmpdir": {
     "zh": "暫存目錄位於 Codex 專案設定下，請改用中立目錄。",
@@ -1201,6 +1297,18 @@ export const messages = {
   "plugin_current": {
     "zh": "✓ Claude Code 外掛 {version} 已是最新版",
     "en": "✓ Claude Code plugin {version} is up to date"
+  },
+  "plugin_updates_on": {
+    "zh": "外掛有新版時會自己更新。要關掉：在 Claude Code 輸入 /plugin，選 Marketplaces → cairn-memory → Turn off auto-update。",
+    "en": "The plugin updates itself when there is a new version. To turn this off, type /plugin in Claude Code and choose Marketplaces → cairn-memory → Turn off auto-update."
+  },
+  "plugin_updates_off": {
+    "zh": "外掛的自動更新是關的，照你的設定，沒有動。",
+    "en": "Automatic updates of the plugin are off. Setup kept your choice."
+  },
+  "plugin_updates_failed": {
+    "zh": "外掛的自動更新沒有打開，其他都裝好了。要自己打開：在 Claude Code 輸入 /plugin，選 Marketplaces → cairn-memory → Turn on auto-update。",
+    "en": "Setup could not turn on automatic updates of the plugin. Everything else is done. To turn them on, type /plugin in Claude Code and choose Marketplaces → cairn-memory → Turn on auto-update."
   },
   "codex_hooks_updated": {
     "zh": "✓ Codex 自動記憶已更新",
@@ -1671,6 +1779,14 @@ export const messages = {
     "en": "Only conversations you have yourself in Codex are saved.\n" +
       "Codex work that programs run on their own is not saved. You can turn this on."
   },
+  "codex_unclear_runs": {
+    "zh": "最近 30 天有 {count} 段 Codex 對話沒有保存：分不清楚是你開的，還是程式自動開的。",
+    "en": "Codex conversations not saved in the last 30 days: {count}. Cairn could not tell whether you or a program had started Codex."
+  },
+  "codex_replaced": {
+    "zh": "有 {count} 個開著的 Codex 還是更新前的版本，現在的對話不會保存。請把 Codex 關掉再打開，在編輯器裡用的也一樣。",
+    "en": "Open Codex programs that still run the version from before an update: {count}. Their conversations are not saved now. Quit Codex and open it again, in your editor too."
+  },
   "codex_exec_enabled": {
     "zh": "程式自動跑的 Codex 工作也會記下，並在提問時參考。",
     "en": "Codex work that programs run on their own is also saved and used when you ask."
@@ -1899,21 +2015,57 @@ Object.assign(messages, {
     en: "After the upgrade, saving cannot be turned back on for {client}. Use the memory tools to save individual memories.",
     zh: "升級後無法為 {client} 重新開啟對話儲存。請改用記憶工具逐筆儲存記憶。",
   },
+  "local_cutover_left_out": {
+    en: "{client} is not connected to local memory. After this upgrade, this version cannot save its conversations. To include it, run these commands instead of the next one:",
+    zh: "{client} 還沒有連上本機記憶。升級以後，這個版本沒辦法保存它的對話。要一起用的話，先不要執行下一個指令，請改執行：",
+  },
+  "local_capture_folder_replaced": {
+    en: "The folder where {client} keeps its conversations was deleted or replaced after setup, so new conversations are not saved:",
+    zh: "設定完成以後，{client} 放對話的資料夾被刪掉或換掉了，所以新的對話沒有存下來：",
+  },
+  "local_capture_disk_number": {
+    en: "New conversations of {client} are not saved. The disk has got another number since the computer started again, and the previous engine does not accept that. Memories that are already saved are kept. To continue saving, run this command and confirm the upgrade:",
+    zh: "{client} 的新對話沒有存下來。電腦重新開機以後，硬碟換了編號，舊引擎不接受。已經存的記憶都還在。要繼續儲存的話，請執行這個指令，並確認升級：",
+  },
+  "local_capture_folder_back": {
+    en: "This version cannot switch to a new folder. To continue saving, put the old one back, run setup --local again and follow what it says. To keep saving off, run config --local-capture off --client {client}. Memories that are already saved are kept.",
+    zh: "這個版本還無法改用新的資料夾。要繼續儲存的話，請把舊資料夾放回原位，再執行一次 setup --local，照畫面做完。不想再存的話，請執行 config --local-capture off --client {client}。已經存的記憶都還在。",
+  },
+  "local_capture_entries_missing": {
+    "en": "{client} conversations may not be saved, because all or some of Cairn's entries are missing from this file:",
+    "zh": "{client} 的對話可能沒有存下來，因為這個檔案裡 Cairn 的項目不見了，或是少了幾個："
+  },
+  "local_cutover_entries_changed": {
+    "en": "The upgrade cannot continue, because Cairn's {client} entries are missing from this file or were changed:",
+    "zh": "升級沒辦法繼續，因為這個檔案裡 Cairn 給 {client} 的項目不見了，或是被改過："
+  },
+  "local_capture_entries_conflict": {
+    "en": "First correct this file. The Cairn plugin must be off, and no other hook may have cairn-memory in its command. It must be valid JSON in an ordinary file, not a link, that only you can change:",
+    "zh": "請先改好這個檔案：Cairn 外掛要關掉，其他項目的指令裡不能有 cairn-memory。內容要是正確的 JSON，檔案不能是捷徑（symbolic link），而且只有你能改它："
+  },
+  "local_capture_entries_back": {
+    "en": "To repair this, run these commands in this order. The memories that you have stay.",
+    "zh": "要修好的話，請依序執行下面的指令。已經存的記憶都會留著。"
+  },
+  "local_capture_client_added": {
+    en: "This version cannot turn on saving for {client}. Use the memory tools to save individual memories.",
+    zh: "這個版本還無法為 {client} 開啟對話儲存。請改用記憶工具逐筆儲存記憶。",
+  },
   "local_capture_after_upgrade": {
     en: "Conversation saving cannot be turned back on after the upgrade. Use the memory tools to save individual memories.",
     zh: "升級後無法重新開啟對話儲存。請改用記憶工具逐筆儲存記憶。",
   },
   "local_capture_during_upgrade": {
-    en: "Setup cannot turn on conversation saving during an upgrade. Run npx @cairn-ink/memory status to check the upgrade before continuing.",
-    zh: "升級期間無法開啟對話儲存。請先執行 npx @cairn-ink/memory status 查看升級進度再繼續。",
+    en: "Setup cannot turn on conversation saving during an upgrade. To check the upgrade before continuing, run\nnpx @cairn-ink/memory status",
+    zh: "升級期間無法開啟對話儲存。請先查看升級進度再繼續，指令是\nnpx @cairn-ink/memory status",
   },
   "local_capture_unscoped": {
     en: `Turning saving back on requires upgrading all clients together. Run\nnpx @cairn-ink/memory setup --local ${LOCAL_CAPTURE_FLAG}`,
     zh: `重新開啟對話儲存需要一起升級所有工具。請執行\nnpx @cairn-ink/memory setup --local ${LOCAL_CAPTURE_FLAG}`,
   },
   "local_capture_prepared": {
-    en: "Saving must wait for the upgrade. Run npx @cairn-ink/memory setup --local and follow the confirmation instructions.",
-    zh: "升級完成後才能儲存對話。請執行 npx @cairn-ink/memory setup --local，依照提示確認升級。",
+    en: "Saving must wait for the upgrade. Run this command and follow the confirmation instructions:\nnpx @cairn-ink/memory setup --local",
+    zh: "升級完成後才能儲存對話。請執行下面的指令，依照提示確認升級：\nnpx @cairn-ink/memory setup --local",
   },
   "local_capture_legacy_off": {
     en: "Setup kept your previous engine’s off setting. To enable saving, run\nnpx @cairn-ink/memory config --local-capture on",
@@ -1966,10 +2118,12 @@ Object.assign(messages, {
   "local_capture_codex_skips": formatUnread,
   "local_capture_codex_format": {"en": "{count} conversations stopped where the format is unknown. They continue after an update of Cairn.", "zh": "{count} 段對話停在讀不懂的地方，更新 Cairn 後會接著存。"},
   "local_capture_codex_refused": {"en": "{count} conversations are not saved: Codex marked them as not to be kept.", "zh": "{count} 段對話不存：Codex 標了不要保存。"},
+  "local_capture_claude_stopped": {"en": "{count} conversations stopped and do not continue. To go on, open a new conversation.", "zh": "{count} 段對話停住了，不會再接。要繼續的話，請開新的對話。"},
   "local_capture_codex_stopped": {"en": "{count} conversations stopped and do not continue. New conversations are saved as usual.", "zh": "{count} 段對話停住了，不會再接。新開的對話會正常存。"},
-  "local_capture_status": {"en": "{client} local capture: {state} ({reason}). Raw cap: 200,000,000 bytes.", "zh": "{client} 本機擷取：{state}（{reason}）。Raw 上限：200,000,000 bytes。"},
+  "local_capture_status": {"en": "{client} local capture: {state} ({reason}).{cap}", "zh": "{client} 本機擷取：{state}（{reason}）。{cap}"},
+  "local_capture_previous_cap": {"en": " Raw cap: 200,000,000 bytes.", "zh": "Raw 上限：200,000,000 bytes。"},
   "local_capture_skipped_over_limit_records": {"en": "Over-limit records skipped: {count}.", "zh": "超過大小上限而略過的紀錄：{count} 筆。"},
-  "local_capture_codex_macos": {"en": "Codex: automatic saving isn't supported on macOS yet; the memory tools work. To set up only Claude Code, run `npx @cairn-ink/memory setup --local --client claude`.", "zh": "Codex：macOS 目前還不支援自動保存，但記憶工具可以正常使用。若只要設定 Claude Code，請執行 `npx @cairn-ink/memory setup --local --client claude`。"},
+  "local_capture_codex_macos": {"en": "Codex: this Mac still has the engine of an earlier Cairn version, which doesn't save Codex conversations on macOS. The memory tools work. To turn automatic saving on, run `npx @cairn-ink/memory setup --local`.", "zh": "Codex：這台 Mac 上的 Cairn 引擎還是舊版，不會保存 Codex 的對話；記憶工具可以正常使用。要打開自動保存，請執行 `npx @cairn-ink/memory setup --local`。"},
   "local_capture_codex_approval": {"en": "Codex: approve the new entries in /hooks.", "zh": "Codex：請到 /hooks 核准新增的項目。"},
   "local_capture_qualification_status": {"en": "Codex format qualification: {state} ({reason}).", "zh": "Codex 格式驗證：{state}（{reason}）。"},
   "local_capture_last_qualified": {"en": "Last observed Codex format qualified. If capture stops after a Codex update, rerun setup.", "zh": "上次觀察到的 Codex 格式已通過驗證。若 Codex 更新後擷取停止，請重新執行 setup。"},

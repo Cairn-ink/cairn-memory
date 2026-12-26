@@ -21,7 +21,8 @@ async function reap(directory, paths, live, predecessor) {
   } else {
     const old = JSON.parse(text);
     if (!/^[a-f0-9]{64}$/u.test(old.incarnation) || startAwareAlive(old.owner, live)) throw refuse('daemon_owner_live');
-    if (socket && (String(socket.dev) !== old.socket?.dev || String(socket.ino) !== old.socket?.ino)) throw refuse('daemon_endpoint_changed');
+    // The disk can have another device number since the computer started again.
+    if (socket && String(socket.ino) !== old.socket?.ino) throw refuse('daemon_endpoint_changed');
     const stamp = await readPrivate(directory, paths.stamp, { fileClass: 'stamp', missing: true });
     if (stamp && JSON.parse(stamp).incarnation !== old.incarnation) throw refuse('daemon_incarnation');
   }

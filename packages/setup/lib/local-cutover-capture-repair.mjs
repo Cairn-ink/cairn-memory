@@ -2,9 +2,9 @@ import { dirname, join } from 'node:path';
 import { SetupError } from './errors.mjs';
 import { executableFor, newDescriptor, readDescriptor, withLocalLock } from './local-descriptor.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { generations, reconcileActiveCapture } from './local-cutover-detach.mjs';
+import { entriesReturn, generations, reconcileActiveCapture } from './local-cutover-detach.mjs';
 import { activeCodexQualification, captureSettings, captureSkippedOverLimitRecords, clientConfigDirectory, disableLegacy,
-  keepCaptureOff, label, legacyCaptureRecord, mayEnable, recordCaptureChoice, showCapture } from './local-capture.mjs';
+  keepCaptureOff, label, legacyCaptureRecord, mayEnable, recordCaptureChoice, replacedFolder, showCapture } from './local-capture.mjs';
 
 const nativeSettings = (client, env) => async () => join(await clientConfigDirectory(client, env),
   client === 'claude' ? 'settings.json' : 'hooks.json');
@@ -181,8 +181,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
   const repaired = [], outcomes = [], saving = new Set(repairing.filter(client => settings.clients[client]?.enabled));
   // A tool that waits for the rest of the setup is not said to be on.
   const say = async complete => {
-    const waiting = repairing.filter(client => options.pending && !complete && saving.has(client) &&
-      (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
+    const waiting = repairing.filter(client => options.pending && !complete && saving.has(client));
     for (const { client, receipt, outcome, offerCapture } of repaired) {
       if (outcome.status === 'active' && waiting.includes(client)) continue;
       if (outcome.status === 'active' && client === 'codex' && selected.includes(client)) {
@@ -190,11 +189,14 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
           outcome.request.installation.qualificationConfigPath, context);
       }
       const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
+      const folder = outcome.status === 'active' ? await replacedFolder(root, client) : undefined;
       const advice = [];
       // Once a line waits, the lines after it wait too. Their order stays the same.
       const write = line => advice.length ? advice.push(line) : context.write(line);
+      write.literal = context.write.literal;
       outcomes.push({ client, advice, offerCapture, requested: outcome.status !== 'disabled', failed: outcome.failed,
-        ...showCapture(client, outcome, { ...context, write, advice }, skippedOverLimitRecords) });
+        entries: outcome.reason === 'configuration_changed' && await entriesReturn(root, maintenance, client, descriptor.node),
+        ...showCapture(client, outcome, { ...context, write, advice, folder }, skippedOverLimitRecords) });
     }
     if (waiting.length)
       context.write(context.t('local_capture_unsaved', { clients: names(context, waiting) }));

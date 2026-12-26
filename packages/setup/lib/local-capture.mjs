@@ -1,13 +1,16 @@
 // Installer orchestration only. Authority, hook merging and capture belong to
 // the installed engine; keep its identity and pinned runtime across uninstall.
-import { randomUUID } from 'node:crypto';
+import { clientWritable, clientBlocked } from './client-permissions.mjs';
+import { createHmac, randomUUID } from 'node:crypto';
 import { LOCAL_CAPTURE_FLAG } from './constants.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
 import { spawn } from 'node:child_process';
-import { link, mkdir, mkdtemp, open, rename, lstat, readdir, rm, rmdir, unlink } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { link, mkdir, mkdtemp, open, rename, lstat, readdir, readFile, rm, rmdir, unlink } from 'node:fs/promises';
+import { dirname, join, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { boundedJSON, canonicalPath, executableFor, ownedDirectory, localFilesystemError, validPath, engineIdPattern, pidIsDead } from './local-descriptor.mjs';
+import { boundedJSON, canonicalPath, executableFor, ownedDirectory, localFilesystemError, parseStrictJSON, validPath, engineIdPattern, pidIsDead } from './local-descriptor.mjs';
+import { countUnclearRuns } from '../runtime/integrations/codex/unclear-runs.mjs';
+import { countReplaced } from '../runtime/integrations/codex/running-host-darwin.mjs';
 import { SetupError } from './errors.mjs';
 
 export const RAW_CAP = 200000000;
@@ -88,7 +91,7 @@ export async function clientConfigDirectory(client, env, { create = false } = {}
     let stat;
     try { stat = await lstat(path.replace(/\/+$/u, '') || '/'); }
     catch (error) { if (!create && error.code === 'ENOENT') return resolved; throw error; }
-    if (!stat.isDirectory() || stat.isSymbolicLink() || (stat.mode & 0o022) ||
+    if (!stat.isDirectory() || stat.isSymbolicLink() || clientWritable(resolved, stat) ||
         (process.getuid && stat.uid !== process.getuid())) {
       throw new SetupError('local_root_invalid', 2, { code: 'insecure_directory' });
     }
@@ -123,6 +126,9 @@ export async function engineChild(node, args, { env = process.env, onChild = asy
 }
 const engineRoot = (root, receipt) => dirname(dirname(executableFor(root, receipt.engineId)));
 const cli = (root, receipt) => join(engineRoot(root, receipt), 'integrations/client/raw/local-setup-cli.mjs');
+// An engine from an earlier setup finds the running Codex through /proc only: on macOS its hooks save nothing.
+export const codexUnsupported = async (engine, client, { platform = process.platform }) => client === 'codex' && platform === 'darwin' &&
+  !await exists(join(engine, 'integrations/codex/running-host-darwin.mjs'));
 async function invoke(root, receipt, args, context) {
   return engineChild(receipt.node, [cli(root, receipt), ...args], context);
 }
@@ -130,7 +136,6 @@ async function invoke(root, receipt, args, context) {
 // know fewer formats, and the current engine ignores its verdicts.
 const CODEX_FORMATS = new URL('../runtime/integrations/codex/qualification.mjs', import.meta.url).href;
 export async function codexCaptureNeedsQualification(root, context, { requireQualified = false } = {}) {
-  if ((context.platform ?? process.platform) !== 'linux') return false;
   const receipt = (await captureSettings(root)).clients.codex;
   if (!receipt?.enabled || receipt.retry) return false;
   const packageRoot = engineRoot(root, receipt);
@@ -172,7 +177,7 @@ export async function captureNotInstalled(root, clients, context) {
   const receipts = (await captureSettings(root)).clients;
   for (const client of clients) {
     const receipt = receipts[client];
-    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    if (!receipt?.enabled || receipt.retry) continue;
     const record = await legacyCaptureRecord(root, client).catch(() => null);
     if (record === undefined || record && record.phase !== 'active') return true;
   }
@@ -224,11 +229,11 @@ export async function activeCodexQualification(node, config, context) {
 // An upgrade also ends the previous engine's verdicts. Check Codex again, and
 // report it only when Codex conversations cannot be saved.
 export async function checkUpgradedCodex(root, context) {
-  if ((context.platform ?? process.platform) !== 'linux') return;
   const receipt = (await captureSettings(root)).clients.codex;
-  if (!receipt?.enabled || receipt.retry) return;
-  const qualification = await activeCodexQualification(receipt.node, join(root, 'capture-support/codex/installation.json'), context);
-  if (qualification.status !== 'qualified') showCapture('codex', { status: 'active', qualification }, context);
+  let qualification = { status: 'qualified' };
+  if (receipt?.enabled && !receipt.retry)
+    qualification = await activeCodexQualification(receipt.node, join(root, 'capture-support/codex/installation.json'), context);
+  if (context.folder || qualification.status !== 'qualified') showCapture('codex', { status: 'active', qualification }, context);
 }
 // An upgrade that waits for a confirmation pauses saving for every tool. The
 // previous engine can also be unable to read the Codex that runs now.
@@ -236,7 +241,7 @@ export async function noteUnsavedConversations(root, context) {
   const { clients } = await captureSettings(root), unsaved = [];
   for (const client of ['claude', 'codex']) {
     const receipt = clients[client];
-    if (!receipt?.enabled || receipt.retry || client === 'codex' && (context.platform ?? process.platform) !== 'linux') continue;
+    if (!receipt?.enabled || receipt.retry) continue;
     const record = await boundedJSON(join(root, 'capture', client, 'installation.json'), 65536, { privateFile: true }).catch(() => null);
     let stopped = record?.phase === 'disabled';
     if (!stopped && client === 'codex') {
@@ -268,6 +273,29 @@ export async function currentCodexCheck({ executable, supportPath }, node, conte
     if (codexDiagnostics && ${!!directory}) result.diagnostics = await codexDiagnostics(${JSON.stringify(directory)});
     console.log(JSON.stringify(result));`;
   return engineChild(node, ['--input-type=module', '-e', script], { ...context, timeout: 10000 });
+}
+// An earlier engine turns saving on only while its records hold the present number of the disk.
+// Linux can give the same disk another number at each start. The folder itself is known by its inode.
+// Returns whether a record was corrected, so that the engine can try again.
+async function renumberPreparation(installation, database) {
+  const profile = join(installation, 'host-profile.json'), prepared = profile + '.prepared.json', activation = profile + '.activation.json';
+  let changed = false;
+  try {
+    const folder = await lstat(join(installation, 'state'), { bigint: true });
+    if (!folder.isDirectory()) return false;
+    const present = record => record.phase === 'ready' && typeof record.rootDevice === 'string' && record.rootInode === String(folder.ino) ?
+      { ...record, rootDevice: String(folder.dev) } : record;
+    // The engine compares the copies of the first record word for word.
+    const copies = files => ({ ...files, preparationText: JSON.stringify(present(JSON.parse(files.preparationText))) });
+    for (const [path, correct] of [[activation, record => ({ ...record, before: copies(record.before), after: copies(record.after) })], [prepared, present]]) {
+      if (!await exists(path)) continue;
+      const record = await boundedJSON(path, 65536, { privateFile: true }), text = JSON.stringify(correct(record));
+      if (text === JSON.stringify(record)) continue;
+      await atomicMetadata(path, database, temporary => open(temporary, 'wx', 0o600), text);
+      changed = true;
+    }
+  } catch { return false; } // The engine names what is wrong with a damaged record.
+  return changed;
 }
 async function requestFor(root, descriptor, client, receipt, context) {
   const nativeHome = await clientConfigDirectory(client, context.env, { create: true });
@@ -367,7 +395,31 @@ export async function clearPositions(state) {
   for (const name of ['sessions', 'starts']) {
     const directory = join(state, name);
     if (!await ownedDirectory(directory, { missing: true })) continue;
-    for (const entry of await readdir(directory)) if (!entry.endsWith('.lock')) await unlink(join(directory, entry));
+    // What Codex said must not be kept stays out for good.
+    for (const entry of await readdir(directory)) if (!/\.(?:lock|refused)$/u.test(entry)) await unlink(join(directory, entry));
+  }
+}
+
+// The previous engine moves a position to the present end when saving was turned off and on since. The current engine does
+// not: it would refuse that conversation each time. Without the position, it is saved from its next message.
+// authority: as the binding writes it. Positions hold a digest of that, and the configuration writes a personal scope differently.
+export async function dropEarlierPositions(directory, authority) {
+  const { privateRead, privateRemove } = await cutoverImport('state');
+  const sessions = join(directory, 'state', 'sessions'), key = Buffer.from((await privateRead(join(directory, 'identity.key'))).trim(), 'hex');
+  const present = createHmac('sha256', key).update(JSON.stringify(['local-raw-worker-v1', 'authority', authority])).digest('hex');
+  const names = await readdir(sessions).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
+  for (const name of names.filter(name => /^[a-f0-9]{64}\.json$/u.test(name))) {
+    // A damaged file stops its own conversation, and not the upgrade.
+    try {
+      const { version, authorityCommitment, blockedReason } = parseStrictJSON(await privateRead(join(sessions, name)));
+      // A blocked conversation stays blocked.
+      if (version !== 'local-raw-cursor-v1' || !/^[a-f0-9]{64}$/u.test(authorityCommitment) || authorityCommitment === present || blockedReason !== null) continue;
+      // The position comes last, so that a second try finds what is left.
+      for (const suffix of ['.claim.json', '.rearm.json', '.json']) {
+        const path = join(sessions, name.slice(0, 64) + suffix);
+        if (await exists(path)) await privateRemove(path);
+      }
+    } catch { continue; }
   }
 }
 
@@ -380,6 +432,32 @@ export async function legacyCaptureRecord(root, client) {
   if (record && (record.version !== 'local-raw-installation-v1' || record.request?.installationDirectory !== directory ||
       record.request.client !== (client === 'claude' ? 'claude-code' : client))) fail();
   return record;
+}
+
+// Hooks of both local engines save only the conversations in the folder that setup found. A new folder with the
+// same path is another one. Returns the path when it is certain that the folder is gone or replaced.
+export async function replacedFolder(root, client, binding) {
+  const record = await legacyCaptureRecord(root, client).catch(() => undefined);
+  const path = record?.request?.sourceRoot, inode = record?.sourceIdentity?.inode;
+  // The hooks of the current engine use the binding. A damaged installation is another problem.
+  if (binding && (binding.sourceRoot !== path || binding.sourceIdentity?.inode !== inode)) return;
+  if (!validPath(path) || typeof inode !== 'string' || !/^[1-9]\d*$/u.test(inode)) return;
+  try { if (String((await lstat(path, { bigint: true })).ino) === inode) return; }
+  catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) return; }
+  return path;
+}
+
+// Hooks of an engine from an earlier setup also compare the number of the disk. Linux can give the same disk another
+// one when the computer starts again. They save nothing then, although that engine says that saving is on.
+async function refusesDisk(root, client, { status, reason }) {
+  // Its own records can hold the number, too. Every other reason has to be solved before an upgrade.
+  if (status !== 'active' && reason !== 'authority_changed') return false;
+  try {
+    const { request, sourceIdentity, runtimeRoot } = await legacyCaptureRecord(root, client);
+    const { dev, ino } = await lstat(request.sourceRoot, { bigint: true });
+    if (String(ino) !== sourceIdentity.inode || String(dev) === sourceIdentity.device || !runtimeRoot.startsWith(join(root, 'engine') + sep)) return false;
+    return /sourceIdentity\.device/u.test(await readFile(join(runtimeRoot, 'integrations/client/raw/local-hook.mjs'), 'utf8'));
+  } catch { return false; }
 }
 
 export async function disableLegacy(root, client, receipt, context) {
@@ -433,8 +511,7 @@ export async function captureReady(root, clients, context, { handoffOnly = false
     const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)],
       { ...context, timeout: 10000 });
     if (outcome.status !== (receipt.currentOnly ? 'prepared' : 'active')) return false;
-    if (!handoffOnly && client === 'codex' &&
-        (process.platform !== 'linux' || outcome.qualification?.status !== 'qualified')) return false;
+    if (!handoffOnly && client === 'codex' && outcome.qualification?.status !== 'qualified') return false;
   }
   return true;
 }
@@ -528,9 +605,11 @@ export async function configureCapture(root, descriptor, selected, context, { en
         // implicitly activate an existing installation, so never replay it.
         const existing = await exists(join(installation, 'installation.json'));
         if (!receipt.currentOnly || !existing) {
-          outcome = enabled === true && existing ?
+          const turnOn = async () => enabled === true && existing ?
             await invoke(root, receipt, ['activate', '--installation', installation], context) :
             await invoke(root, receipt, ['setup', '--request', requestPath], context);
+          outcome = await turnOn();
+          if (existing && outcome.status === 'blocked' && await renumberPreparation(installation, descriptor.database.path)) outcome = await turnOn();
           if (!receipt.currentOnly && outcome.status === 'prepared') {
             outcome = await invoke(root, receipt, ['activate', '--installation', installation], context);
           }
@@ -542,12 +621,16 @@ export async function configureCapture(root, descriptor, selected, context, { en
     if (enable) {
       outcome = await invoke(root, receipt, ['status', '--installation', installation], { ...context, timeout: 10000 });
     }
-    if (receipt.currentOnly && outcome.status === 'prepared' && (client !== 'codex' ||
-        process.platform === 'linux' && outcome.qualification?.status === 'qualified')) {
+    if (receipt.currentOnly && outcome.status === 'prepared' &&
+        (client !== 'codex' || outcome.qualification?.status === 'qualified')) {
       outcomes.push({ client, requested: true, prepared: true, state: 'prepared', qualification: outcome.qualification });
       continue;
     }
-    const summary = showCapture(client, outcome, context, await captureSkippedOverLimitRecords(root, client));
+    const summary = showCapture(client, outcome, { ...context, previousEngine: !fresh && !descriptor?.migration?.cutover,
+      unsupported: await codexUnsupported(engineRoot(root, receipt), client, context),
+      folder: outcome.status === 'active' ? await replacedFolder(root, client) : undefined,
+      disk: await refusesDisk(root, client, outcome) },
+      await captureSkippedOverLimitRecords(root, client));
     outcomes.push({ client, requested: enable,
       cannotPrepare: currentOnly && record?.phase === 'disabled',
       offerCapture: kept ? currentOnly ? 'setup' : 'config' : undefined, prepared: outcome.status === 'prepared', ...summary });
@@ -556,21 +639,35 @@ export async function configureCapture(root, descriptor, selected, context, { en
   }
   return outcomes;
 }
+// Another setup does not put lost entries back. Uninstall and setup of that tool alone do, and leave the other tool as it
+// is: without its name, setup turns saving on for a tool that never had it, or for neither when one of them is off.
+export function showEntriesBack({ write, t }, tools, { first = [], last = [] } = {}) {
+  for (const { conflict } of tools) if (conflict) {
+    write(t('local_capture_entries_conflict'));
+    (write.literal ?? write)(conflict);
+  }
+  write(t('local_capture_entries_back'));
+  // Turning saving off can wait for an upgrade that cannot go on. It stays off then.
+  const own = tools.flatMap(({ client, off }) => ['uninstall --local', `setup --local ${off ? '--no-capture' : LOCAL_CAPTURE_FLAG}`].map(command => `${command} --client ${client}`));
+  for (const command of [...first, ...own, ...last]) (write.literal ?? write)('npx @cairn-ink/memory ' + command);
+}
 // upgrade: the next setup --local prepares the local upgrade, so it is the next step instead of reopening.
 export function finishCaptureSetup(outcomes, { write, t, progress, requireActiveCapture }, { upgrade = false } = {}) {
+  const lost = outcomes.flatMap(value => value.entries || []);
   // Repair and reattachment can only restore existing capture authority.
   if (requireActiveCapture && (!outcomes.length || outcomes.some(value => value.state !== 'on'))) {
     const off = outcomes.filter(value => value.state === 'off');
     if (off.length === 1 && outcomes.length > 1) {
       write(t('local_capture_client_disabled', { client: off[0].client === 'claude' ? 'Claude Code' : 'Codex' }));
-    } else write(t(off.length ? 'local_capture_after_upgrade' : 'local_capture_retry'));
+    } else if (lost.length) showEntriesBack({ write, t }, lost);
+    else write(t(off.length ? 'local_capture_after_upgrade' : 'local_capture_retry'));
     return 2;
   }
   const offers = outcomes.filter(value => value.offerCapture);
   if (offers.length && !outcomes.some(value => value.failed)) {
     for (const { client, offerCapture, cannotPrepare } of offers) {
       if (cannotPrepare) write(t('local_capture_disabled_handoff'));
-      else if (offerCapture === 'unavailable') write(t('local_capture_client_disabled', { client: label(client) }));
+      else if (offerCapture === 'unavailable') write(t('local_capture_client_added', { client: label(client) }));
       else {
         write(t('local_saving_kept', { client: label(client) }));
         write.literal('npx @cairn-ink/memory ' + (offerCapture === 'setup' ?
@@ -592,9 +689,10 @@ export function finishCaptureSetup(outcomes, { write, t, progress, requireActive
   if (claude && codex) write(t('next_reopen'));
   else if (claude || codex) write(t('local_next_reopen', { client: claude ? 'Claude Code' : 'Codex' }));
   if (!inactive.length) return 0;
-  write(inactive.map(value => t(value.temporary ? 'local_capture_setup_waiting' : 'local_capture_setup_off', {
+  write(inactive.map(value => t(value.temporary && !value.folder && !value.disk ? 'local_capture_setup_waiting' : 'local_capture_setup_off', {
     client: value.client === 'claude' ? 'Claude Code' : 'Codex', reason: value.reason,
   })).join(' '));
+  if (lost.length) showEntriesBack({ write, t }, lost);
   return inactive.some(value => !value.temporary) ? 2 : 0;
 }
 export async function captureSkippedOverLimitRecords(root, client) {
@@ -624,8 +722,42 @@ export async function captureSkippedOverLimitRecords(root, client) {
   return Math.min(total, Number.MAX_SAFE_INTEGER);
 }
 
-export function showCapture(client, outcome, { write, t, requireActiveCapture, advice, platform = process.platform }, skippedOverLimitRecords = 0) {
-  const macCodex = client === 'codex' && platform === 'darwin' && outcome.status !== 'disabled';
+// Conversations of Claude Code that the hooks do not go on with: a save that failed for good, or a position that is
+// gone or unreadable. Codex has its own count, which also names the reason.
+export async function stoppedConversations(root, client) {
+  const directory = join(root, 'capture', client, 'state', 'sessions'), day = 86400000;
+  let names, stopped = 0;
+  try {
+    if (!await ownedDirectory(directory, { missing: true }) || await canonicalPath(directory) !== directory) return 0;
+    names = new Set(await readdir(directory));
+  } catch { return 0; }
+  for (const name of names) {
+    const session = /^([a-f0-9]{64})\.claim\.json$/u.exec(name)?.[1];
+    if (!session) continue;
+    try {
+      const own = suffix => names.has(session + suffix), position = join(directory, session + '.json');
+      const age = Date.now() - (await lstat(own('.json') ? position : join(directory, name))).mtimeMs;
+      // The claim comes first, and the position right after it.
+      if (age < (own('.json') ? 0 : 60000) || age > 30 * day) continue;
+      const reason = own('.json') ? (await boundedJSON(position, 65536, { privateFile: true }).catch(error => {
+        // A hook can put the next position in this place while it is read.
+        if (error.message === 'changed' || error.code === 'ENOENT') return { blockedReason: null };
+        throw error;
+      })).blockedReason : 'state_invalid';
+      // The next hook tries these two once more, unless a mark says that it did.
+      const again = { record_limit: '.record-limit-block', source_unavailable: '.source-unavailable-block' }[reason];
+      if (reason !== null && !(again && !own(again))) stopped++;
+    } catch { stopped++; }
+  }
+  return stopped;
+}
+
+// Only the previous engine has a size limit.
+// folder: hooks are on, but their folder of conversations was replaced. Only the words change, not the outcome.
+// disk: the same for hooks that refuse the present number of the disk.
+// Nothing else may promise then that conversations are saved, or will be.
+export function showCapture(client, outcome, { write, t, requireActiveCapture, advice, previousEngine, unsupported, folder, disk }, skippedOverLimitRecords = 0) {
+  const macCodex = unsupported && outcome.status !== 'disabled';
   if (macCodex && ['active', 'prepared'].includes(outcome.status)) outcome = { status:'blocked', reason:'qualification_required' };
   // A retained older runtime may omit the DTO. Keep capture status waiting
   // rather than infer a qualified host or inspect its private cache ourselves.
@@ -637,22 +769,32 @@ export function showCapture(client, outcome, { write, t, requireActiveCapture, a
     'invalid_input','declined','source_refused','event_refused','unsafe_path','store_invalid','authority_bound','authority_changed','qualification_required','runtime_unavailable','busy','cancelled','child_unavailable','unexpected_failure']);
   const reason = waiting ? 'qualification_required' : state === 'blocked' ? (allowedReasons.has(outcome.reason) ? outcome.reason : outcome.status === 'prepared' ? 'prepared' : outcome.status === 'busy' ? 'busy' : outcome.status === 'declined' ? 'declined' : 'not_installed') : state;
   const suffix = skippedOverLimitRecords > 0 ? ' ' + t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords }) : '';
-  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state, reason }) + suffix);
-  if (client === 'codex' && state !== 'off') {
-    const advise = advice ? line => advice.push(line) : write;
-    if (!requireActiveCapture && macCodex) advise(t('local_capture_codex_macos'));
+  const refused = folder || disk, unsaved = refused && state === 'on';
+  write(t('local_capture_status', { client: client === 'claude' ? 'Claude Code' : 'Codex', state: unsaved ? 'off' : state, reason: unsaved ? 'off' : reason,
+    cap: previousEngine ? t('local_capture_previous_cap') : '' }) + suffix);
+  if (client === 'codex' && state !== 'off' && !unsaved) {
+    const advise = refused ? () => {} : advice ? line => advice.push(line) : write;
+    if (!requireActiveCapture && macCodex) (refused ? write : advise)(t('local_capture_codex_macos'));
     if (!requireActiveCapture || state === 'on') advise(t('local_capture_codex_approval'));
-    if (verdict?.status === 'unchecked' || verdict?.status === 'changed') {
+    if (verdict?.status === 'unchecked' || verdict?.status === 'changed' && !refused) {
       // Saving can be off for another reason, which the line above names.
       if (verdict.status === 'changed' || state === 'on') write(t('local_capture_codex_' + verdict.status));
     } else if (verdict) {
-      const status = ['qualified', 'pending', 'failed'].includes(verdict.status) ? verdict.status : 'pending';
+      const status = ['qualified', 'pending', 'failed', 'changed'].includes(verdict.status) ? verdict.status : 'pending';
       const reason = /^[a-z_]{1,64}$/.test(verdict.reason ?? '') ? verdict.reason : 'qualification_required';
       write(t('local_capture_qualification_status', { state: status, reason }));
       if (!requireActiveCapture) advise(t(waiting ? 'local_capture_qualification' : 'local_capture_last_qualified'));
     } else if (!requireActiveCapture && !macCodex && outcome.reason === 'qualification_required') advise(t('local_capture_qualification'));
   }
-  return { state, reason, temporary: outcome.status === 'active' && outcome.qualification?.status === 'pending' };
+  if (folder) {
+    write(t('local_capture_folder_replaced', { client: label(client) }));
+    (write.literal ?? write)(folder);
+    write(t('local_capture_folder_back', { client }));
+  } else if (disk) {
+    write(t('local_capture_disk_number', { client: label(client) }));
+    (write.literal ?? write)('npx @cairn-ink/memory setup --local');
+  }
+  return { state, reason, temporary: outcome.status === 'active' && outcome.qualification?.status === 'pending', ...(folder && { folder }), ...(disk && { disk }) };
 }
 // A disabled journal is published only after SQL authority has been revoked.
 // It can also be published on a hook-removal failure, so require the native
@@ -671,7 +813,7 @@ async function captureDisabled(root, client, context) {
     }
     if (!await exists(nativePath)) return true;
     const stat = await lstat(nativePath);
-    if (stat.nlink !== 1 || (stat.mode & 0o022) || (process.getuid && stat.uid !== process.getuid())) return false;
+    if (stat.nlink !== 1 || clientWritable(nativePath, stat) || (process.getuid && stat.uid !== process.getuid())) return false;
     const native = await boundedJSON(nativePath, 1048576);
     if (native.hooks === undefined) return true;
     if (!native.hooks || typeof native.hooks !== 'object' || Array.isArray(native.hooks)) return false;
@@ -705,7 +847,8 @@ export async function currentSavingStatus(root, client, { t, write }) {
   }
 }
 
-export async function captureStatus(root, client, context) {
+export async function captureStatus(root, client, { previousEngine = true, ...rest }) {
+  const context = { ...rest, previousEngine };
   const receipt = (await captureSettings(root)).clients[client];
   if (!receipt || receipt.placeholder) return; // 0.6.5 descriptors retain their established status shape.
   const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
@@ -714,7 +857,24 @@ export async function captureStatus(root, client, context) {
     else context.write(context.t('local_capture_disable_interrupted', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
     return;
   }
+  if (await clientBlocked(client, context, { saving: true })) return;
   const outcome = await invoke(root, receipt, ['status', '--installation', join(root, 'capture', client)], { ...context, timeout: 10000 });
-  showCapture(client, outcome, context, skippedOverLimitRecords);
+  const unsupported = await codexUnsupported(engineRoot(root, receipt), client, context);
+  const folder = outcome.status === 'active' ? await replacedFolder(root, client) : undefined;
+  const disk = await refusesDisk(root, client, outcome);
+  showCapture(client, outcome, { ...context, unsupported, folder, disk }, skippedOverLimitRecords);
+  if (client === 'codex') await showUnsavedCodex(root, { ...context, unsupported });
+  else if (outcome.status === 'active' && !folder && !disk) await showStoppedClaude(root, context);
+}
+export async function showStoppedClaude(root, { write, t }) {
+  const count = await stoppedConversations(root, 'claude');
+  if (count) write('Claude Code: ' + t('local_capture_claude_stopped', { count }));
+}
+// The conversations that the hooks have left out, and the open programs for which they save nothing. Both local engines count in one folder.
+export async function showUnsavedCodex(root, { write, t, unsupported, platform = process.platform }) {
+  const unclear = await countUnclearRuns(join(root, 'capture', 'codex'));
+  if (unclear) write(t('codex_unclear_runs', { count: unclear }));
+  const replaced = platform === 'darwin' && !unsupported && await countReplaced();
+  if (replaced) write(t('codex_replaced', { count: replaced }));
 }
 export async function retainedCapture(root) { return Object.values((await captureSettings(root)).clients).some(entry => !entry.placeholder); }

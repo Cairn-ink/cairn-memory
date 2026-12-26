@@ -6,7 +6,7 @@ import { readSupportedStoreVersion } from '../../packages/adapter-sqlite/src/sch
 import { allowsRawSession } from '../../packages/adapter-sqlite/src/raw-lineage.mjs';
 import { sessionHasher } from '../../packages/adapter-sqlite/src/suppressions.mjs';
 import { readPause } from '../../packages/adapter-sqlite/src/pause.mjs';
-import { captureStoreIdentity } from './capture-binding.mjs';
+import { captureStoreIdentity, sameInode } from './capture-binding.mjs';
 import { MAX_REDACTED_MESSAGE_UNITS } from './capture-source.mjs';
 import { openStorage } from './adapter-slot.mjs';
 
@@ -44,8 +44,8 @@ export function captureAdapter(binding, operation) {
   }
 
   async function run(sessionId, work) {
-    const identity = await captureStoreIdentity(database);
-    if (identity.device !== binding.device || identity.inode !== binding.inode) throw new CoreError('revision_conflict');
+    const before = await captureStoreIdentity(database);
+    if (!sameInode(before, binding)) throw new CoreError('revision_conflict');
     check(sessionId);
     const remainingAtDeadline = operation.remaining() - 1_000;
     let runtime;
@@ -60,7 +60,7 @@ export function captureAdapter(binding, operation) {
     }
     try {
       const actual = await captureStoreIdentity(database);
-      if (actual.device !== binding.device || actual.inode !== binding.inode) throw new CoreError('revision_conflict');
+      if (actual.device !== before.device || actual.inode !== before.inode) throw new CoreError('revision_conflict');
       return await work({ service: runtime.service, scope, storage: runtime.storage });
     } finally { await runtime.close(); }
   }

@@ -86,6 +86,10 @@ async function drainDaemon(path) {
     status !== null) throw busy('cutover_daemon_busy');
 }
 
+// The disk can have another device number since the record was written: the computer started again.
+const currentDisk = (raw, target) => raw?.replace(/"target":"\d+(:\d+)"/u, (recorded, file) =>
+  target.endsWith(file) ? '"target":' + JSON.stringify(target) : recorded);
+
 function readJournal(raw, binding, backups, backupFor) {
   if (raw === undefined) return null;
   let journal;
@@ -154,15 +158,17 @@ export async function upgradeLocalCardVectors(root, descriptor, { write, t }, { 
         backupFor: attempt => join(backups, operation + '-' + cutover.id + '-' + attempt) };
     });
     const priorFence = await privateRead(fencePath, { missing: true });
-    const ownedFence = steps.some(step => step.fence === priorFence);
+    const knownFence = currentDisk(priorFence, receipt.target);
+    const ownedFence = steps.some(step => step.fence === knownFence);
     if (priorFence !== undefined && !ownedFence && upgradeOperation(JSON.parse(priorFence)?.operation)) {
       throw new SetupError(refusalKeys.sqlite_upgrade_foreign_fence, 2, { fencePath });
     }
     for (const step of steps) {
-      step.journal = readJournal(await privateRead(step.journalPath, { missing: true }), binding, backups, step.backupFor);
+      const raw = await privateRead(step.journalPath, { missing: true });
+      step.journal = readJournal(currentDisk(raw, receipt.target), binding, backups, step.backupFor);
     }
     const intents = steps.filter(step => step.journal?.phase === 'intent');
-    const interrupted = intents.length === 1 && intents[0].fence === priorFence ? intents[0] : undefined;
+    const interrupted = intents.length === 1 && intents[0].fence === knownFence ? intents[0] : undefined;
 
     let fence = ownedFence ? priorFence : undefined;
     const checkFence = async () => {

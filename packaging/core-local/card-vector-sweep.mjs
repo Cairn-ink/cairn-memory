@@ -11,6 +11,7 @@ const warmStepMs = 250;
 const warmDelay = 25;
 const warmWriteMs = 75;
 const warmWriteGap = 100;
+const maximumScanMs = 16_000;
 
 // Both context tools require intent and types. Core normalizes mixed types
 // to this order before choosing the persistent lexical projection.
@@ -47,6 +48,8 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   let warmController;
   let warming;
   let emptyCardQuery;
+  let scanMs = warmStepMs;
+  let scanned = 0;
   const read = work => uow.run(owner, { readOnly: true }, work);
   const cardGenerations = () => read(tx => contextRead.snapshotState(tx, readSet, ['card']));
   const containsCards = generations => generations.some(({ card }) => card !== 0);
@@ -73,7 +76,6 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
   async function warmStep(signal) {
     const deadlineAtMs = warmNow() + warmStepMs;
     const writeDeadlineAtMs = warmNow() + warmWriteMs;
-    const options = { signal, deadlineAtMs };
     const active = () => !signal.aborted && warmNow() < deadlineAtMs;
     if (!target && !await authorized(signal)) return signal.aborted ? undefined : pendingDelay;
     if (signal.aborted) return;
@@ -129,10 +131,22 @@ export function createCardVectorSweep({ cards, uow, pause, scope, target, author
       }
       if (!active()) return;
       emptyCardQuery ??= new Float32Array(target.dimensions);
-      const result = await read(tx => contextRead.cardVector(tx, readSet, emptyCardQuery, target.model, 0, options));
+      // After a forget, the check of one card can take longer than a step, and
+      // an unfinished check does not count. Give a scan that gets no further
+      // twice the time. Only this read gets it: index writes keep their limit.
+      const scanUntil = scanMs === warmStepMs ? deadlineAtMs : warmNow() + scanMs;
+      const { coverage } = await read(tx => contextRead.cardVector(tx, readSet, emptyCardQuery, target.model, 0,
+        { signal, deadlineAtMs: scanUntil }));
+      if (signal.aborted) return;
       // A finished scan can prove that some vectors are missing. The next
       // tick checks whether the snapshot has changed. A timed-out scan resumes.
-      if (!signal.aborted && (result.coverage.complete || active())) warmSelection++;
+      const finished = coverage.complete || warmNow() < scanUntil;
+      const stuck = !finished && coverage.eligible === scanned;
+      const longest = scanMs === maximumScanMs;
+      scanMs = stuck ? Math.min(maximumScanMs, scanMs * 2) : warmStepMs;
+      scanned = finished ? 0 : coverage.eligible;
+      if (finished) warmSelection++;
+      else if (stuck && longest) return idleDelay;
     } finally {
       // Leave time between warm write slices for other local writers.
       if (prepared) warmWriteAfter = warmNow() + warmWriteGap;

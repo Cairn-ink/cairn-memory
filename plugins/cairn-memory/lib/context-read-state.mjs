@@ -1,4 +1,6 @@
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { checkedPath, privateRead, privateWrite } from "./private-state.mjs";
 import { dateTime } from "./source-time.mjs";
 
@@ -33,6 +35,18 @@ const validLast = value => hasKeys(value, [
 const privateOptions = { missing: true, portable: true };
 const checkDirectory = path => checkedPath(path, { ...privateOptions, directory: true });
 
+// Windows has no owner-only modes to check, so the strict writer refuses every folder there.
+async function writeOnWindows(path, text) {
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const temporary = `${path}.tmp-${process.pid}-${randomUUID()}`;
+  try {
+    await writeFile(temporary, text, { mode: 0o600, flag: "wx" });
+    await rename(temporary, path);
+  } finally {
+    await unlink(temporary).catch(() => {});
+  }
+}
+
 export async function openContextReadState({ root }, targetId, fingerprint) {
   const empty = { version: 1, available_until: null, failure_streak: 0, cooldown_until: null, last: null };
   const directory = join(root, "hosted-context-read");
@@ -55,7 +69,9 @@ export async function openContextReadState({ root }, targetId, fingerprint) {
   async function save(signal, deadline) {
     signal?.throwIfAborted();
     if (performance.now() >= deadline) return;
-    await privateWrite(path, JSON.stringify({ ...state, account }), {
+    const text = JSON.stringify({ ...state, account });
+    if (process.platform === "win32") return writeOnWindows(path, text);
+    await privateWrite(path, text, {
       checkpoint: () => signal?.throwIfAborted(),
     });
   }

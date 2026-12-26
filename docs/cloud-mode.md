@@ -51,6 +51,8 @@ use `off` to restore the default. This setting enables both capture and recall
 for exec. `status` shows it only when enabled; rerunning setup preserves it.
 The hooks read the transcript's session-bound `session_meta.payload.source`,
 and also detect a native exec ancestor for `exec resume` of an older CLI thread.
+What such a run adds to the conversation is not sent later either, together with
+your next turn.
 If the header is missing or cannot be verified, they skip capture and injection.
 Interactive sessions with verified CLI headers continue normally. Threads on the
 Codex app-server (the TUI since 0.160, the VS Code extension and the desktop app)
@@ -61,6 +63,8 @@ runtimes must first be updated with setup; config prints the exact command.
 To stop prompt recall while keeping automatic capture, run
 `npx @cairn-ink/memory prompt-recall-off --client codex`.
 Use `prompt-recall-on --client codex` to enable it again. This does not change MCP.
+Memories, and the short excerpts of your saved conversations that the service may add to
+them, are one switch: `prompt-recall-off` turns off both.
 
 Codex defaults to 200 automatic captures per day; reruns keep an existing cap.
 Change it with `setup --codex-daily-cap N` or `config --codex-daily-cap N`.
@@ -187,6 +191,7 @@ The bundled MCP connection also exposes explicit tools: `save_to_cairn`, `find_i
 - Hooks fail open: Cairn outages and timeouts do not block normal Claude Code work.
 - Runs that a program starts (`claude -p` or the Agent SDK) are not captured from plugin 0.3.15.
 - The turn in which Claude calls Cairn to forget, delete or correct something is not captured from plugin 0.3.15. What was sent before that call stays.
+- What you type while saving is off, without a token or under another account is never sent later (from plugin 0.3.16, with Claude Code 2.1.196 or later).
 - Capture workers are detached so the end of a session cannot cancel them; the allowlisted handoff is piped directly to the worker and is not written to a queue file.
 
 Use `/cairn-memory:pause`, `/cairn-memory:resume`, and `/cairn-memory:status` to control capture and recall.

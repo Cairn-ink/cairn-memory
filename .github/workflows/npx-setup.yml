@@ -33,8 +33,9 @@ jobs:
         env:
           CAIRN_SETUP_TEST_NETWORK: '1'
         run: node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/setup-engine-cache"
+      - run: node tools/testing/run.mjs packages/setup/test/codex-mac.test.mjs packages/setup/test/codex-mac-tools.test.mjs packages/setup/test/codex-unclear-runs.test.mjs
       - run: node tools/testing/run.mjs packages/setup/test/local-uninstall-daemon-stop.test.mjs packages/setup/test/local-daemon-command.test.mjs
-      - run: node tools/testing/run.mjs packages/setup/test/setup-plugin-options.test.mjs packages/setup/test/windows-client-launch.test.mjs packages/setup/test/codex-saving.test.mjs
+      - run: node tools/testing/run.mjs packages/setup/test/setup-plugin-options.test.mjs packages/setup/test/windows-client-launch.test.mjs packages/setup/test/codex-saving.test.mjs packages/setup/test/plugin-auto-update.test.mjs packages/setup/test/first-message.test.mjs packages/setup/test/node-path.test.mjs
       - name: Verify committed runtime bundles
         run: node packages/setup/build-runtime.mjs --check
       - name: Check source-only documentation
@@ -61,3 +62,52 @@ jobs:
           CAIRN_SETUP_REQUIRE_BASELINE: '1'
           CAIRN_SETUP_REQUIRE_CACHE: '1'
         run: node tools/testing/run.mjs --script packages/setup/test/setup.test.mjs
+
+  # Ordinary Ubuntu gives every person a group of their own and umask 0002, so
+  # their folders are group-writable. The runner's account can belong to other
+  # groups; these checks use a new account like the one Ubuntu makes.
+  own-group:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        node: [22.16.0, 24.15.0]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --prefix packages/adapter-sqlite --ignore-scripts --omit=dev
+      - name: Prime engine dependency cache (network phase)
+        env:
+          CAIRN_SETUP_TEST_NETWORK: '1'
+        run: node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/setup-engine-cache"
+      - name: Make an account with a group of its own
+        run: |
+          sudo useradd --create-home --user-group --shell /bin/bash person
+          sudo groupadd team # also in a group with others, for the cases that must refuse
+          sudo usermod --append --groups team person
+          sudo cp -r "$GITHUB_WORKSPACE" /home/person/source
+          sudo cp -r "$RUNNER_TEMP/setup-engine-cache" /home/person/cache
+          sudo chown -R person:person /home/person
+          cat > "$RUNNER_TEMP/as-person" <<'SCRIPT'
+          #!/bin/bash
+          exec sudo -u person env -i HOME=/home/person LANG=C.UTF-8 PATH="$(dirname "$(command -v node)"):/usr/bin:/bin" \
+            CAIRN_SETUP_NPM_CACHE=/home/person/cache CAIRN_SETUP_NPM_OFFLINE=1 \
+            bash -c 'umask 0002; cd /home/person/source && exec "$@"' person "$@"
+          SCRIPT
+          chmod +x "$RUNNER_TEMP/as-person"
+      - name: Require that the account has a group of its own
+        run: |
+          "$RUNNER_TEMP/as-person" node --input-type=module -e '
+            import { findOwnGroup } from "./integrations/client/own-group.mjs";
+            if (findOwnGroup() === undefined) throw new Error("the new account has no group of its own");'
+      # These cases skip where nobody has such a group. Here, a skipped case is a failure.
+      - name: Test folders that only the person's own group can write
+        run: |
+          set -o pipefail
+          "$RUNNER_TEMP/as-person" node --test --test-reporter=tap integrations/client/test/own-group.test.mjs \
+            packages/setup/test/own-group-permissions.test.mjs packages/setup/test/own-group-setup.test.mjs | tee "$RUNNER_TEMP/own-group.tap"
+          "$RUNNER_TEMP/as-person" node --test --test-reporter=tap --test-name-pattern "nobody else in it" \
+            packages/setup/test/capture-metadata.test.mjs | tee -a "$RUNNER_TEMP/own-group.tap"
+          [ "$(grep -c '^# skipped 0$' "$RUNNER_TEMP/own-group.tap")" = 2 ]

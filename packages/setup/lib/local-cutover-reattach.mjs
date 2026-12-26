@@ -28,7 +28,7 @@ function beforeSwitch(checkpoint, intent) {
   return null;
 }
 
-export async function reattachActiveLocal(options, selection, { root, descriptor, destinations, states }, context, requestModel = false) {
+export async function reattachActiveLocal(options, selection, { root, descriptor, destinations, states, checked }, context, requestModel = false) {
   const { write, t, env, runClaude, inspection, progress = {} } = context;
   const { documentCardsReady } = await cutoverImport('provider');
   if ((!documentCardsReady && Object.hasOwn(env, 'OPENAI_API_KEY')) || options.project !== undefined) {
@@ -38,7 +38,7 @@ export async function reattachActiveLocal(options, selection, { root, descriptor
   if (descriptor.operation) {
     if (descriptor.operation.kind !== 'setup' || (selection.client && selected.some(client => client !== selection.client)))
       throw recovery();
-  } else selected = await activeSetupClients(options, selection, { descriptor, states }, context);
+  } else selected = await activeSetupClients(options, selection, { root, descriptor, states, checked }, context);
   if (!selected.length) return 2;
   for (const client of selected) {
     const checkpoint = descriptor.operation?.checkpoints[client];

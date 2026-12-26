@@ -1,7 +1,7 @@
 // One save holds one turn: where it ends, what it says about itself, and that a
 // program's run is not saved.
 import assert from 'node:assert/strict';
-import { chmod, cp, readFile, readdir, writeFile } from 'node:fs/promises';
+import { chmod, cp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import test from 'node:test';
 import { captureCursorPath } from '../lib/capture-cursor.mjs';
@@ -367,12 +367,13 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 // How long, and until when, is in turn-end.test.mjs. Here a real save waits for real
 // lines. `check` gets the time that this process took to write them. It can be held up
 // for longer than the save waits, and then the case says nothing.
-async function whileWaiting(t, begin, records, limit, check) {
+async function whileWaiting(t, begin, records, limit, check, before = async () => {}) {
   for (let tries = 0; tries < 5; tries++) {
     const f = await computer(t);
-    await f.start();
+    await f.start(); await before(f);
+    // The worker is up once it has written what it knows about the token. So did the hooks before it.
+    for (const name of await readdir(f.dataDir)) if (name.startsWith('credential')) await rm(join(f.dataDir, name), { recursive: true });
     const saving = begin(f);
-    // The worker is up once it has written what it knows about the token.
     for (let i = 0; i < 4000 && !(await readdir(f.dataDir)).some(name => name.startsWith('credential')); i++) await pause(5);
     const up = performance.now();
     await pause(60);
@@ -414,7 +415,8 @@ test('the same words at the end of the turn before are not its answer', { timeou
   await whileWaiting(t, async f => {
     await f.write([user('First question', { promptId: 'synthetic-first' }), assistant('Synthetic answer'), user('Same again?', { promptId: 'synthetic-turn' })]);
     await f.save(await f.size(), 'Stop', undefined, { prompt_id: 'synthetic-turn', answer: answerHash('Synthetic answer') });
-  }, own, 2500, f => assert.deepEqual(f.texts(), [['First question', 'Synthetic answer', 'Same again?', 'Synthetic answer']]));
+  }, own, 2500, f => assert.deepEqual(f.texts(), [['First question', 'Synthetic answer', 'Same again?', 'Synthetic answer']]),
+  f => f.ask(undefined, { prompt_id: 'synthetic-first' }));
 });
 
 test('a save before a compaction waits until the file is quiet', { timeout: 120000 }, async t => {

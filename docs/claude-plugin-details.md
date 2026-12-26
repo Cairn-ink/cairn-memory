@@ -16,7 +16,7 @@ npx @cairn-ink/memory setup
 ```
 
 This checkout prepares installer **0.5.3**; publication is a separate step.
-Try it with `node packages/setup/bin/memory.mjs setup`. The plugin is 0.3.15.
+Try it with `node packages/setup/bin/memory.mjs setup`. The plugin is 0.3.16.
 Setup asks about new tools, updates connected tools, and uses one browser sign-in
 when connecting both. The default server is cairn.ink. Conflicting servers or
 memory IDs present a choice; non-interactive conflicts change nothing.
@@ -50,9 +50,18 @@ Manual fallback inside Claude Code:
 
 See the repository README for exact commands, privacy guarantees, and local development.
 
-The plugin has no npm dependencies. It needs the Node.js runtime already required by Claude Code.
+The plugin has no npm dependencies. It needs Node.js 22.16 or newer on the search path of Claude Code,
+which itself may run without one. Without Node.js nothing is saved or recalled: a terminal shows
+`Executable not found in $PATH: "node"`, and the editor extension shows nothing. From 0.3.16 the plugin
+says so when it is started with a version that is too old for it (before 18.17, or 20.0 to 20.2).
 The Cairn connector in the plugin also gives Claude tools to save, find, read and forget single
-items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`.
+items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`. Finding and
+reading can also give Claude the original words of your saved conversations. From 0.3.16 it
+connects to the endpoint in the plugin's settings and sends the token from there in a header of its
+own, `X-Cairn-Claude-Code-Key`. So the tools work without another sign-in after setup, also while
+automatic memory is off or paused. Without a token the header is empty, and `/mcp` offers the
+sign-in in the browser. A sign-in there comes first; when it ends, Claude Code goes on with the
+token. (The token is not in `Authorization`, because Claude Code then offers no sign-in at all.)
 
 ## Privacy controls
 
@@ -71,6 +80,8 @@ items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`
 - From 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not saved.
 - From 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not
   saved.
+- From 0.3.16, what you type while saving is off, without a token or under another account is never
+  sent later. See [Which turns are sent](#which-turns-are-sent).
 - Supported credential shapes are replaced locally with `[REDACTED]` in capture text and automatic
   recall queries before transmission; unrecognized secrets may remain.
 - Automatic recall sends the redacted current prompt, bounded to the protocol query limit, to the
@@ -85,12 +96,15 @@ items: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`
 - `/cairn-memory:status` reports state without printing the credential. From 0.3.15 it also says when
   nothing can be saved because other accounts on the computer can change the plugin's data folder. It
   still says active when the whole folder belongs to another account.
-- Remote endpoints require HTTPS; plain HTTP is accepted only on explicit loopback hosts for local
-  development.
+- Automatic memory requires HTTPS for remote endpoints; plain HTTP is accepted only on explicit
+  loopback hosts for local development. The tools use the same address from 0.3.16, but nothing
+  checks it for them, so write `https://`.
 - Content-free telemetry can be disabled in plugin configuration. Its schema accepts only event
   name, plugin version, platform, and a random installation id.
 - Context-read asks the service for a compact set of memories first when the service supports it,
-  and falls back to plain recall when needed. Where the service offers them, short excerpts from
+  and falls back to plain recall when the service refuses it. From 0.3.16 it waits as long as plain
+  recall does, up to 2.5 seconds, and does not ask again when that time has run out
+  ([what that means](limitations.md#when-cairn-does-not-answer-in-time-0316)). Where the service offers them, short excerpts from
   your saved conversations come with the memories. It is on by default. Set `context_read` to
   `false` in the plugin configuration and the plugin will skip all reads and writes of its
   context-read state file. Recall then behaves as in earlier versions.
@@ -106,7 +120,10 @@ of the whole plugin data directory affects every plugin state file and behaves a
 versions.
 
 Hooks fail open: timeouts, auth errors, and service outages never block normal Claude Code work.
-Explicit pause/resume commands report control failures rather than claiming success. After resume,
+Explicit pause/resume commands report control failures rather than claiming success. From 0.3.16 a
+pause that did not happen begins with "Cairn is NOT paused", and pause reads the switch again before
+it says that it is paused. Where Claude Code and Codex share one memory, the three commands now move
+and show the shared switch; before, they only answered `pairing_needed`. After resume,
 sessions with a boundary from before the pause skip their unprocessed history; later complete messages are eligible.
 On Linux and macOS, new sessions can be captured from their start, excluding copied
 history, when the synchronous start hook finishes within its budget and validates
@@ -125,7 +142,9 @@ Known gaps, which skip a turn and never send paused text: the first new session 
 a hosted resume, started before another session on this computer has seen the resume,
 loses its first turn; and on
 an account that has ever paused, the first pause check after installing or upgrading
-skips the turn then in progress in each open session. After a hosted resume, each open
+skips the turn then in progress in each open session. From 0.3.16 the plugin keeps the state of
+the website's pause for each account, so this can also happen the first time you use another
+account on this computer. A pause of one account does not stop another one. After a hosted resume, each open
 session's first turn may not be captured, and the first prompt may get no recalled memories.
 Requests already started before pause may still finish.
 
@@ -180,7 +199,15 @@ means that no pause happened in between. The number comes from `hosted-pause-see
 which captures keep up to date; only the first use of an account on a computer asks the
 service once, inside the start hook's budget. A start is recorded only while automatic
 memory is on and not paused, and never with `CAIRN_MEMORY_CAPTURE=off`.
-The prompt path adds at most one stat, with no transcript read or extra network call.
+From 0.3.16 a capture that would begin at EOF looks at the notes of the turns instead
+([Which turns are sent](#which-turns-are-sent)), if Claude Code gives its hooks the id of
+the turn. It goes on from its old position and sends the turns whose note was made before
+their first line was in the transcript, under the same account, local pause generation and
+website pause generation, and every turn after such a one. Turns from before a pause or
+during one stay out. So the first turn is saved also when the start hook ran out of its
+second, in a forked conversation, and after a resume.
+For each message the prompt path adds at most one stat and, from 0.3.16, one or two small notes,
+with no transcript read or extra network call.
 A prompt record already on disk at that snapshot is conservatively omitted.
 A denied observation, busy capture lock, unknown byte boundary or insufficient
 recall cleanup time leaves the first capture to establish EOF. Stop still requires
@@ -209,7 +236,7 @@ A save normally takes one turn: from your message to the end of Claude's answer.
 be saved before go with it. Claude Code asks for the save a moment before it writes the end of that
 answer. When it names that answer, the save waits for it, for about three seconds at most; an answer
 that comes even later normally goes with the next save. The next message, if it is there already,
-belongs to the next save too, as far as Claude Code names the turn of a line (seen from 2.1.319).
+belongs to the next save too, as far as Claude Code names the turn of a line (from 2.1.73).
 Both need the length of the transcript at the end of the turn. In the rare case that it could not be
 read, the save takes what is there. Before a compaction, Claude Code may ask for a save in the middle
 of a turn; the last request of that save says so, because the turn is not over. A save like that which
@@ -235,6 +262,42 @@ Each memory that Cairn adds to a prompt shows a date: the day it was saved, by t
 computer, or in the compact form the day of the conversation it comes from ("undated" when that is
 not known).
 
+### Which turns are sent
+
+From 0.3.16 a turn is sent only if one of the plugin's hooks saw it while it was to be saved: with
+automatic memory on and not paused, a token, and `CAIRN_MEMORY_CAPTURE` not `off`. What you type
+while saving is off is never sent later, also not when you turn saving on again and go on with the
+same conversation. That holds when the plugin itself was disabled, too: nothing has to notice that
+saving is off, because without a note a turn stays out. It also holds for what you type under
+another account, or before there was a token.
+
+Two hooks can leave that note: the one that runs when you send a message, and the one that runs when
+the turn ends. One of them is enough. When neither could, for example on a very busy computer, the
+turn is not sent. `/cairn-memory:status` shows how many of your turns were left out in the last seven
+days, for whichever reason. When `CAIRN_MEMORY_CAPTURE` is `off` during a part of a turn, and one of
+the hooks runs in that time, all of that turn stays out.
+
+Messages that you send while Claude still answers begin the next turn together. Their hook runs when
+you send them, before that turn has an id, so the plugin also notes a hash of the words. The answer
+is sent only when every one of these messages was noted that way, and nothing of the turn when
+Claude forgets something in Cairn in it. When you stop that turn with Escape, it fails, or you close
+the window, normally no hook learns which turn it was. Then only the messages are sent, and not what
+Claude had already answered ([details](limitations.md#which-turns-the-claude-plugin-leaves-out-0316)).
+
+The notes are empty directories in `turns-seen`. A name holds a hash of the session id, a hash of the
+id that Claude Code gives the turn, and a hash of the pause generation and account, or `off`. The
+note of a message also holds the transcript's size at that moment. A message leaves a second note, with
+a hash of the session id and the words in place of the turn's id. There is no text, path or id. The
+notes of a turn are removed after it was saved, except those of the last one, which can still go on. A
+note of words counts once: it is removed when its message was saved, or otherwise when you sent
+a later message while Claude was not answering and it was saved. All of them are removed when automatic
+memory is turned off, and any that is older than 30 days. An empty
+directory in `turns-left-out` holds the time of a save and how many turns it left out, for seven days.
+
+This needs a Claude Code version that gives hooks the id of the turn (from 2.1.196). With an older
+one the plugin works as 0.3.15 does. A conversation in which saving was only off for a while is then
+sent from where the last save ended, with what you typed in between.
+
 ### Runs that a program starts
 
 From 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not saved. What a program
@@ -254,7 +317,8 @@ the failed save had noted for itself. What you typed after it, for example with
 `CAIRN_MEMORY_CAPTURE=off`, is not part of it. From 0.3.15 the plugin only looks there, on your
 computer, whether the same turn went on to forget something in Cairn. It makes up nothing after a
 pause, on the website or here, under another account or token, or after you turned automatic memory
-off.
+off. What a version before 0.3.16 could not save is made up once after the update, by the rules of
+that version.
 
 The records are empty directories in `capture-due`. A name holds a hash of the session id, the
 transcript's size, and a hash of the pause generation and account; there is no text, path or session
@@ -273,10 +337,10 @@ record that, for example on a very busy computer, your next message does. If tha
 does it, and the turn that is just ending is normally skipped as well. A hook or save that the first
 account had already begun by then normally changes nothing any more.
 
-On Linux and macOS, two kinds of text can name no account, and they belong to the first account that
-uses the conversation: turns that a version before 0.3.15 could not save, and what you typed in a
-conversation that has only been used without a Cairn token so far. Whose they are changes nothing about
-a pause: what was still waiting when you paused memory is not sent afterwards.
+On Linux and macOS, turns that a version before 0.3.15 could not save name no account. They belong to
+the first account that uses the conversation. Whose they are changes nothing about a pause: what was
+still waiting when you paused memory is not sent afterwards. What you typed before there was a token
+is not sent from 0.3.16 on ([Which turns are sent](#which-turns-are-sent)).
 
 One case is not covered: the same conversation open in two windows under two accounts at the same
 time. See [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).
@@ -315,9 +379,11 @@ For a per-project opt-out, put the following `env` setting in the project's `.cl
 The project setting reaches hooks only when Claude Code loads the project's settings in a trusted
 folder. A shell export always reaches the hooks.
 
-Cairn sends no turns for capture while the setting is in effect. Recall still works. Keep the setting
-in place for the whole session, including when you resume it. If you resume without it, Cairn can
-capture turns written while it was off.
+Cairn sends no turns for capture while the setting is in effect. Recall still works. From 0.3.16 you
+can resume the session without the setting: only what you type from then on is saved
+([Which turns are sent](#which-turns-are-sent)). With an earlier version, or a Claude Code version
+before 2.1.196, keep the setting in place for the whole session, or Cairn can capture turns written
+while it was off.
 Only the exact value `off` turns capture off, and `/cairn-memory:status` shows when it is off.
 
 ## Explicit pairing (0.1.2)

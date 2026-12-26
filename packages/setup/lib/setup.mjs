@@ -1,8 +1,9 @@
 import { parseOptions, selectEndpoint, validEndpoint } from './options.mjs';
 export { validEndpoint } from './options.mjs';
 import { detectLanguage, translator } from './messages.mjs';
-import { dispatchClient, parseClient, spawnClient } from './codex.mjs';
-import { terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
+import { clientBlocked, withClientChecks } from './client-permissions.mjs';
+import { availableClient, dispatchClient, parseClient, spawnClient } from './codex.mjs';
+import { screen, terminalWriter, technical, wrapLine, shellArgument } from './output.mjs';
 import { DEFAULT_ENDPOINT, PRIVACY_URL } from './constants.mjs';
 import { routeLocalMode, localStatus, writeLocalResume } from './local-mode.mjs';
 import { boundedJSON } from './local-descriptor.mjs';
@@ -187,14 +188,19 @@ async function openBrowser(write, url, signal, t = translator(detectLanguage()))
   if (result.error || result.status !== 0) write(t('open_manually', { url }));
 }
 
-export async function main(argv, {
-  write = line => writeSync(1, `${line}\n`), prompt = ask,
+export function main(argv, options) {
+  const run = () => runSetup(argv, options);
+  return argv.includes('setup') || argv.includes('status') ? withClientChecks(run) : run();
+}
+
+async function runSetup(argv, {
+  write = line => screen(`${line}\n`, writeSync), prompt = ask,
   interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY),
   browse = openBrowser, nodeVersion = process.versions.node, authOptions = {},
   env = process.env, locale = Intl.DateTimeFormat().resolvedOptions().locale,
   coordinated = false, pairingConsent, claudeDeclined, inspectCodex, identityPlan, endpointChoice,
   forceReauthorize = false, expectedCodex, hostsStopped, progress = {}, disableLocalMode = false, platform = process.platform,
-  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment,
+  localInstallerVersion = installerVersion, localFreshRoute, inspection, clientEnvironment, toolsOnly = false,
 } = {}) {
   const rawWrite = write;
   const rawPrompt = prompt;
@@ -266,6 +272,16 @@ export async function main(argv, {
         catch (error) { if (error.key === 'node_windows') throw error; }
       }
     }
+    // With sudo, everything goes to root, and the person's own Claude Code and Codex never see it. Some do work as root all day.
+    if (!coordinated && selection.argv[0] === 'setup' && !options.argv.includes('--dry-run') && platform !== 'win32' &&
+        process.getuid?.() === 0 && ![undefined, '', 'root'].includes(env.SUDO_USER)) {
+      write(t('sudo_root', { user: env.SUDO_USER }));
+      if (interactive && !/^(?:y|yes)$/iu.test((await prompt(t('sudo_continue'), { signal })).trim())) {
+        write(t('sudo_stopped'));
+        write.literal(['npx', '@cairn-ink/memory@latest', ...argv.map(word => /^[\w@%+=:,./-]+$/u.test(word) ? word : shellArgument(word))].join(' '));
+        return 2;
+      }
+    }
     let desktopOnly = false;
     if (!coordinated && !disableLocalMode) {
       const runLocalClaude = localClaudeRunner(run, env);
@@ -276,6 +292,20 @@ export async function main(argv, {
       if (routed.handled) return routed.code;
       desktopOnly = routed.handoffDesktop === true;
     } else beforeRouting();
+    let skipCodex = false;
+    if (!coordinated && selection.argv[0] === 'setup') {
+      for (const client of selection.client ? [selection.client] : ['claude', 'codex']) {
+        if (!options.handoff && !availableClient(client)) continue;
+        // Hosted setup can still configure Claude when Codex inspection fails.
+        const optional = client === 'codex' && !selection.client && !desktopOnly && interactive &&
+          !selection.argv.includes('--dry-run') && availableClient('claude');
+        const report = optional ? reason => write.literal(t('codex_inspection_skipped', { reason })) : write;
+        if (await clientBlocked(client, { env, write: report, t }, { hosted: true, handoff: options.handoff })) {
+          if (!optional) return 2;
+          skipCodex = true;
+        }
+      }
+    }
     const finishCloud = async code => {
       if (coordinated) return code;
       const selected = selection.client ? [selection.client] : undefined;
@@ -302,7 +332,8 @@ export async function main(argv, {
           write(t('handoff_ready', { client: clients.map(c => c === 'claude' ? 'Claude Code' : 'Codex').join(' + ') }));
         } catch (error) {
           write(t(['handoff_account', 'handoff_origin'].includes(error.code) ? 'handoff_account'
-            : error.code === 'handoff_denied' ? 'handoff_denied' : 'handoff_failed'));
+            : ['handoff_denied', 'handoff_busy'].includes(error.code) ? error.code : 'handoff_failed'));
+          for (const path of error.left ?? []) write(t('handoff_left', { path }));
           return signal.aborted ? 130 : 1;
         }
       }
@@ -331,7 +362,7 @@ export async function main(argv, {
     if (!coordinated && !selection.client && ['setup', 'status'].includes(selection.argv[0])) {
       return await finishCloud(Math.max(localStatusCode, await setupDetected(selection.argv, { write, prompt, interactive, browse, nodeVersion,
         authOptions, env, locale, t, endpointOverride, dailyCap:options.dailyCap, captureExec:options.captureExec, verbose, progress,
-        signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection, clientEnvironment, platform,
+        signal, supportedNode, SetupError, validEndpoint, inspectCodex, inspection, clientEnvironment, platform, skipCodex,
         inspectClaude: async () => (await installed(run)).length ? configuration(run) : undefined,
         runClient: (args, overrides) => main(args, { write, prompt, interactive, browse, nodeVersion,
           authOptions, env, locale, progress, inspection, coordinated: true, clientEnvironment, platform, ...overrides }) })));
@@ -339,7 +370,7 @@ export async function main(argv, {
     const dispatch = await dispatchClient(options.argv, { write, prompt, interactive, browse: launchBrowser,
       nodeVersion, supportedNode, SetupError, validEndpoint, t, endpointOverride, dailyCap:options.dailyCap,
       captureExec:options.captureExec, verbose, authOptions, signal, pairingConsent,
-      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform });
+      identityPlan, endpointChoice, expectedCodex, hostsStopped, coordinated, claudeDeclined, progress, inspection, clientEnvironment, platform, toolsOnly });
     if (dispatch.handled) return await finishCloud(Math.max(localStatusCode, dispatch.code));
     argv = dispatch.argv;
     const [action, ...flags] = argv;
@@ -458,6 +489,7 @@ export async function main(argv, {
     }
     if (!entries.every(entry => entry.enabled === true)) {
       write(t('plugin_disabled'));
+      progress.claudeDisabled = true;
       return 0;
     }
     const config = await configuration(run);
@@ -521,7 +553,13 @@ export async function main(argv, {
       write(t('legacy_pending'));
       write(t('legacy_remove_command'));
     }
-    if (!coordinated) write(t('claude_restart'));
+    const { turnOnPluginUpdates } = await import('./plugin-auto-update.mjs');
+    const updates = await turnOnPluginUpdates(clientEnvironment ?? env, { platform, signal });
+    if (updates) write(t('plugin_updates_' + updates));
+    if (!coordinated) {
+      write(t('claude_restart'));
+      progress.firstMessage = { write, t, since: Date.now() };
+    }
     return await finishCloud(0);
   } catch (error) {
     // Unexpected exceptions may embed secret-bearing child data: do not log them.

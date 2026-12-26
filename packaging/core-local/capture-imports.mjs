@@ -45,6 +45,13 @@ export const captureImports = {
     ]
   },
   "integrations/client/hosted-schemas.mjs": {},
+  "integrations/client/own-group.mjs": {
+    "builtins": {
+      "fs": "lstatSync readFileSync"
+    },
+    "process": ["geteuid", "getuid", "platform"],
+    "globals": ["Buffer"]
+  },
   "integrations/client/private-state.mjs": {
     "builtins": {
       "fs": "closeSync constants fstatSync lstatSync openSync readFileSync readdirSync realpathSync",
@@ -93,21 +100,7 @@ export const captureImports = {
       "Buffer"
     ]
   },
-  "integrations/client/raw/local-source-open.mjs": {
-    "builtins": {
-      "fs": "constants",
-      "fs/promises": "lstat open",
-      "path": "isAbsolute normalize",
-      "async_hooks": "AsyncLocalStorage"
-    },
-    "process": [
-      "getuid",
-      "platform"
-    ],
-    "globals": [
-      "Boolean"
-    ]
-  },
+  "integrations/client/raw/local-source-open.mjs": {},
   "integrations/client/raw/message.mjs": {
     "builtins": {
       "crypto": "createHmac"
@@ -162,6 +155,16 @@ export const captureImports = {
       "Boolean"
     ]
   },
+  "integrations/codex/running-host-darwin.mjs": {
+    "builtins": {
+      "child_process": "execFile",
+      "fs/promises": "stat",
+      "path": "basename"
+    },
+    "globals": [
+      "Boolean"
+    ]
+  },
   "integrations/codex/schema-evidence.mjs": {
     "builtins": {
       "child_process": "spawn",
@@ -186,7 +189,7 @@ export const captureImports = {
   "integrations/codex/source.mjs": {
     "builtins": {
       "fs": "constants",
-      "fs/promises": "open",
+      "fs/promises": "lstat open",
       "path": "isAbsolute normalize",
       "async_hooks": "AsyncLocalStorage"
     },
@@ -195,8 +198,15 @@ export const captureImports = {
       "platform"
     ],
     "globals": [
+      "Boolean",
       "Buffer"
     ]
+  },
+  "integrations/codex/unclear-runs.mjs": {
+    "builtins": {
+      "crypto": "createHash",
+      "path": "join"
+    }
   },
   "packaging/core-local/capture-binding.mjs": {
     "builtins": {

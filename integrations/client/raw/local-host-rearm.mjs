@@ -222,7 +222,7 @@ export async function lazyRearm(profile,config,context,operation) {
         }
         async function prove(action) {
           const root = await checkedPath(profile.stateRoot,{ directory:true });
-          if (String(root.dev) !== action.rootDevice || String(root.ino) !== action.rootInode) rearmFail('rearm_invalid');
+          if (String(root.ino) !== action.rootInode) rearmFail('rearm_invalid');
           let freshSource;
           try {
             freshSource = await openWorkerSource(context,operation,bytes);
@@ -369,7 +369,7 @@ export async function executeRearm(profilePath,value,operation,deps = {},statusC
           adopted.authorityCommitment !== action.authorityCommitment) rearmFail('rearm_invalid');
         validateCursor(action.replacementCursor,adopted,config.authority.client);
         const root = await checkedPath(profile.stateRoot,{ directory:true });
-        if (String(root.dev) !== action.rootDevice || String(root.ino) !== action.rootInode) rearmFail('rearm_invalid');
+        if (String(root.ino) !== action.rootInode) rearmFail('rearm_invalid');
         const prove = async () => {
           operation.check(); if (!same(await readRearmAuthority(config),record.transition.authority)) rearmFail('authority_changed');
           let freshSource;

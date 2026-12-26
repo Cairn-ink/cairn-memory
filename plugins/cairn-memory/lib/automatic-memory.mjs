@@ -21,7 +21,7 @@
 // ran here with a token.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
 const ON = /^(?:1|true|yes|on)$/i;
@@ -36,6 +36,7 @@ const migratedRecord = (root) => join(root, "automatic-memory-migrated");
 const pendingRecord = (root) => join(root, "automatic-memory-pending");
 const offMarker = (root) => join(root, "automatic-memory-off");
 const reminderRecord = (root) => join(root, "automatic-memory-reminder");
+const oldNodeRecord = (root) => join(root, "automatic-memory-old-node");
 
 export function automaticMemoryEnabled(env = process.env) {
   return ON.test(env.CLAUDE_PLUGIN_OPTION_AUTOMATIC_MEMORY ?? "false");
@@ -169,6 +170,13 @@ const NOTICES = {
       "在終端機跑一次 npx @cairn-ink/memory setup，再重開 Claude Code，就會開始。",
   },
 };
+const OLD_NODE = {
+  en: "Cairn cannot save this conversation: Claude Code starts it with Node.js {version}, which is too old. " +
+    "Make Node.js 22.16 or later the default on this computer (with nvm: nvm alias default node), " +
+    "then restart Claude Code from a new terminal.",
+  zh: "Cairn 存不了現在的對話：Claude Code 用來啟動它的 Node.js 是 {version}，太舊了。" +
+    "把這台電腦預設的 Node.js 換成 22.16 以上（用 nvm 的話，打 nvm alias default node），再從新的終端機重開 Claude Code。",
+};
 // The setup command chooses its language the same way.
 const language = (env) => /^zh/i.test(env.LC_ALL || env.LC_MESSAGES || env.LANG ||
   Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en";
@@ -179,6 +187,49 @@ export const startedByProgram = (env) => /^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT
 // The hook that says the line below. The terminal shows what a session start
 // says. The editor's panel does not, but it shows what a prompt's hook says.
 export const noticeAction = (env) => ["", "cli"].includes(env.CLAUDE_CODE_ENTRYPOINT ?? "") ? "start-boundary" : "recall";
+
+// Saving and looking up need both. Node.js has them since 18.17 and 20.3. Without them each save and each lookup
+// fails, and nobody sees why. Setup refuses such a version, but a version manager can load a new Node.js for one
+// terminal and leave an old one as the default, which is what starts the plugin.
+const nodeIsOld = () => typeof fetch !== "function" || typeof AbortSignal.any !== "function";
+
+// Runs before anybody has looked at the folder. So only an empty directory counts as the record, and whatever
+// else stands under its name is left alone.
+function oldNodeSince(root) {
+  try {
+    const record = oldNodeRecord(root), info = lstatSync(record);
+    return info.isDirectory() && readdirSync(record).length === 0 ? info.mtimeMs : undefined;
+  } catch { return undefined; }
+}
+
+// The line about it, at most once a day, and `told` for after it is written: a hook that is stopped before that
+// leaves the line to the next one. The record also tells status, which Claude runs with Bash, where another
+// Node.js can be the default. The first session or prompt with a newer one removes it.
+export function oldNodeNotice(env = process.env, { now = Date.now() } = {}) {
+  const root = dataRoot(env);
+  if (!root) return undefined;
+  try {
+    const last = oldNodeSince(root), forget = () => { if (last !== undefined) rmdirSync(oldNodeRecord(root)); };
+    if (!nodeIsOld() || !automaticMemoryEnabled(env)) {
+      forget();
+      return undefined;
+    }
+    if (env.CAIRN_MEMORY_CAPTURE === "off" || startedByProgram(env) || env.CLAUDE_CODE_REMOTE === "true") return undefined;
+    if (last !== undefined && Math.abs(now - last) < REMIND_EVERY_MS) return undefined;
+    return { line: OLD_NODE[language(env)].replace("{version}", process.versions.node), told() {
+      try {
+        forget();
+        mkdirSync(oldNodeRecord(root), { recursive: true, mode: 0o700 });
+      } catch { /* It is said again. */ }
+    } };
+  } catch {
+    return undefined;
+  }
+}
+
+export const oldNodeNote = (root) => root && isAbsolute(root) && oldNodeSince(root) !== undefined
+  ? "; nothing is saved or found, because Claude Code starts Cairn with an old Node.js (make 22.16 or later the default, " +
+    "then restart Claude Code from a new terminal)" : "";
 
 // The line for a session start that has no token, so that automatic memory
 // never stops without a word: at the first such start, then at most once a day.

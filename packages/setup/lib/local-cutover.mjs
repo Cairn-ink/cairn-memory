@@ -23,18 +23,22 @@ const quiescence = Object.freeze({ admissionsClosed: true, writersStopped: true,
 const rejectedLegacyContents = error =>
   error.code === 'cutover_legacy_content_unrepresentable' || error.key === 'cutover_timeless_raw';
 
-function sourceIdentity(path) {
+// A disk can get another device number when the computer starts again, so a new
+// record leaves it out. Records of earlier versions hold it.
+function sourceIdentity(path, recorded) {
   const file = entry(path);
   if (!file) throw refuse('legacy_backup_stale');
-  const fields = [file.dev, file.ino, file.size, file.ctimeNs, file.mtimeNs];
-  return createHash('sha256').update(fields.join(':')).digest('hex');
+  const fields = [file.ino, file.size, file.ctimeNs, file.mtimeNs];
+  const [current, earlier] = [fields, [file.dev, ...fields]].map(value =>
+    createHash('sha256').update(value.join(':')).digest('hex'));
+  return recorded === earlier ? earlier : current;
 }
 
 async function reattestSource(input, cutover, assertLease) {
   const { byteDigest, verifyLegacyBackupAgainstSource } = await cutoverImport('backup');
   const proof = verifyLegacyBackupAgainstSource(input);
   const result = { logicalDigest: proof.logicalDigest, byteDigest: proof.byteDigest,
-    sourceDigest: byteDigest(input.path), sourceIdentity: sourceIdentity(input.path) };
+    sourceDigest: byteDigest(input.path), sourceIdentity: sourceIdentity(input.path, cutover.backup?.sourceIdentity) };
   await assertLease();
   if (cutover.backup && Object.keys(result).some(key => cutover.backup[key] !== result[key])) throw refuse('legacy_backup_stale');
   return result;
