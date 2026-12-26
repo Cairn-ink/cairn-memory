@@ -12,9 +12,21 @@ The main risk in automatic memory is not bad retrieval. It is silently collectin
 
 ## Data flow
 
-After explicit installation, automatic capture and content-free telemetry default on. The plugin reads only the newly appended range of a Claude Code transcript. It selects textual blocks whose top-level role is `user` or `assistant`, redacts likely credentials, batches at most 24 messages, and sends them to the configured service.
+Automatic memory is off until you turn it on (if you used it before plugin 0.3.13, the update keeps it on). While it is on, content-free telemetry is on too unless you turn it off, and the plugin saves only from the newly appended range of a Claude Code transcript. To find the end of Claude's answer it also looks at the last part of that file on your computer: at most 1 MiB, and whatever was added after Claude Code asked for the save. It selects textual blocks whose top-level role is `user` or `assistant`, redacts likely credentials, batches at most 24 messages, and sends them to the configured service.
 
-From plugin 0.1.1, a user-role record is not sent if any of these apply: Claude Code marks it as meta (local-command caveats, image-source notes); it is a compaction summary; it carries a tool result (the whole record is skipped); or its text starts with a Claude Code wrapper (slash-command and local-command output, bash-mode input and output, system reminders, prompt-submit hook output, task notifications). The wrapper check is skipped for a record Claude Code marks as a submitted prompt (`promptSource`), so such a prompt is sent whatever it starts with. This holds for every request 0.1.1 makes, including retries of a capture window 0.1.0 had queued before the upgrade. It does not remove anything 0.1.0 already delivered, and a request 0.1.0 had already sent may still complete. Ordinary assistant text, including quotes from excluded records, remains eligible except for the plugin's own skill turns below. Only the recognized record shapes and wrappers are filtered; see [limitations](limitations.md#claude-plugin-011-filter-rests-on-narrow-evidence).
+From plugin 0.1.1, a user-role record is not sent if any of these apply: Claude Code marks it as meta (local-command caveats, image-source notes); it is a compaction summary; it carries a tool result (the whole record is skipped, except the answers described below); or its text starts with a Claude Code wrapper (slash-command and local-command output, bash-mode input and output, system reminders, prompt-submit hook output, task notifications). The wrapper check is skipped for a record Claude Code marks as a submitted prompt (`promptSource`), so such a prompt is sent whatever it starts with. This holds for every request 0.1.1 makes, including retries of a capture window 0.1.0 had queued before the upgrade. It does not remove anything 0.1.0 already delivered, and a request 0.1.0 had already sent may still complete. Ordinary assistant text, including quotes from excluded records, remains eligible except for the plugin's own skill turns below. Only the recognized record shapes and wrappers are filtered; see [limitations](limitations.md#claude-plugin-011-filter-rests-on-narrow-evidence).
+
+From plugin 0.3.15, what you say to Claude while a turn is running is sent too, with a mark that says so:
+
+- text that you type while Claude is working;
+- your answer to a menu (the `AskUserQuestion` tool): the question as Claude's words, and as yours the names of the options you chose and what you typed. The descriptions, the previews and the options you did not choose are not sent;
+- your answer to a plan: the plan as Claude's words, and as yours "Approved." or "Not approved." (in Chinese for a Chinese plan) with what you typed. A plan you sent back without a word is not sent.
+
+Nothing else of a tool call or its result is sent. A menu or plan is sent only when Claude Code's own record says that you answered it. An answer that a settings hook or a subagent gave, and a record in a format the plugin does not know, are left out. The question and the answer go together or not at all. Credentials are masked in every part and once more in the joined text. What a subagent writes is not sent. A save that an earlier released version had already begun is finished as it was.
+
+Also from 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not sent. Claude Code writes into every record what started it, so when a person and a program use the same conversation, only the person's turns are sent.
+
+Also from 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not sent: your message, the answer and everything in between, also when the call fails. When you sent several messages while Claude was still answering and they began this turn together, those before the last one are still sent. What was sent before that call stays; see [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).
 
 Cairn Memory's own skill turns (`status`, `pause`, `resume`, and future skills in
 the same plugin namespace) are withheld from invocation through the next submitted
@@ -22,7 +34,8 @@ user prompt. The parser recognizes command XML, the `Skill` tool's qualified
 name, and meta skill expansion headers identifying a direct skill directory
 inside the exact loaded plugin root (including marketplace/plugin/version for
 installed cache paths). A project directory or marketplace named `cairn-memory`
-does not establish ownership.
+does not establish ownership. What you type, choose or approve during such a turn
+is withheld with it.
 Meta records and tool results do not end the turn. A plain user record also ends
 it on older hosts without `promptSource`. The cursor retains only a boolean so
 later capture hooks still withhold continued answers. Whole single-line assistant
@@ -36,7 +49,8 @@ redaction and truncation to at most 4,000 UTF-16 units without splitting Unicode
 code points (also within the public schema's 4,000-character limit). Redaction runs
 before truncation so a credential crossing that boundary is not partially sent.
 Empty queries are skipped. Neither path can guarantee detection of every secret.
-Tool blocks are excluded from capture, but ordinary conversation can include
+Tool blocks are excluded from capture, except menus and plans as described above,
+but ordinary conversation can include
 pasted files, terminal output, paths, and repository names.
 
 The service may retain durable Memory text and bounded redacted Source Receipts.
@@ -53,7 +67,8 @@ the plan requires all copy to merge before the production flag, including dogfoo
 Cloud raw text is encrypted per user through the host port; operators holding
 both database and master key can decrypt it. This is not end-to-end encryption.
 Local raw text stays in the person's database. Only selected user/assistant text
-is archived; tool calls/output/file reads stay excluded, and redaction cannot
+is archived, with your answers to menus and plans as described above; other tool
+calls, output and file reads stay excluded, and redaction cannot
 detect every secret. Bounded extraction may still send conversation text to the
 configured model provider. Stored raw is not a new recall/search input or a
 read-triggered model call. Explicit re-extraction ships later in RL-9, uses model
@@ -253,9 +268,12 @@ An explicitly paired plugin uses the recorded durable shared root:
   and a new one makes every Codex session start again at its next hook;
 - `sessions/*.json`: byte cursors, pending retry bounds, generation, incomplete-line discard state,
   and an optional `ownSkillTurn: true` boolean (no command or response content),
-  keyed by a hash of the Claude session id. On native Windows also the website pause
-  generation and target, and from plugin 0.3.14 `hostedAccount`, a scrypt hash of the
-  endpoint and token, and `startHostedGeneration` for a start that is not used yet;
+  keyed by a hash of the Claude session id. `hostedAccount` is a scrypt hash of the
+  endpoint and token (native Windows from plugin 0.3.14, every system from 0.3.15). On
+  native Windows also the website pause generation and target, and from 0.3.14
+  `startHostedGeneration` for a start that is not used yet. From 0.3.15 also
+  `windowMarked: true` and `windowBoundary: "PreCompact"`, so that a repeated save is the
+  same as the first try;
 - `hosted-pause-seen.json` (native Windows, from 0.3.14): the website pause generation
   that was last seen as active, with the same hash of the endpoint and token;
 - `capture-due/` (from 0.3.14): an empty directory for each turn that is due and not saved
@@ -379,14 +397,19 @@ uses positive entry presence, not JSON contents, to recognize retirement.
 There is no automatic key regeneration, history merge or paused backfill for a pair.
 
 Stop and PreCompact pipe only session id, transcript path, working directory,
-and a content-free control generation directly to the detached worker. The
+a content-free control generation and, from 0.3.15, the hook's name and, when they
+are known, the transcript's size, the id of the prompt and a hash of the last answer
+directly to the detached worker. The
 plugin does not write a capture queue to disk or add the handoff to the worker
 environment, and assistant text present elsewhere in the raw hook event is
 discarded before handoff. From 0.3.14 it notes on disk only that a turn is due, as
 an empty directory in `capture-due` (see the list above). A turn whose save failed is
 read again from Claude Code's own transcript: by the next save of that conversation,
 which goes on from its last position, or when a new conversation starts in the same
-project folder, and then only up to the size in that note.
+project folder, and then only up to the size in that note or, if it is later, to the end
+that the failed save had noted for itself. From 0.3.15 the plugin also looks at the lines
+that follow, on your computer only: when that turn went on to forget something in Cairn,
+what it said before is not sent any more.
 
 The API token is supplied by Claude Code plugin configuration and is not written by this plugin.
 
@@ -863,9 +886,17 @@ add or refresh these tags. From plugin 0.3.14 a new conversation (session start
 first byte: the start hook records the account hash, the hosted generation last
 seen for that account and the local generation, and the first capture uses the
 start only when all three are unchanged. A pause, another account, a resumed or
-forked conversation, an unknown source, a run that a program starts (`claude -p` or
-the Agent SDK) or an existing transcript leaves the first capture at EOF. There,
-text waiting under one account is never sent to another one. A denied observation,
+forked conversation, an unknown source or an existing transcript leaves the first
+capture at EOF. Text waiting under one account is not sent to another one, from
+0.3.15 on every system: when the saved position names another account, the conversation
+goes on from the end of its transcript. The next session start does that, the next
+prompt when the start could not, or else the next save, before it asks the network for
+anything; the turn that is just ending is then normally left out as well. This does not separate two
+windows that have the same conversation open under two accounts at the same time. The plugin sees only the token, so a new token of the
+same account counts as another account. On Linux and macOS a position from before 0.3.15,
+or one recorded while there was no token, names no account; it belongs to the account that
+uses it first. The rules for a pause stay the same: text that waited when memory was paused
+is not sent afterwards. A denied observation,
 busy capture lock, unknown byte
 boundary or insufficient recall cleanup time leaves the first capture to establish
 EOF; Stop still requires a fresh observation matching both tags. POSIX-only

@@ -1899,6 +1899,50 @@ source fidelity or installed MCP/Hermes reliability. A larger cohort requires
 a new frozen selection and resource check after the failed feasibility gate,
 not reuse of these six.
 
+## What the Claude plugin reads during a turn (0.3.15)
+
+- **It follows Claude Code's record format.** Text typed in between, menus and
+  plans were checked with Claude Code 2.1.356 in the terminal, in the VS Code
+  extension and in runs that a program starts. A menu or plan counts only when
+  the record names the person as the one who decided. Versions up to 2.1.286 do
+  not write that; there these answers are not saved. If a later version writes
+  the answers in another way, they are left out without a message until the plugin
+  is updated.
+- **The end of the answer.** Claude Code asks for the save about a quarter of a
+  second before it writes the last lines of the turn. The save waits for them, for
+  about three seconds at most. It does not wait when Claude Code does not name its
+  last answer to hooks (older versions), or when the length of the file could not be
+  read at that moment. Lines that the save did not see normally come with the next turn.
+- **Where the next turn begins.** Versions of Claude Code before 2.1.319 do not say
+  which turn a line belongs to. There, a next message that is written while the save
+  still waits can go with this save, or can end it before the answer is there.
+- **Two accounts at the same moment.** The plugin tells accounts apart by where the
+  transcript ended when the second one took over. When the same conversation is open in
+  two windows under two accounts, and the second one takes over while Claude still
+  writes an answer in the first, the rest of that answer goes to the second account
+  with its next turn. A save of the first account that comes only after that saves
+  nothing, and can cost the second account the turn that is running. A turn stays with
+  the first account when nothing could note the change: not the start, not the prompt,
+  and the save could not read the length of the file.
+- **Not saved:** what you type after a slash command, and the reason you type
+  when you refuse an ordinary action.
+- **A turn that forgets something** is recognized by Claude's call of Cairn's tool.
+  A save that read the conversation before the call still sends what it found, and what
+  was sent stays with the service: an earlier turn that named the item, for example the
+  one in which Claude asked whether to delete it, and a part of the turn when the
+  conversation was compacted in the middle of it, or when another hook made Claude go
+  on after its answer. Such a turn is still sent when you forget with a command in a
+  terminal, or when a subagent makes the call. What Claude says after it is left out
+  until you type your next message, for example when a background task ends or when you
+  run a slash command.
+- **Several messages sent while Claude still answers** begin the next turn together. When
+  Claude forgets something in that turn, only the last of them is left out with the
+  answer. The ones before it are still sent, also when one of them was the request to
+  forget. The next version leaves out all of them.
+- **A pause between a question and its answer** leaves out both.
+- **The order** follows the transcript: a menu's question stands where you
+  answered it, not where Claude asked.
+
 ## Claude plugin 0.1.1 filter rests on narrow evidence
 
 Plugin 0.1.1 stops sending user-role records that Claude Code writes itself (the

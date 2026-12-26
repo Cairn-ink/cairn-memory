@@ -168,13 +168,13 @@ Assistant turn ends
                       └─ store durable memories with Source Receipts
 ```
 
-The bundled MCP connection also exposes explicit `remember_memory`, `recall_memory`, and `forget_memory` tools. Clients without lifecycle hooks can use those tools manually; passive capture is never claimed where the host does not expose a hook.
+The bundled MCP connection also exposes explicit tools: `save_to_cairn`, `find_in_cairn`, `read_from_cairn` and `forget_in_cairn`. Clients without lifecycle hooks can use those tools manually; passive capture is never claimed where the host does not expose a hook.
 
 ## Hosted plugin privacy contract
 
-- Installation is explicit. Automatic capture begins only after installation and is on by default.
+- Installation is explicit. In a new installation automatic memory is off, and automatic capture begins only after you turn it on.
 - Only textual user and assistant message blocks are allowlisted.
-- Tool-result and tool-use blocks are excluded; the plugin does not read arbitrary project files. Ordinary user/assistant text can still contain pasted file contents, terminal output, paths, or repository names and is eligible for processing.
+- Tool-result and tool-use blocks are excluded, except the question and your answer in a menu, and a plan with your answer (from plugin 0.3.15); the plugin does not read arbitrary project files. Ordinary user/assistant text can still contain pasted file contents, terminal output, paths, or repository names and is eligible for processing.
 - Supported credential shapes are replaced with `[REDACTED]` locally in both capture text and automatic recall queries before transmission. Redaction is best-effort, not a guarantee that every secret is recognized. The hosted service redacts again as defense in depth.
 - Automatic recall sends a redacted, bounded version of the current prompt to the configured service. This occurs before capture and is a separate processing path.
 - Prompt recall sends the host conversation id when it matches the 1–200 character
@@ -185,7 +185,9 @@ The bundled MCP connection also exposes explicit `remember_memory`, `recall_memo
 - Automatically inferred memories remain personal or project-private. They cannot publish into a team or community.
 - Product telemetry is content-free, defaults on, and can be disabled. Its schema accepts only lifecycle event, client version, platform, and a random installation id.
 - Hooks fail open: Cairn outages and timeouts do not block normal Claude Code work.
-- Capture workers are detached so headless `claude -p` sessions cannot cancel them during teardown; the allowlisted handoff is piped directly to the worker and is not written to a queue file.
+- Runs that a program starts (`claude -p` or the Agent SDK) are not captured from plugin 0.3.15.
+- The turn in which Claude calls Cairn to forget, delete or correct something is not captured from plugin 0.3.15. What was sent before that call stays.
+- Capture workers are detached so the end of a session cannot cancel them; the allowlisted handoff is piped directly to the worker and is not written to a queue file.
 
 Use `/cairn-memory:pause`, `/cairn-memory:resume`, and `/cairn-memory:status` to control capture and recall.
 

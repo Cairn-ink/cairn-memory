@@ -1101,7 +1101,7 @@
   },
   {
     "path": "plugins/cairn-memory/scripts/hook.mjs",
-    "source": "import { open, readdir, readFile, stat, mkdir, rename, unlink, writeFile } from \"node:fs/promises\"",
+    "source": "import { lstat, open, readdir, readFile, stat, mkdir, rename, unlink, writeFile } from \"node:fs/promises\"",
     "reason": "Hook transcript reads and private session JSON boundaries; the PID/UUID temporary JSON is under the session state directory, never a database file."
   },
   {
@@ -2251,8 +2251,8 @@
   },
   {
     "path": "plugins/cairn-memory/scripts/hook.mjs",
-    "source": "import { existsSync, mkdirSync, rmSync } from \"node:fs\"",
-    "reason": "Creates, checks and removes the empty automatic-memory-off marker directory under the plugin data directory; no call opens a file, returns a file descriptor or takes a database path."
+    "source": "import { constants, existsSync, mkdirSync, rmSync } from \"node:fs\"",
+    "reason": "Creates, checks and removes the empty automatic-memory-off marker directory under the plugin data directory, and names the flags for opening that directory; no call opens a file, returns a file descriptor or takes a database path."
   },
   {
     "path": "plugins/cairn-memory/lib/automatic-memory.mjs",
@@ -2268,5 +2268,30 @@
     "path": "plugins/cairn-memory/lib/capture-due.mjs",
     "source": "import { mkdir, readdir, rmdir, stat } from \"node:fs/promises\"",
     "reason": "Creates, lists, dates and removes the empty record directories of due turns under the plugin data directory, and reads the size of the conversation file; no call opens a file, returns a file descriptor or takes a database path."
+  },
+  {
+    "path": "plugins/cairn-memory/scripts/hook.mjs",
+    "source": ": await open(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW).catch(() => undefined);",
+    "reason": "Opens only the plugin's data directory itself, to take the group's write permission away from exactly that directory; O_DIRECTORY refuses every file, so no database can be opened."
+  },
+  {
+    "path": "plugins/cairn-memory/scripts/hook.mjs",
+    "source": "const file = await open(written, \"wx\", 0o600);",
+    "reason": "Exclusive new temporary file with a random UUID in its name for the begin-again mark, renamed afterwards; it can never open an existing file."
+  },
+  {
+    "path": "plugins/cairn-memory/scripts/hook.mjs",
+    "source": "try { await file.writeFile(mark); await file.sync(); } finally { await file.close(); }",
+    "reason": "Writes one random UUID into the new temporary file for the begin-again mark; never a database file."
+  },
+  {
+    "path": "plugins/cairn-memory/scripts/hook.mjs",
+    "source": "kept = await ours() && await readFile(begins, \"utf8\") === mark;",
+    "reason": "Reads the small begin-again mark hosted-pause-rotation.json back, to see that it is the one just written; never a database file."
+  },
+  {
+    "path": "plugins/cairn-memory/lib/refused-folder.mjs",
+    "source": "import { lstat, readdir } from \"node:fs/promises\"",
+    "reason": "Looks at the owner and kind of the entries in the plugin's data directory for the status command; no call opens a file."
   }
 ]

@@ -32,22 +32,29 @@ const make = async (root, directory, name) => {
 export const dueSession = (sessionId) => shortHash(sessionId);
 export const dueAuthority = (generation, account) => shortHash(JSON.stringify([generation, account]));
 
-/** Records that everything now in the transcript is due. Returns its size. */
-export async function markDue(root, event, authority) {
-  const { size } = await stat(event.transcript_path);
-  if (size > 0) await make(root, dueDirectory, `${dueSession(event.session_id)}.${size}.${authority}`);
-  return size;
+/** How long a transcript is now, or undefined. */
+export const transcriptSize = (event) => stat(event.transcript_path).then(({ size }) => size, () => undefined);
+
+/** Records that the transcript is due up to `end`, by default all of it. Returns that end. */
+export async function markDue(root, event, authority, end) {
+  end ??= (await stat(event.transcript_path)).size;
+  if (end > 0) await make(root, dueDirectory, `${dueSession(event.session_id)}.${end}.${authority}`);
+  return end;
 }
 
-/** Everything due up to `end` was saved, or was refused for good. */
-export async function settleDue(root, session, end) {
+/**
+ * Everything due up to `end` was saved, or was refused for good. What is owed under
+ * another authority stays: a late save of one account settles nothing for another.
+ */
+export async function settleDue(root, session, end, authority) {
   for (const name of await names(root, dueDirectory)) {
     const due = DUE.exec(name);
-    if (due?.[1] === session && Number(due[2]) <= end) await rmdir(join(dueDirectory(root), name)).catch(() => {});
+    if (due?.[1] === session && Number(due[2]) <= end && [undefined, due[3]].includes(authority))
+      await rmdir(join(dueDirectory(root), name)).catch(() => {});
   }
 }
 
-/** The latest due record of each session, newest first. */
+/** The latest due record of each session under each authority, newest first. */
 export async function dueSaves(root, now = Date.now()) {
   const latest = new Map();
   for (const name of await names(root, dueDirectory)) {
@@ -57,8 +64,8 @@ export async function dueSaves(root, now = Date.now()) {
     const at = await stat(path).then((info) => info.mtimeMs, () => undefined);
     if (at === undefined) continue; // Settled meanwhile.
     if (now - at > DUE_DAYS * DAY_MS) { await rmdir(path).catch(() => {}); continue; }
-    const [, session, size, authority] = due, end = Number(size);
-    if (!(latest.get(session)?.end >= end)) latest.set(session, { session, end, authority, at });
+    const [, session, size, authority] = due, end = Number(size), key = session + authority;
+    if (!(latest.get(key)?.end >= end)) latest.set(key, { session, end, authority, at });
   }
   return [...latest.values()].sort((a, b) => b.at - a.at);
 }

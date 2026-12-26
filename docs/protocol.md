@@ -549,20 +549,39 @@ Capture clients may supply these optional time and window fields:
   group starts at the frozen range's offset; subsequent groups start at their
   first batch's record offset. All groups inherit the range's `initial` value.
   Frozen retries preserve IDs, numbering and `initial` even if the file grows.
+- A user message's `during_turn` says that the person said it while a turn was
+  running: `interjection` (typed in between), `choice` (the answer to a menu) or
+  `plan` (the answer to a plan). The message that opened the turn has no mark. The
+  question and the plan come just before the answer, as assistant messages without
+  a mark.
+- `window.marked: true` says that the client sets those marks. It is on every
+  request of such a client, also when nothing in it is marked. The one exception is
+  a request that repeats a save which an earlier version of the client began. In a
+  window without it, a user message can be either.
+- `boundary: "PreCompact"` on a window's last request says that the save was made
+  before a compaction, in the middle of a turn. `window.final: true` then ends the
+  save and not the turn.
 
 Claude sets `initial` when the range began without a cursor or a SessionStart
 byte boundary, including when only a first-prompt time was available. A synchronous
 local SessionStart handler records EOF under one nonblocking capture-lock attempt,
 with a two-second host timeout; telemetry remains asynchronous. An existing cursor
-or start boundary returns without acquiring the lock. An existing empty file
+or start boundary of the same account returns without acquiring the lock. An existing empty file
 starts at zero, while a missing transcript leaves the boundary unknown. A prompt
 marker or any earlier capture attempt prevents a late start from claiming EOF.
+On Linux and macOS, when nothing, or only an account, is recorded for the session and the
+local generation is no longer the first one, the first prompt's hook can write that
+record instead, under the same lock and the same checks; its prompt is not in the
+transcript yet. It waits at most 250 ms for the lock, after recall, and does not begin
+later than 3.25 seconds after the hook started. For an existing file it also
+records a time, five seconds before the hook began its work: a leading copied prefix
+older than that is left out, as it is after a start that found no transcript.
 Even an empty capture persists `captureSeen`, without creating a trusted byte
 boundary, so subsequently flushed bytes remain eligible for `initial: true`.
 
 A first-prompt marker can exclude only a leading dated prefix strictly older than
-`firstPromptAt - 10 minutes`. It is published after recall's fetch or decision,
-using one nonblocking capture-lock attempt, and only before any capture has run.
+`firstPromptAt - 10 minutes`. It is published after recall's fetch or decision, if
+the capture lock is free within 250 ms, and only before any capture has run.
 A later recall cannot supply a skipping marker for an earlier capture. Records
 inside that margin are sent with their own times and `initial: true`; server
 copied-history classification remains necessary. Marker and cursor writes cannot
@@ -582,7 +601,9 @@ control output lines are also withheld. Its local capture cursor retains
 an `ownSkillTurn: true` boolean for continued answers alongside session boundary
 and frozen-window metadata; these cursor fields are not wire fields.
 The parser still keeps every record the 0.1.0 text parser emitted when computing
-24-record batch boundaries and `event_id`. Only the withheld subset is removed
+24-record batch boundaries and `event_id`. From plugin 0.3.15, what the person says
+during a turn counts too, at its place in the transcript; a window that an earlier
+version froze is finished without it. Only the withheld subset is removed
 from `messages`; an entirely withheld batch needs no request. A frozen retry
 retains both its original byte bounds and its starting skill-turn state. See
 [Privacy](privacy.md#data-flow) for marker rules and limitations.
