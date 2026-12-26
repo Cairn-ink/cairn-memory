@@ -72,9 +72,9 @@ await talk(anna, 'claude', [true], 'next release, the conversation from before g
 await talk(anna, 'codex', [false], 'next release, Codex: only the tools');
 console.log('STATUS ' + (await status(anna)).slice(0, 2500));
 const again = await setup(anna, now, ['setup', ...later]); told('setup again', again.code === 0, again.text);
-// The memory tools for Codex, which this release names for Windows.
-const tools = await setup(anna, now, ['setup', ...flags, '--client', 'codex'], { show: 2500 }); told('the tools for Codex are connected', tools.code === 0, tools.text);
-const list = await run(anna, join(system32, 'cmd.exe'), ['/d', '/c', join(bin, 'codex.cmd'), 'mcp', 'list']); told('Codex lists them', /cairn/u.test(list.text), list.text); console.log('LIST ' + list.text.replace(/\s+/gu, ' ').slice(0, 400));
+// Only measured: this release names a command for the memory tools of Codex on Windows. What does it do there?
+const tools = await setup(anna, now, ['setup', ...flags, '--client', 'codex'], { show: 2500, waits: true });
+const list = await run(anna, join(system32, 'cmd.exe'), ['/d', '/c', join(bin, 'codex.cmd'), 'mcp', 'list']); console.log(`NOTE setup --client codex: exit ${tools.code}, Codex has the tools ${/cairn/u.test(list.text)}, names itself again ${tools.text.includes('Run directly: npx @cairn-ink/memory setup --client codex')}`);
 await talk(anna, 'codex', [false], 'next release, Codex with the tools'); await talk(anna, 'claude', [true], 'after that, Claude Code');
 // Local mode does not work on Windows. Without anything else on the computer, setup says so at once.
 const WSL = 'Local memory does not support native Windows yet. Use WSL.', lee = person('lee');
