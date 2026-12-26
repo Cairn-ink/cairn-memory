@@ -84,6 +84,10 @@ export function selectPostgresCorrectionHistory(selection) {
   return `SELECT r.*, ${HISTORY_COLUMNS} FROM (${selection}) r ${HISTORY_JOINS}`;
 }
 
+/** Whether a row of `raw_messages`, whose owner is the first parameter of the query, has a correction. @param {string} row */
+export const hasPostgresCorrection = row => ["core_raw_corrections", "core_raw_applied_text"].map(table =>
+  `EXISTS (SELECT 1 FROM ${table} WHERE ${table}.user_id = $1 AND ${table}.raw_id = ${row}.id)`).join(" OR ");
+
 /** @param {RawWithCorrections} row @param {RawCorrectionAddress} address */
 export async function decodePostgresCorrectionHistory({ id, content, steps, applied, applied_version, original_digests }, address) {
   if (id === null) return null;

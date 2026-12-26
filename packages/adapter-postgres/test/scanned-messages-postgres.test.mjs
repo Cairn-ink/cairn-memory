@@ -11,6 +11,16 @@ import { migrationDatabase, migrationDbTest } from "./migration-database.mjs";
 
 const texts = ["The spare key hangs behind the blue lamp in the garage.", "The harbour office moves to the third floor in May.",
   "備用鑰匙掛在車庫藍色檯燈後面。", "The ferry to the island leaves at seven on Sundays."];
+/** Corrects a message: `after` takes the place of `wrong` in `content`. The message itself and its capture keep their words. */
+async function correct(query, session, id, rawId, content, wrong, after) {
+  const hash = text => createHash("sha256").update(text).digest("hex"), at = content.indexOf(wrong), end = at + wrong.length;
+  const applied = content.slice(0, at) + after + content.slice(end);
+  await query(`INSERT INTO core_raw_corrections (user_id, correction_id, group_id, client, session_id, message_id, raw_id, raw_digest, start_utf16, end_utf16,
+    after_text, created_at_ms, state, version) VALUES ($1, $2, $3, $4, $5, $6, $1 || $7, $8, $9, $10, $11, 1, 'active', 1)`,
+  randomUUID(), randomUUID(), client, session, id, rawId, hash(content), at, end, after);
+  await query(`INSERT INTO core_raw_applied_text (user_id, raw_id, client, session_id, message_id, applied_text, applied_hash, version)
+    VALUES ($1, $1 || $2, $3, $4, $5, $6, $7, 1)`, rawId, client, session, id, applied, hash(applied));
+}
 const client = "fixture", plain = i => `Tuesday ${i} we plan the summer party.\nNobody has to bring a laptop, and lunch is at noon.`;
 
 /** A source that counts the originals and the captures whose words are read. */
@@ -97,6 +107,8 @@ test("what is written or changed between two forgets is read again", { ...migrat
     if (i === 1) {
       await query("UPDATE raw_messages SET content = $2 WHERE user_id = $1 AND message_id = 'plain-7'", `Changed. ${texts[1]}`);
       await query("UPDATE raw_messages SET content = $2 WHERE user_id = $1 AND message_id = 'plain-8'", texts[3]);
+      await query("UPDATE raw_messages SET content = $2 WHERE user_id = $1 AND message_id = 'plain-9'", `${texts[2]} password=[REDACTED]`);
+      await correct(query, "session-4", "plain-10", "plain-10", plain(10), "a laptop", texts[3]);
     }
     if (i === 2) {
       await say("late", "late", `By the way: ${texts[2]}`);
@@ -106,15 +118,17 @@ test("what is written or changed between two forgets is read again", { ...migrat
   const before = await forgetAll(t, database, { between }), after = await forgetAll(t, database, { between, together: true });
   assert.deepEqual(after.left, before.left);
   const ids = after.left.messages.map(({ message_id: id }) => id);
-  for (const id of ["plain-7", "plain-8", "late"]) assert.ok(!ids.includes(id), id);
+  for (const id of ["plain-7", "plain-8", "plain-9", "plain-10", "late"]) assert.ok(!ids.includes(id), id);
   assert.deepEqual(after.left.captures.find(({ session_id: id }) => id === "late").raw_request.messages.map(({ content }) => content), ["", "", plain("late")]);
 });
 
 test("a message that goes for another reason than its words is read by every forget", { ...migrationDbTest, timeout: 240_000 }, async t => {
   const database = await migrationDatabase(t), proofs = createCaptureProofs("fixture");
-  // The words of the memories are in none of these messages.
+  // The words of the memories are in none of these messages, except in the last one.
   const agreed = "Yes, the way you put it, with 橘子 on the sign.", repeated = "Ask Marta about her ladder before the weekend, please.";
-  const typo = "It hangs behind the lammp, I think, or it did when I was there.", ids = ["agreed", "asked", "again", "corrected"];
+  const typo = "It hangs behind the lammp, I think, or it did when I was there.", ids = ["agreed", "asked", "again", "corrected", "both"];
+  // The second and the third memory cite this one, so it is gone when the third one is forgotten.
+  const both = `${texts[1]} ${texts[2]}`;
   const seed = async ({ scope, say, capture, query }) => {
     // The IDs of memories are unique in the whole database, and the account before this one had the same ones.
     await database.pool.query("DELETE FROM memories");
@@ -123,23 +137,17 @@ test("a message that goes for another reason than its words is read by every for
         VALUES ($1, $2, $3, 'fact', $2, array_fill(0.5, ARRAY[1536])::vector, 'fixture', 'plugin')`, `memory-${i}`, i === 3 ? "Marta has a ladder." : text);
     }
     // The third memory cites a message that another conversation of the same tool has too, and the last one a message that was said again.
-    for (const [session, id, content] of [["talk", "agreed", agreed], ["branch", "agreed", agreed], ["talk", "asked", repeated], ["later", "again", repeated], ["fixed", "corrected", typo]]) {
+    for (const [session, id, content] of [["talk", "agreed", agreed], ["branch", "agreed", agreed], ["talk", "asked", repeated], ["later", "again", repeated], ["fixed", "corrected", typo], ["talk", "both", both], ["branched", "both", both]]) {
       await query(`INSERT INTO raw_messages (user_id, id, client, session_id, message_id, role, content) VALUES ($1, $1 || $2 || $3, $5, $2, $3, 'user', $4)`, session, id, content, client);
       await capture(session === "talk" ? `talk-${id}` : session, [{ id, content }]);
       const [{ message_mac, content_mac }] = await proofs({ scope, client }, [{ id, content }]);
       await query("INSERT INTO capture_raw_lineage (user_id, client, session_id, message_mac, content_mac) VALUES ($1, $2, $3, $4, $5)", client, session, message_mac, content_mac);
     }
-    for (const [memory, id] of [["memory-2", "agreed"], ["memory-3", "asked"]]) {
+    for (const [memory, id] of [["memory-2", "agreed"], ["memory-3", "asked"], ["memory-1", "both"], ["memory-2", "both"]]) {
       await query("INSERT INTO core_memory_receipts (user_id, memory_id, client, session_id, message_id, role) VALUES ($1, $2, $3, 'talk', $4, 'user')", memory, client, id);
     }
     // Somebody corrected a message, so that it says the second text. Its capture has the first words.
-    const digest = createHash("sha256").update(typo).digest("hex"), at = typo.indexOf("lammp");
-    const applied = typo.slice(0, at) + texts[1] + typo.slice(at + 5);
-    await query(`INSERT INTO core_raw_corrections (user_id, correction_id, group_id, client, session_id, message_id, raw_id, raw_digest, start_utf16, end_utf16,
-      after_text, created_at_ms, state, version) VALUES ($1, $2, $3, $4, 'fixed', 'corrected', $1 || 'fixedcorrected', $5, $6, $7, $8, 1, 'active', 1)`,
-    randomUUID(), randomUUID(), client, digest, at, at + 5, texts[1]);
-    await query(`INSERT INTO core_raw_applied_text (user_id, raw_id, client, session_id, message_id, applied_text, applied_hash, version)
-      VALUES ($1, $1 || 'fixedcorrected', $2, 'fixed', 'corrected', $3, $4, 1)`, client, applied, createHash("sha256").update(applied).digest("hex"));
+    await correct(query, "fixed", "corrected", "fixedcorrected", typo, "lammp", texts[1]);
   };
   const before = await forgetAll(t, database, { seed, siblings: true }), after = await forgetAll(t, database, { seed, siblings: true, together: true });
   assert.deepEqual(after.left, before.left);
@@ -148,7 +156,7 @@ test("a message that goes for another reason than its words is read by every for
   const left = before.left.messages.filter(({ message_id: id }) => ids.includes(id)).map(({ session_id: session, message_id: id }) => `${session} ${id}`);
   assert.deepEqual(left, ["talk agreed"]);
   const words = Object.fromEntries(before.left.captures.map(({ session_id: session, raw_request }) => [session, raw_request.messages[0].content]));
-  assert.deepEqual([words.branch, words.later, words.fixed], ["", "", ""]);
+  assert.deepEqual([words.branch, words.later, words.fixed, words["talk-both"], words.branched], ["", "", "", "", ""]);
 });
 
 test("a scan goes on after a page of messages that it knows", { ...migrationDbTest, timeout: 240_000 }, async t => {

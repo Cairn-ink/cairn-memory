@@ -12,7 +12,7 @@ import { HOSTED_FINGERPRINT_LABELS } from "./fingerprint-labels.mjs";
 import { namespaceKey } from "./memory-input.mjs";
 import { readVisibilityFacts } from "./memory-visibility.mjs";
 import { copiesOfSources } from "./message-copies.mjs";
-import { deleteRawCorrections, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
+import { deleteRawCorrections, hasPostgresCorrection, selectPostgresCorrectionHistory } from "./raw-corrections.mjs";
 import { conversationSessions, isSavedDocument, savedDocumentSql } from "./raw-session.mjs";
 import { createRawScanFingerprints, createUnrelatedCheck, messageNumbers, verifyForgetGrams } from "./raw-text-fingerprints.mjs";
 import { createRawFactVerdict } from "./raw-visibility.mjs";
@@ -575,14 +575,15 @@ async function scanRawText(query, scope, {
   if (scope.namespace !== null) return { rawDeleted, denied, documents };
   for (;;) {
     const { rows } = await query(`SELECT id, octet_length(content) AS payload_bytes${known ? `, client, session_id AS "sessionId",
-        ${versionOf("raw_messages")}` : ""} FROM raw_messages
+        ${versionOf("raw_messages")}, ${hasPostgresCorrection("raw_messages")} AS corrected` : ""} FROM raw_messages
       WHERE user_id = $1 AND ($2::text IS NULL OR id > $2)
       ORDER BY id LIMIT ${RAW_PURGE_PAGE}`, [scope.owner, after]);
     if (!rows.length) break;
     const ids = [];
     const corrected = new Map();
     const withheld = [];
-    const unknown = known ? rows.filter(row => !known.skips(row.id, row.row_version, row)) : rows;
+    // Corrections are in other tables, so the version of the row says nothing about them.
+    const unknown = known ? rows.filter(row => row.corrected || !known.skips(row.id, row.row_version, row)) : rows;
     for (const chunk of chunksByBytes(unknown, RAW_PURGE_PAGE_BYTES)) {
       const payload = `SELECT r.user_id, r.id, r.content, ${RAW_SOURCE_COLUMNS}${known ? `, ${versionOf("r")}` : ""} FROM raw_messages r
         WHERE r.user_id = $1 AND r.id = ANY($2::text[])`;
@@ -605,9 +606,7 @@ async function scanRawText(query, scope, {
           }
           if (!denies && !matchesForget) break;
         }
-        // Corrections are in another table, so the version of the row says nothing about them. Writing one takes the owner's lock,
-        // which this transaction holds, so a message without one stays without.
-        if (!row.steps.length && !row.applied) known?.remember(row.id, row.row_version, [row.content]);
+        known?.remember(row.id, row.row_version, [row.content]);
         const purge = says && !stays;
         if (says && stays) documents.add(row.sessionId);
         if (purge) {
