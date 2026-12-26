@@ -208,13 +208,22 @@ const tree = () => spawnSync('/bin/ps', ['-A', '-ww', '-o', 'pid=,ppid=,etime=,a
 
 // Local mode without --client: with it, a first install gets the former engine.
 const newer = () => setup('setup', ...flags, '--lang', 'en');
-if (process.env.PROBE_FIRST) {
+let printed;
+if (process.env.PROBE_FIRST === 'printed') {
+  // Exactly the commands that the new installer prints when a tool would be left out, one after the other.
+  const { code, text } = await patient(newer, 'FIRST'); console.log(`FIRST exit ${code} ${text.slice(-1500)}`);
+  const from = text.search(/is not connected to local memory/u), steps = from < 0 ? [] : [...text.slice(from).matchAll(/npx @cairn-ink\/memory ((?:local-cutover|setup)(?: --(?:abort|local|client (?:codex|claude))\b)+)/gu)].slice(0, 3).map(match => match[1]);
+  console.log('PRINTED ' + (steps.join(' ; ') || 'nothing')); if (steps.length !== 3) { report.cases.push({ label: 'three commands are printed', ok: false }); console.log('CASE DIFF three commands are printed'); }
+  // Between the first run and these commands the person goes on working.
+  await check('Claude Code, while the upgrade waits', [true, true], () => talk(2, [], { program: join(bin, 'claude') }));
+  for (const step of steps) { printed = await patient(() => setup(...step.split(' '), '--lang', 'en'), 'STEP'); console.log(`STEP ${step}: exit ${printed.code} ${printed.text.slice(-700)}`); }
+} else if (process.env.PROBE_FIRST) {
   // The new installer connects Codex by itself first, while the person is still on the former engine. Only then comes the upgrade.
   const { code, text } = await patient(() => setup('setup', ...flags, '--client', 'codex', '--lang', 'en'), 'FIRST'); console.log(`FIRST exit ${code} ${text.slice(-1100)}`);
   // "quiet": nothing approved and nothing said before the upgrade.
   if (process.env.PROBE_FIRST !== 'quiet') console.log('FIRST hooks ' + await approve(launcher).catch(error => clean(error.message))), await check('Codex, connected before the upgrade', null, () => talk(2));
 }
-let first = asked === 'next' ? await patient(newer, 'NOW') : await newer();
+let first = printed ?? (asked === 'next' ? await patient(newer, 'NOW') : await newer());
 if (asked === 'next') console.log('NOW says ' + first.text.slice(-2600));
 if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(first.text)) {
   // The terminal is closed. Its background server goes on, and with it the memory tools of the earlier engine.
@@ -229,7 +238,7 @@ if (asked === 'upgrade' && first.code === 2 && /Local cutover paused/u.test(firs
   }
 }
 // An upgrade of the local engine is prepared first. The person confirms it with a command that setup names.
-if (['upgrade', 'next'].includes(asked) && first.code === 0 && first.text.includes('local-cutover --confirm')) { first = await setup('local-cutover', '--confirm', '--lang', 'en'); console.log(`CONFIRM exit ${first.code} ${first.text.slice(0, 700)}`); }
+if (['upgrade', 'next'].includes(asked) && first.code === 0 && first.text.includes('local-cutover --confirm')) { first = await patient(() => setup('local-cutover', '--confirm', '--lang', 'en'), 'CONFIRM'); console.log(`CONFIRM exit ${first.code} ${first.text.slice(0, 700)}`); }
 report.setup = first.code; console.log(`SETUP ${mode} exit ${first.code}`); if (first.code !== 0) console.log(first.text.slice(-1800));
 if (mode === 'local') { report.engine = first.text.includes('ready on the current local engine') || (await setup('status', '--lang', 'en')).text.includes('Local cutover active') ? 'current' : 'former'; console.log('ENGINE', report.engine); if (report.engine === 'former') console.log(first.text.slice(-1500)); }
 report.hooks = await approve(launcher).catch(error => clean(error.message)); console.log('HOOKS', report.hooks);
@@ -333,8 +342,8 @@ if (process.env.PROBE_LATE) {
   const tell = label => { for (const row of report.cases.filter(row => row.label === label)) for (const value of row.words ?? []) console.log(`WHERE ${label} ${value}: ${where(value).join(', ') || 'nowhere'}`); };
   await check('Codex, the first conversation', null, () => talk(2));
   for (const end = Date.now() + 60000; Date.now() < end && !/qualification: qualified/u.test(await status()); await sleep(3000)); await sleep(5000);
-  await check('Codex, two turns', [true, true], () => talk(2)); tell('Codex, two turns');
-  await check('Claude Code, two turns', [true, true], () => talk(2, [], { program: join(bin, 'claude') })); tell('Claude Code, two turns');
+  const keeps = !process.env.PROBE_NEVER; await check('Codex, two turns', [keeps, keeps], () => talk(2)); tell('Codex, two turns');
+  await check('Claude Code, two turns', [true, true], () => talk(2, [], { program: join(bin, 'claude') })); tell('Claude Code, two turns'); tell('Claude Code, while the upgrade waits');
   console.log('STATUS late ' + (await status()).slice(0, 1800)); console.log('STATUS verbose ' + (await setup('status', '--verbose', '--lang', 'en')).text.slice(0, 2500));
   console.log('AGAIN ' + (await patient(newer, 'AGAIN')).text.slice(-900));
   await run(process.execPath, [memory, 'daemon', 'stop', '--local']); model.close(); service?.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
