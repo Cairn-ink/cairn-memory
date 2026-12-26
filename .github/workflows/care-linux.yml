@@ -1,0 +1,80 @@
+name: between two releases, Linux
+# What a person can meet between two releases, with the real Claude Code and Codex: saving turned off and on again, entries that are gone, another Node, a stopped conversation, a newer Codex.
+on:
+  push:
+    branches: [ci/upgrade-care]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  run:
+    name: ${{ matrix.os }} between two releases
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [ubuntu-latest]
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      HOMEBREW_NO_ANALYTICS: '1'
+      HOMEBREW_NO_ENV_HINTS: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: probe }
+      - id: source
+        run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: '${{ steps.source.outputs.ref }}', path: source }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '24.22.2' }
+      - name: installers
+        run: |
+          mkdir -p "$RUNNER_TEMP/earlier" "$RUNNER_TEMP/later"
+          npm pack @cairn-ink/memory@0.7.8 --pack-destination "$RUNNER_TEMP/earlier" | tail -1; ls "$RUNNER_TEMP/earlier"
+          cd source; git rev-parse HEAD
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          # As it is, with its own version and its own packed engine: nothing is built or changed here.
+          grep -q '"version": "0.8.1"' packages/setup/package.json
+          (cd packages/setup && npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/later" | tail -1)
+          git status --porcelain | head; shasum -a 256 "$RUNNER_TEMP"/later/*.tgz
+          CAIRN_SETUP_TEST_NETWORK=1 node packages/setup/test/engine-cache.mjs "$RUNNER_TEMP/engine-cache"
+      - name: programs
+        run: |
+          npm install --prefix "$RUNNER_TEMP/tools" @openai/codex@0.179.0 @anthropic-ai/claude-code@2.1.358 | tail -1
+          npm install --prefix "$RUNNER_TEMP/newer" @openai/codex@0.180.0 | tail -1
+          (sw_vers 2>/dev/null || grep PRETTY_NAME /etc/os-release) | tr '\n' ' '; uname -m; "$RUNNER_TEMP/tools/node_modules/.bin/claude" --version
+          { echo "PROBE_BASE=$RUNNER_TEMP"; echo "PROBE_PYTHON=$(command -v python3)"; echo "CODEX=$RUNNER_TEMP/tools/node_modules/.bin/codex"; echo "PROBE_NEWER=$RUNNER_TEMP/newer/node_modules/.bin/codex"
+            echo "PROBE_NATIVE=$(find "$RUNNER_TEMP/tools/node_modules/@openai" -type f -name codex -path '*vendor*' | head -1)"; } >> "$GITHUB_ENV"
+      - name: 'saving was off and on again, still on the former engine'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_CARE=choice PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY saving was off and on again, still on the former engine"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/care.json"
+      - name: 'saving was off and on again, on the new engine before'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_CARE=choice PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY saving was off and on again, on the new engine before"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/care.json"
+      - name: 'the entries of Claude Code are gone, still on the former engine'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_CARE=entries PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY the entries of Claude Code are gone, still on the former engine"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/care.json"
+      - name: 'the entries of Claude Code are gone, on the new engine before'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_CARE=entries PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY the entries of Claude Code are gone, on the new engine before"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/care.json"
