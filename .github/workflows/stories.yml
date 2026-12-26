@@ -1,0 +1,53 @@
+name: Plugin stories (temporary)
+on: { push: { branches: [ci/plugin-stories] } }
+permissions: { contents: read }
+jobs:
+  stories:
+    name: ${{ matrix.os }} ${{ matrix.state }} ${{ matrix.plugin }} ${{ matrix.client }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, windows-11-arm, macos-latest]
+        state: [plain, "off", disabled, website, local, account, newaccount, forget, screen.plain, screen.off, screen.website, screen.local, screen.forget]
+        plugin: [next]
+        client: [2.1.358]
+        include:
+          - { os: ubuntu-latest, state: "off", plugin: next, client: 2.1.310 }
+          - { os: ubuntu-latest, state: account, plugin: next, client: 2.1.310 }
+          - { os: ubuntu-latest, state: newaccount, plugin: next, client: 2.1.310 }
+          - { os: ubuntu-latest, state: forget, plugin: next, client: 2.1.310 }
+          - { os: macos-latest, state: "off", plugin: next, client: 2.1.310 }
+          - { os: macos-latest, state: account, plugin: next, client: 2.1.310 }
+          - { os: windows-latest, state: "off", plugin: next, client: 2.1.329 }
+          - { os: windows-latest, state: account, plugin: next, client: 2.1.329 }
+          - { os: ubuntu-latest, state: "off", plugin: next, client: 2.1.340 }
+          - { os: windows-latest, state: "off", plugin: next, client: 2.1.340 }
+          - { os: ubuntu-latest, state: forget, plugin: next, client: 2.1.329 }
+          - { os: ubuntu-latest, state: website, plugin: now, client: 2.1.358 }
+          - { os: ubuntu-latest, state: local, plugin: now, client: 2.1.358 }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.plugin == 'now'
+        uses: actions/checkout@v4
+        with: { ref: e8d7f0e249aedaae1069bedc8c932f417c65ff1d, path: now, sparse-checkout: "plugins/cairn-memory\n.claude-plugin" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - if: runner.os == 'Windows'
+        run: python -m pip install --quiet pywinpty
+      - run: npm install --no-save --no-audit --no-fund --prefix client @anthropic-ai/claude-code@${{ matrix.client }}
+      - run: |
+          python - <<'E'
+          import os, pathlib, shutil, subprocess, sys
+          exe = next((str(p) for p in pathlib.Path('client/node_modules/@anthropic-ai').rglob('claude.exe') if os.name == 'nt'), None) or str(pathlib.Path('client/node_modules/.bin/claude' + ('.cmd' if os.name == 'nt' else '')).absolute())
+          home = pathlib.Path(os.environ['RUNNER_TEMP']) / 'stories'
+          r = subprocess.run([sys.executable, '-u', 'probe/stories.py', str(pathlib.Path(exe).absolute()), '${{ matrix.plugin }}', 'result.json', '${{ matrix.state }}'], env={**os.environ, 'PROBE_HOME': str(home)})
+          sys.exit(r.returncode)
+          E
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.os }}-${{ matrix.state }}-${{ matrix.plugin }}-${{ matrix.client }}", path: result.json, if-no-files-found: ignore }
