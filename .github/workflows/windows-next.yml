@@ -1,0 +1,62 @@
+name: the next release on Windows
+# Temporary. The installer is packed once, on Linux as for a release, and used on Windows machines with the real Claude Code and Codex.
+on:
+  push:
+    branches: [ci/windows-next]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  pack:
+    name: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { path: probe }
+      - id: source
+        run: echo "ref=$(cat probe/source-ref.txt)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { ref: '${{ steps.source.outputs.ref }}', path: source }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '24.22.2' }
+      - run: |
+          mkdir packed; cd source; git rev-parse HEAD; grep -q '"version": "0.8.1"' packages/setup/package.json
+          (cd packages/setup && npm pack --ignore-scripts --pack-destination "$GITHUB_WORKSPACE/packed" | tail -1)
+          cd ../packed; mv *.tgz new.tgz; echo "PACKED $(sha256sum new.tgz)"; npm pack @cairn-ink/memory@0.7.8 | tail -1; mv cairn-ink-memory-*.tgz old.tgz; ls -l
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: installers, path: packed, retention-days: 1 }
+  use:
+    name: ${{ matrix.os }} Node ${{ matrix.node }}
+    needs: pack
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, node: '24.22.2', only: '' }
+          - { os: windows-11-arm, node: '24.22.2', only: '' }
+          - { os: windows-2025, node: '22.24.0', only: '' }
+          - { os: windows-2025, node: '22.16.0', only: old-node }
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '${{ matrix.node }}' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: installers, path: packed }
+      - name: programs
+        run: |
+          npm install -g @openai/codex@0.180.0 @anthropic-ai/claude-code@2.1.358 | tail -1
+          python -m pip install -q pywinpty; python --version; cmd //c ver
+      - name: from the published release, and for the first time
+        run: node --no-warnings win/next.mjs "$(cygpath -w "$PWD/packed/new.tgz")" "$(cygpath -w "$PWD/packed/old.tgz")" "$(cygpath -w "$(npm prefix -g)")" "$(cygpath -w "$(command -v python)")" ${{ matrix.only }}
+      - name: what the screens look like
+        if: ${{ !cancelled() && matrix.only == '' }}
+        run: python win/screens.py "$(cygpath -w "$PWD/packed/new.tgz")" next
