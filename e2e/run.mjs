@@ -26,7 +26,7 @@ const nodeOf = care ? at('brew/bin/node') : process.execPath;
 const env = { HOME: home, CODEX_HOME: codexHome, PATH: [bin, dirname(nodeOf), '/usr/bin', '/bin', '/usr/sbin'].join(':'), TMPDIR: at('tmp'), LANG: process.platform === 'darwin' ? 'en_US.UTF-8' : 'C.UTF-8', TERM: 'xterm-256color',
   // Whoever closes the terminal while the last reply is still being saved waits about five minutes for the rest of
   // that conversation, on every system (PROBE_CUT shows it). A small Mac needs more than six seconds for one turn.
-  ...(process.platform === 'darwin' ? { TALK_PAUSE: '14' } : {}),
+  ...(process.platform === 'darwin' ? { TALK_PAUSE: '14', TALK_LIMIT: '240' } : {}),
   npm_config_update_notifier: 'false', npm_config_cache: at('tmp/npm'),
   ...Object.fromEntries(['CAIRN_SETUP_NPM_CACHE', 'CAIRN_SETUP_NPM_OFFLINE'].filter(name => process.env[name]).map(name => [name, process.env[name]])) };
 const clean = text => String(text ?? '').replaceAll(root, '$ROOT').replace(/synthetic-token-[a-f0-9]+/gu, '$TOKEN');
@@ -213,13 +213,6 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
       return text;
     };
     const told = await look('after the first run of the earlier installer');
-    if (!told.includes('Local cutover active') && !process.env.PROBE_ONCE) {
-      // The first run can stay on the former engine. This is what a person does then.
-      const again = await patient(() => setup({ ...old }, 'setup', ...flags, ...had, '--lang', 'en'), 'EARLIER'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
-      if (again.text.includes('local-cutover --confirm')) { const last = await setup({ ...old }, 'local-cutover', '--confirm', '--lang', 'en'); console.log(`EARLIER confirm: exit ${last.code} ${last.text.slice(0, 1200)}`); }
-      console.log('EARLIER hooks now ' + await approve(launcher).catch(error => clean(error.message)));
-      await look('after the second run of the earlier installer');
-    }
     if (care === 'choice') {
       const those = mac ? ['Claude Code'] : ['Codex', 'Claude Code'];
       if (!mac) await checked(old.program);
@@ -228,6 +221,13 @@ if (['upgrade', 'next'].includes(asked) || (mode === 'cloud' && mac && process.e
       for (const who of those) await check(`${who}, said while saving was off`, [false], () => say[who](1, older[who].spoke));
       const on = await setup({ ...old }, 'config', '--local-capture', 'on', '--lang', 'en'); console.log(`CHOICE on: exit ${on.code} ${on.text.slice(-300)}`); mark('saving is turned off and on with the earlier installer', off.code === 0 && on.code === 0, off.text + on.text);
       console.log('EARLIER hooks again ' + await approve(launcher).catch(error => clean(error.message)));
+    }
+    if (!told.includes('Local cutover active') && !process.env.PROBE_ONCE) {
+      // The first run can stay on the former engine. This is what a person does then.
+      const again = await patient(() => setup({ ...old }, 'setup', ...flags, ...had, '--lang', 'en'), 'EARLIER'); console.log(`EARLIER second run: exit ${again.code} ${again.text.slice(-1800)}`);
+      if (again.text.includes('local-cutover --confirm')) { const last = await setup({ ...old }, 'local-cutover', '--confirm', '--lang', 'en'); console.log(`EARLIER confirm: exit ${last.code} ${last.text.slice(0, 1200)}`); }
+      console.log('EARLIER hooks now ' + await approve(launcher).catch(error => clean(error.message)));
+      await look('after the second run of the earlier installer');
     }
     if (care === 'entries') { older['Claude Code'] = { quiet: last['Claude Code']() }; withoutCairn('Claude Code'); }
     if (process.env.PROBE_DISK === undefined || service) { /* no other number */ } else {
@@ -382,15 +382,6 @@ if (care) {
   for (const who of tools) for (const [kind, id] of Object.entries(older[who] ?? {})) for (const nth of care === 'choice' ? ['first', 'second'] : ['first']) await check(`${who}, a conversation from before the upgrade (${kind}), its ${nth} turn`, care === 'choice' ? [true] : null, () => say[who](1, id));
   await both('two turns after the upgrade', [true], 2);
 
-  // This release turns saving off and on again. What is said in between never comes.
-  const resting = {}; for (const who of tools) { await check(`${who}, before saving is turned off`, [true], () => say[who](1)); resting[who] = last[who](); }
-  let turned = await setup('config', '--local-capture', 'off', '--lang', 'en'); mark('saving is turned off', turned.code === 0, turned.text);
-  for (const who of tools) await check(`${who}, said while saving is off`, [false], () => say[who](1, resting[who]));
-  text = await statusOf('while saving is off'); mark('status says that it is off', tools.every(who => text.includes(`${who} local capture: off (off).`)), text);
-  turned = await setup('config', '--local-capture', 'on', '--lang', 'en'); console.log(`CHOICE on: exit ${turned.code} ${turned.text.slice(-400)}`); mark('saving is turned on again', turned.code === 0, turned.text);
-  console.log('HOOKS after that ' + await approve(launcher).catch(error => clean(error.message)));
-  for (const who of tools) await check(`${who}, the same conversation, saving is on again`, [true], () => say[who](1, resting[who]));
-
   // The entries of both tools are gone.
   const gap = {}; for (const who of tools) withoutCairn(who);
   for (const who of tools) { await check(`${who}, without its entries`, [false], () => say[who](1)); gap[who] = last[who](); }
@@ -422,8 +413,15 @@ if (care) {
     await check('Codex, the first conversation of a newer version', null, () => talk(2)); await statusOf('with a newer Codex'); await checked();
     await check('Codex, the newer version', [true, true], () => talk(2)); await statusOf('with the newer Codex, checked');
   }
-  for (const row of report.cases) for (const [i, value] of (row.words ?? []).entries()) { const n = times(value), wrong = row.expected && (row.expected[i] ? n !== 1 : n !== 0); console.log(`TIMES ${row.label} ${value}: ${n}${wrong ? ' WRONG' : ''}`); if (wrong && row.ok) mark('exactly once: ' + row.label, false, value + ' ' + n); }
   const end = await patient(newer, 'AGAIN'); console.log(`AGAIN exit ${end.code} ${end.text.slice(-500)}`); mark('setup again', end.code === 0, end.text);
+  // Last: saving is turned off. This release cannot turn it on again, says so, and nothing of that time is saved.
+  const resting = {}; for (const who of tools) { await check(`${who}, before saving is turned off`, [true], () => say[who](1)); resting[who] = last[who](); }
+  const off = await setup('config', '--local-capture', 'off', '--lang', 'en'); mark('saving is turned off', off.code === 0, off.text);
+  for (const who of tools) await check(`${who}, said while saving is off`, [false], () => say[who](1, resting[who]));
+  text = await statusOf('with saving off'); mark('status says that it is off', tools.every(who => text.includes(`${who} local capture: off (off).`)), text);
+  const on = await setup('config', '--local-capture', 'on', '--lang', 'en'); mark('turning it on again is refused, and the screen says so', on.code === 2 && on.text.includes('cannot turn capture back on'), on.text);
+  for (const who of tools) await check(`${who}, after that refusal`, [false], () => say[who](1));
+  for (const row of report.cases) for (const [i, value] of (row.words ?? []).entries()) { const n = times(value), wrong = row.expected && (row.expected[i] ? n !== 1 : n !== 0); console.log(`TIMES ${row.label} ${value}: ${n}${wrong ? ' WRONG' : ''}`); if (wrong && row.ok) mark('exactly once: ' + row.label, false, value + ' ' + n); }
   writeFileSync(out, JSON.stringify(report, null, 2)); await stopServers(); await stopCairn(); model.close(); process.exit(report.cases.every(row => row.ok) ? 0 : 1);
 }
 if (process.env.PROBE_DISK && !service) {

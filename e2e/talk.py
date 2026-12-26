@@ -44,7 +44,7 @@ told, count = [], answers()
 for index, question in enumerate(questions):
     if index or os.environ.get('TALK_TYPED'):
         os.write(fd, question.encode()); time.sleep(.6); os.write(fd, b'\r')
-    if not wait(lambda: answers() > count, 90): break
+    if not wait(lambda: answers() > count, float(os.environ.get('TALK_LIMIT', '90'))): break
     count = answers(); told.append(question)
     time.sleep(float(os.environ.get('TALK_PAUSE', '6')))
     if index == 0 and os.environ.get('TALK_BETWEEN'): print('between: rc', subprocess.run(['/bin/bash', '-c', os.environ['TALK_BETWEEN']]).returncode, flush=True)

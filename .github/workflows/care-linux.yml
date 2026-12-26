@@ -60,6 +60,12 @@ jobs:
           export PROBE_CARE=choice PROBE_ONCE=1 PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
           echo "WAY saving was off and on again, still on the former engine"
           node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/care.json"
+      - name: 'saving was off and on again, then the earlier release upgraded'
+        if: ${{ !cancelled() }}
+        run: |
+          export PROBE_CARE=choice PROBE_CLAUDE="$RUNNER_TEMP/tools/node_modules/.bin/claude" PROBE_EARLIER="$(ls "$RUNNER_TEMP"/earlier/*.tgz)"
+          echo "WAY saving was off and on again, then the earlier release upgraded"
+          node --no-warnings probe/e2e/run.mjs "$RUNNER_TEMP"/later/*.tgz next "$CODEX" "$RUNNER_TEMP/care.json"
       - name: 'the entries of Claude Code are gone, still on the former engine'
         if: ${{ !cancelled() }}
         run: |
