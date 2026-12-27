@@ -216,10 +216,10 @@ function checksExplicitPassages(fact, edit, passages) {
  * precedence over unavailable evidence from another comparison.
  * @param {readonly TextCandidate[]} passages @param {TextFact} fact @param {FactMatchPolicy} policy
  * @param {IncomingFactMatchPolicy} [explicit] @param {FactMatchIncoming["sourceMemory"]} [edit]
- * @param {boolean} [skipVector]
+ * @param {boolean} [skipVector] @param {boolean} [validPassages]
  * @returns {FactMatchResult}
  */
-function matchPassages(passages, fact, policy, explicit, edit, skipVector = false) {
+function matchPassages(passages, fact, policy, explicit, edit, skipVector = false, validPassages) {
   const threshold = policy.containmentThreshold === undefined ? CONTAINMENT_THRESHOLD : policy.containmentThreshold;
   if (!Array.isArray(passages) || !isValidThreshold(threshold)) return "ineligible";
   if (explicit && ((explicit.key != null && !nonempty(explicit.key.id)) ||
@@ -230,7 +230,7 @@ function matchPassages(passages, fact, policy, explicit, edit, skipVector = fals
   const candidates = [];
   for (let index = 0; index < passages.length; index++) {
     const passage = passages[index];
-    if (!isValidFingerprint(passage)) {
+    if (!(validPassages !== undefined ? validPassages : isValidFingerprint(passage))) {
       result = "ineligible";
       continue;
     }
@@ -321,8 +321,8 @@ function isAfterExplicitSaveCutoff(createdAtUs, cutoff) {
   return typeof createdAtUs === "bigint" && (cutoff === "-infinity" || createdAtUs > BigInt(cutoff));
 }
 
-/** @param {SuppressionFact} fact @param {FactMatchRow} row @param {FactMatchPolicy} policy @returns {FactMatchResult} */
-function hidesRow(fact, row, policy) {
+/** @param {SuppressionFact} fact @param {FactMatchRow} row @param {FactMatchPolicy} policy @param {boolean} [validRow] @returns {FactMatchResult} */
+function hidesRow(fact, row, policy, validRow) {
   const scoped = scopeMatches(fact, row?.scope);
   if (scoped !== true) return scoped;
   switch (fact.kind) {
@@ -337,7 +337,7 @@ function hidesRow(fact, row, policy) {
       const exempt = cutoff !== undefined && row.type !== "raw" &&
         (row.sourceKind === "mcp" || row.sourceKind === "web") &&
         isAfterExplicitSaveCutoff(row.createdAtUs, cutoff);
-      return matchPassages([row], fact, policy, undefined, undefined, exempt);
+      return matchPassages([row], fact, policy, undefined, undefined, exempt, validRow);
     }
     case "session":
       return sessionMatches(fact.session, row.source, policy);
@@ -469,11 +469,18 @@ export function prepareRowMatcher(row, policy = {}) {
  * @returns {(fact: PreparedRowMatchFact) => FactMatchResult}
  */
 export function prepareTrustedRowMatcher(row, policy = {}) {
+  const validPolicy = isValidPolicy(policy);
+  /** @type {boolean | undefined} */
+  let validRow;
   return handle => {
     const fact = preparedRowFacts.get(handle);
-    if (!fact) return "ineligible";
+    if (!fact || !validPolicy) return "ineligible";
     try {
-      return isValidPolicy(policy) ? hidesRow(fact, row, policy) : "ineligible";
+      if (fact.kind === "text") {
+        validRow ??= isValidFingerprint(row);
+        return hidesRow(fact, row, policy, validRow);
+      }
+      return hidesRow(fact, row, policy);
     } catch {
       return "ineligible";
     }

@@ -24,7 +24,7 @@ export interface PostgresRunOptions extends UnitOfWorkOptions {
 export interface PostgresUnitOfWork extends UnitOfWork {
   run<T>(owner: Tx["owner"], options: PostgresRunOptions, fn: (tx: Tx) => Promise<T>): Promise<T>;
 }
-export function createPostgresUnitOfWork(source: ConnectionSource): PostgresUnitOfWork;
+export function createPostgresUnitOfWork(source: ConnectionSource, options?: { keptFacts?: KeptFacts }): PostgresUnitOfWork;
 export function query(tx: Tx, text: string, values?: unknown[]): Promise<QueryResult>;
 export function requireEmbedding(row: InsertRow): NonNullable<InsertRow["embedding"]>;
 type StoredSourceKind = Exclude<SourceRef["kind"], "capture">;
@@ -201,6 +201,15 @@ export function readVisibility(
   selectedFacts(namespaces: readonly Scope["namespace"][]): StoredFact[];
   restrictTo(facts: ReadonlySet<StoredFact>): MemoryVisibilityCheck;
 }>;
+declare const keptFacts: unique symbol;
+/** Suppression facts kept across the transactions of one job, reused only while the owner's stored records stay at the same versions. */
+export interface KeptFacts { readonly [keptFacts]: never }
+export function createKeptFacts(): KeptFacts;
+/** Which rows are hidden, without returning or freezing the facts. In a read-only repeatable-read transaction, reads brief facts when the owner has many forgotten vectors. */
+export function checkRows(
+  query: Connection["query"], owner: string, entries: readonly MemoryEntry[],
+  options?: { hashSessionKey?: FactMatchPolicy["hashSessionKey"]; keptFacts?: KeptFacts },
+): Promise<{ id: string; hidden: boolean }[]>;
 
 /**
  * Read the exact memory row and stored evidence using the live query of the current operation.

@@ -135,7 +135,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
         if (!tokenizeT1(text).length) return { rows: [], matched: false };
         const namespaces = selection.keys.map(key => key === null ? null : JSON.parse(key));
         return runOperation(tx, async (query, run) => {
-          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
+          const visibility = await readVisibility(query, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx), tx.readOnly ? run.keptFacts : undefined);
           const columns = visibility.candidateColumns(namespaces, { textMarks });
           const result = [];
           const batchSize = Math.min(BATCH_SIZE, depth);
@@ -183,7 +183,7 @@ export function createPostgresMemoryCandidates({ hashSessionKey, textMarks = fal
             await restoreSort();
             return query(text, values);
           } : query;
-          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
+          const visibility = await readVisibility(visibilityQuery, selection.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx), tx.readOnly ? run.keptFacts : undefined);
           const { rows: [counts] } = await query(`SELECT count(*)::text AS eligible,
             count(*) FILTER (WHERE $7::boolean AND embedding_model = $8)::text AS embedded
             FROM memories WHERE ${MEMORY_FILTER}`, [...params, matchesDimension, model]);

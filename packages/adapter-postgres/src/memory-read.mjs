@@ -2,7 +2,7 @@ import { CoreError } from "../../core/src/index.mjs";
 import { createCaptureProofs } from "./capture-source.mjs";
 import { copyReadScope, copyRefs, guardOwner, invalid, namespaceKey, pgText } from "./memory-input.mjs";
 import { visibilityColumns, memorySourceDenied, readEntry, readReceipts, timestampUs } from "./memory-rows.mjs";
-import { readVisibility, rowChecks, visibilityFactReader } from "./memory-visibility.mjs";
+import { PENDING_LEGACY_SQL, readVisibility, rowChecks, visibilityFactReader } from "./memory-visibility.mjs";
 import { createRawAppliedRefReader, createRawRefReader } from "./raw-read.mjs";
 import { decode, encode, readStateToken, validateToken } from "./read-snapshot.mjs";
 import { retainedReceiptVisible, retainedReceipts } from "./receipt-source.mjs";
@@ -14,6 +14,7 @@ import { runOperation } from "./uow.mjs";
 /** @import { FactMatchPolicy } from "../../core/src/index.mjs" */
 /** @import { Query } from "./memory-rows.mjs" */
 /** @import { ROW_CHECKS, VisibilityFactReader, VisibilityFactsCache } from "./memory-visibility.mjs" */
+/** @import { KeptFacts } from "./index.mjs" */
 /** @typedef {ReturnType<typeof copyReadScope>} ReadSet */
 /** @typedef {{cursor: string | null, limit: number}} Page */
 /** @typedef {{id: string, updatedAtUs: bigint}} PageKey */
@@ -44,7 +45,7 @@ export function memoryPage(tx, scope, page, historical, hashSessionKey, textMark
   return runOperation(tx, async (query, run) => {
     let after = start;
     const items = [];
-    const visibility = await readVisibility(query, scope.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx));
+    const visibility = await readVisibility(query, scope.owner, hashSessionKey, run.visibilityFacts, undefined, rowChecks(tx), tx.readOnly ? run.keptFacts : undefined);
     const columns = visibilityColumns(textMarks && visibility.needsMarks(
       scope.keys.map(key => key === null ? null : JSON.parse(key))));
     while (items.length <= limit) {
@@ -73,17 +74,23 @@ export function memoryPage(tx, scope, page, historical, hashSessionKey, textMark
 /** @param {Query} query @param {ReadSet} scope @param {ReturnType<typeof copyRefs>} refs
  * @param {boolean} historical @param {FactMatchPolicy["hashSessionKey"]} hashSessionKey
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact] @param {boolean} [textMarks]
- * @param {typeof ROW_CHECKS} [mode] Without readFact: decode facts for row checks only (see readVisibility). */
-export async function visibleSelection(query, scope, refs, historical, hashSessionKey, cache, readFact, textMarks = false, mode) {
+ * @param {typeof ROW_CHECKS} [mode] Without readFact: decode facts for row checks only (see readVisibility).
+ * @param {KeptFacts} [keptFacts] */
+export async function visibleSelection(query, scope, refs, historical, hashSessionKey, cache, readFact, textMarks = false, mode, keptFacts) {
   const keys = new Set(scope.keys);
   const selected = refs.filter(({ ref, key }) => ref.type === "memory" && keys.has(key));
   if (!selected.length) return { rows: [], visibility: undefined };
   // Preserve the original query order when the schema option is off.
-  const load = () => readVisibility(query, scope.owner, hashSessionKey, cache, readFact, mode);
+  const load = () => readVisibility(query, scope.owner, hashSessionKey, cache, readFact, mode, keptFacts);
   const policy = textMarks ? await load() : undefined;
   const columns = visibilityColumns(!!policy && policy.needsMarks([...new Set(selected.map(({ ref }) => ref.namespace))]));
   const { rows } = await query(`SELECT ${columns} FROM memories WHERE ${MEMORY_FILTER} AND id = ANY($7::text[])`,
     [...memoryScopeParams(scope, historical), [...new Set(selected.map(({ ref }) => ref.id))]]);
+  if (!rows.length && !policy) {
+    const { rows: [state] } = await query(PENDING_LEGACY_SQL, [scope.owner]);
+    if (state?.pending) throw new CoreError("ineligible");
+    return { rows: [], visibility: undefined };
+  }
   const visibility = policy ?? await load();
   const checked = await visibility.check(rows.map(row => readEntry(row, scope.owner)));
   const byId = new Map(checked.map(entry => [entry.memory.id, entry]));
@@ -138,7 +145,9 @@ export function createPostgresMemoryReads(options = {}) {
     const time = ({ occurredAtMs }) => occurredAtMs !== null && Number.isFinite(occurredAtMs) ? occurredAtMs : -Infinity;
     return runOperation(tx, async (query, run) => {
       const readFact = visibilityFactReader(tx, run, rowChecks(tx));
-      const rows = await visibleRefs(query, selection, references, false, hashSessionKey, undefined, readFact, textMarks);
+      const rows = await visibleRefs(query, selection, references, false, hashSessionKey,
+        tx.readOnly && run.keptFacts ? run.visibilityFacts : undefined,
+        tx.readOnly && run.keptFacts ? undefined : readFact, textMarks, rowChecks(tx), tx.readOnly ? run.keptFacts : undefined);
       const receipts = await readReceipts(query, tx.owner, [...new Set(rows.map(({ memory }) => memory.id))], undefined, true);
       const seen = new Set();
       /** @type {Map<number, { roles: Receipt["role"][]; latestAtMs: number | null }>} */
@@ -243,7 +252,7 @@ export function createPostgresMemoryReads(options = {}) {
         const deliverReceipts = options?.receipts !== false;
         if (intent !== "recall" && intent !== "read" && intent !== "export") invalid();
         return runOperation(tx, async (query, run) => {
-          const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts, undefined, textMarks, rowChecks(tx));
+          const { rows, visibility } = await visibleSelection(query, selection, references, intent !== "recall", hashSessionKey, run.visibilityFacts, undefined, textMarks, rowChecks(tx), tx.readOnly ? run.keptFacts : undefined);
           const receipts = new Map();
           if (visibility && deliverReceipts) for (const namespace of new Set(rows.map(({ memory }) => memory.scope.namespace))) {
             const ids = rows.filter(({ memory }) => memory.scope.namespace === namespace).map(({ memory }) => memory.id);
@@ -286,7 +295,9 @@ export function createPostgresMemoryReads(options = {}) {
         if (intent !== undefined && intent !== "read") invalid();
         return runOperation(tx, async (query, run) => {
           const memories = await visibleRefs(query, selection, references, intent === "read", hashSessionKey,
-            undefined, visibilityFactReader(tx, run, rowChecks(tx)), textMarks);
+            tx.readOnly && run.keptFacts ? run.visibilityFacts : undefined,
+            tx.readOnly && run.keptFacts ? undefined : visibilityFactReader(tx, run, rowChecks(tx)),
+            textMarks, rowChecks(tx), tx.readOnly ? run.keptFacts : undefined);
           if (!visibleRawRows) return memories.map(({ ref }) => ref);
           const raw = await visibleRawRows(query, selection, rawIds(references));
           const visibleMemoryRefs = new Set(memories.map(({ ref }) => ref));

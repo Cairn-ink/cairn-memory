@@ -16,11 +16,13 @@ import { CREATED_AT_US, CREATED_MS, deniedMemorySourcesSql, MATCH_COLUMNS, readR
 /** @import { CaptureKey, DuplicateQuery, Receipt, Scope, SourceRef, Tx } from "../../core/src/ports/index.d.ts" */
 /** @import { Run } from "./uow.mjs" */
 /** @import { CandidateEntry, MemoryEntry, Query } from "./memory-rows.mjs" */
-/** @import { LegacySuppressionRow } from "./index.mjs" */
+/** @import { KeptFacts, LegacySuppressionRow } from "./index.mjs" */
 
+/** @typedef {{ representative: number, byValue: Map<string, number[]> }} DigestBucket */
+/** @typedef {{ legacyHashes: Map<string, number[]>, buckets: DigestBucket[], other: number[] }} FactIndex */
 /** @typedef {StoredFact & { rawOnly?: boolean }} VisibilityFact See rawOnlySession. */
 /** @typedef {{ facts: VisibilityFact[], prepared: PreparedRowMatchFact[], evidence: Set<string>, needsSha: boolean,
- * brief: boolean }} NamespaceFacts brief: see MANY_VECTORS. */
+ * brief: boolean, index?: FactIndex }} NamespaceFacts brief: see MANY_VECTORS. */
 /** @typedef {Promise<Map<Scope["namespace"], NamespaceFacts>>} VisibilityFactsPromise */
 // One entry per owner; facts decoded for row checks never share an entry with frozen facts.
 /** @typedef {{ frozen?: VisibilityFactsPromise, rows?: VisibilityFactsPromise, brief?: VisibilityFactsPromise,
@@ -282,6 +284,26 @@ const OWNER_STATE = `owner_state AS (
     FROM core_owner_state WHERE user_id = $1
   )`;
 const LEGACY_LIVE = "NOT COALESCE((SELECT ready AND reconciled FROM owner_state), false)";
+const ONE_SNAPSHOT_EXPR = `current_setting('transaction_isolation') IN ('repeatable read', 'serializable')
+  AND current_setting('transaction_read_only')::boolean`;
+const ONE_SNAPSHOT = `SELECT ${ONE_SNAPSHOT_EXPR} AS snapshot`;
+// One value for the stored version of every record that counts in the current statement. PostgreSQL never changes a row
+// version: each write makes another one, with the ID of its transaction and a place of its own.
+const FACT_VERSIONS = `WITH ${OWNER_STATE}
+  SELECT (SELECT ready FROM owner_state) AS ready,
+    (SELECT reconciled FROM owner_state) AS reconciled,
+    ${ONE_SNAPSHOT_EXPR} AS snapshot,
+    encode(sha256(convert_to(string_agg(version, ',' ORDER BY version COLLATE "C"), 'UTF8')), 'hex') AS versions
+  FROM (
+    SELECT 'core ' || fact_id || ' ' || xmin || ctid AS version FROM core_suppression_facts WHERE user_id = $1
+    UNION ALL
+    SELECT 'legacy ' || id || ' ' || xmin || ctid FROM suppressions WHERE user_id = $1 AND ${LEGACY_LIVE}
+  ) records`;
+export const PENDING_LEGACY_SQL = `WITH ${OWNER_STATE}
+  SELECT EXISTS (
+    SELECT 1 FROM suppressions WHERE user_id = $1
+      AND NOT COALESCE((SELECT ready FROM owner_state), false)
+  ) AS pending`;
 // A host adds a row of its own for each forget and edit. For a text with a secret in it, that row has only a keyed digest that no
 // memory has, so it would hide them all. The core fact that was written with it says the same and can be compared.
 // The row can be a moment later than its fact, but a later forget hides what somebody asked to save in between.
@@ -293,20 +315,28 @@ const COVERED_BY_FACT = `SELECT s.id FROM suppressions s JOIN core_suppression_f
 
 /** CTEs that end in forgotten, every live forgotten vector. A core fact keeps its vector in a column as well.
  * At unit length, even tiny numbers keep their direction in single precision.
- * @param {string} core @param {string} legacy What else to read of each record. */
-const forgottenVectors = (core, legacy) => `${OWNER_STATE}, forgotten AS MATERIALIZED (
-    SELECT l2_normalize(COALESCE(embedding::real[]::vector, (body #>> '{text,embedding}')::vector(1536))) AS embedding, ${core}
+ * @param {string} core @param {string} legacy What else to read of each record.
+ * @param {boolean} [materialize] */
+const forgottenVectors = (core, legacy, materialize = true) => `${OWNER_STATE}, forgotten AS ${materialize ? "MATERIALIZED" : "NOT MATERIALIZED"} (
+    SELECT l2_normalize(COALESCE(embedding, (body #>> '{text,embedding}')::vector(1536))) AS embedding, ${core}
     WHERE user_id = $1 AND kind = 'text' AND mode = 'full' AND (embedding IS NOT NULL OR ${CORE_VECTOR})
     UNION ALL
-    SELECT l2_normalize(embedding::real[]::vector), ${legacy} FROM suppressions
+    SELECT l2_normalize(embedding), ${legacy} FROM suppressions
     WHERE user_id = $1 AND kind = 'text' AND origin IS DISTINCT FROM 'edit' AND embedding IS NOT NULL AND ${LEGACY_LIVE}
   )`;
 /** CTEs that end in vector_facts, each forgotten vector once per scope. An explicit save is exempt when it is later than
- * all the forgets of that vector: infinity means never. */
-export const VECTOR_FACTS = `${forgottenVectors(`NULLIF(fields->'namespace', 'null'::jsonb)::text AS namespace,
-      COALESCE((fields->>'explicitSaveExemptAfterUs')::numeric, CASE WHEN origin = 'forget' THEN ${CREATED_AT_US} END) AS exempt_after_us
-    FROM core_suppression_facts CROSS JOIN LATERAL (SELECT body || '{}'::jsonb AS fields OFFSET 0) b`,
-`NULL, CASE WHEN origin IS NULL THEN 'infinity' ELSE ${CREATED_AT_US} END`)}, vector_facts AS MATERIALIZED (
+ * all the forgets of that vector: infinity means never. Strip the large 'text' object once before reading metadata fields. */
+export const VECTOR_FACTS = `${OWNER_STATE}, forgotten AS NOT MATERIALIZED (
+    SELECT l2_normalize(COALESCE(embedding, (body #>> '{text,embedding}')::vector(1536))) AS embedding,
+      NULLIF(meta -> 'namespace', 'null'::jsonb)::text AS namespace,
+      COALESCE((meta ->> 'explicitSaveExemptAfterUs')::numeric, CASE WHEN origin = 'forget' THEN ${CREATED_AT_US} END) AS exempt_after_us
+    FROM core_suppression_facts CROSS JOIN LATERAL (SELECT body - 'text' AS meta OFFSET 0) b
+    WHERE user_id = $1 AND kind = 'text' AND mode = 'full' AND (embedding IS NOT NULL OR ${CORE_VECTOR})
+    UNION ALL
+    SELECT l2_normalize(embedding), NULL, CASE WHEN origin IS NULL THEN 'infinity' ELSE ${CREATED_AT_US} END
+    FROM suppressions
+    WHERE user_id = $1 AND kind = 'text' AND origin IS DISTINCT FROM 'edit' AND embedding IS NOT NULL AND ${LEGACY_LIVE}
+  ), vector_facts AS MATERIALIZED (
     SELECT namespace, embedding, max(COALESCE(exempt_after_us, 'infinity')) AS exempt_after_us FROM forgotten GROUP BY namespace, embedding
   )`;
 /** Join a memory m to its vector v. The cast reads the stored vector once, not once for every forgotten one. */
@@ -314,7 +344,26 @@ export const MEMORY_VECTOR = "CROSS JOIN LATERAL (SELECT m.embedding::real[]::ve
 /** Whether v is within a distance of the forgotten vector f. A distance that cannot be computed counts as near.
  * @param {number} distance */
 export const nearFact = distance => `COALESCE(NULLIF(v.embedding <=> f.embedding, 'NaN'::float8) <= ${distance}, v.embedding IS NOT NULL)`;
-const NEAR_FACTS = `WITH ${forgottenVectors("false AS legacy, fact_id FROM core_suppression_facts", "true, id")}
+// Materialize core and legacy vectors separately so each half stays under work_mem instead of spilling to temp files.
+const NEAR_FACTS = `WITH ${OWNER_STATE}, core_forgotten AS MATERIALIZED (
+    SELECT l2_normalize(COALESCE(embedding, (body #>> '{text,embedding}')::vector(1536))) AS embedding, fact_id
+    FROM core_suppression_facts
+    WHERE user_id = $1 AND kind = 'text' AND mode = 'full' AND (embedding IS NOT NULL OR ${CORE_VECTOR})
+  ), legacy_forgotten AS MATERIALIZED (
+    SELECT l2_normalize(embedding) AS embedding, id AS fact_id
+    FROM suppressions
+    WHERE user_id = $1 AND kind = 'text' AND origin IS DISTINCT FROM 'edit' AND embedding IS NOT NULL AND ${LEGACY_LIVE}
+  )
+  SELECT m.id, m.embedding::text AS embedding, near.facts FROM memories m ${MEMORY_VECTOR}
+  CROSS JOIN LATERAL (
+    SELECT jsonb_agg(found) AS facts FROM (
+      SELECT jsonb_build_array(false, f.fact_id) AS found FROM core_forgotten f WHERE ${nearFact(NEAR_DISTANCE)}
+      UNION ALL
+      SELECT jsonb_build_array(true, f.fact_id) AS found FROM legacy_forgotten f WHERE ${nearFact(NEAR_DISTANCE)}
+    ) matched
+  ) near
+  WHERE m.user_id = $1 AND m.id = ANY($2::text[]) AND near.facts IS NOT NULL`;
+const NEAR_FACTS_STREAM = `WITH ${forgottenVectors("false AS legacy, fact_id FROM core_suppression_facts", "true, id", false)}
   SELECT m.id, m.embedding::text AS embedding, near.facts FROM memories m ${MEMORY_VECTOR}
   CROSS JOIN LATERAL (
     SELECT jsonb_agg(jsonb_build_array(f.legacy, f.fact_id)) AS facts FROM forgotten f WHERE ${nearFact(NEAR_DISTANCE)}
@@ -355,8 +404,14 @@ export function visibilityFactsSql({
   const forget = forgetOnly ? "\n      AND kind = 'text' AND origin = 'forget'" : "";
   const only = (/** @type {string} */ ids) => selected ? ` AND ${ids}` : "";
   const many = "(SELECT many FROM vectors)";
+  const coreBody = brief
+    ? `CASE WHEN ${many} AND kind = 'text' THEN body #- '{text,embedding}' #- '{text,shingles}' ELSE body END AS body`
+    : rowEvidence ? "body || '{}'::jsonb AS body"
+    : vectors ? "body"
+    : "body #- '{text,embedding}' AS body";
+  const coreHasVector = brief ? `embedding IS NOT NULL OR ${CORE_VECTOR}` : CORE_VECTOR;
   // Concatenation returns the stored body as is, read once for all the expressions over it.
-  const liveFacts = `SELECT false AS legacy, false AS pending, ${rowEvidence ? coreColumns("body || '{}'::jsonb AS body") : vectors ? CORE_VISIBILITY_COLUMNS : coreColumns("body #- '{text,embedding}' AS body")}
+  const liveFacts = `SELECT false AS legacy, false AS pending, ${coreColumns(coreBody)}${brief ? `, (${coreHasVector}) AS core_has_vector` : ""}
     FROM core_suppression_facts WHERE user_id = $1${only("fact_id = ANY($2::text[])")}
       AND (kind IN ('identity', 'text', 'session', 'window') OR (${rawSpans} AND kind = 'rawSpan'))
       AND (NOT ${textOnly} OR kind = 'text') AND NOT ${legacyOnly}${forget}
@@ -375,7 +430,7 @@ export function visibilityFactsSql({
       'text_hash', text_hash, 'text_hmac', text_hmac, 'key_id', key_id,
       'embedding', ${brief ? `CASE WHEN embedding IS NULL THEN NULL WHEN ${many} THEN 'true'::jsonb ELSE to_jsonb(embedding::text) END` : vectors ? "embedding::text" : "NULL::text"},
       'redaction_version', redaction_version, 'shingles', ${brief ? `CASE WHEN ${many} THEN NULL ELSE shingles END` : "shingles"}),
-    ${CREATED_AT_US}::text, NULL, NULL, NULL, NULL
+    ${CREATED_AT_US}::text, NULL, NULL, NULL, NULL${brief ? ", false" : ""}
     FROM suppressions WHERE user_id = $1${only("id = ANY($3::text[])")}
       AND (NOT ${textOnly} OR kind = 'text' OR (NOT ${allowPendingLegacy} AND NOT COALESCE((SELECT ready FROM owner_state), false)))
       AND ${LEGACY_LIVE}${forget} AND id <> ALL (ARRAY(${COVERED_BY_FACT}))
@@ -384,7 +439,12 @@ export function visibilityFactsSql({
         OR kind = 'session' AND client = ${client}::text AND session_id <> ${sessionId}::text
       ))
     LIMIT ${limit}`;
-  const flags = () => evidence.map(([key, { when }]) => `(${when}) AS ${key}`).join(", ");
+  const flags = () => evidence.map(([key, { when }]) => {
+    const cond = brief && key === "needs_vector"
+      ? `${TEXT_FACT} AND CASE WHEN legacy THEN (body->>'origin') IS DISTINCT FROM 'edit' AND ${present("body->'embedding'")} ELSE mode = 'full' AND core_has_vector END`
+      : when;
+    return `(${cond}) AS ${key}`;
+  }).join(", ");
   // Both halves see the same statement snapshot while legacy writers are still active.
   if (!brief) return `WITH ${OWNER_STATE}
   ${rowEvidence ? `SELECT f.*, ${flags()}
@@ -396,7 +456,7 @@ export function visibilityFactsSql({
       LIMIT ${MANY_VECTORS + 1}) v
   )
   SELECT legacy, pending, fact_id, action_id, incarnation, epoch, created_at_us, kind, origin, mode, slot, ${flags()},
-      many AS brief, CASE WHEN many AND kind = 'text' THEN body #- '{text,embedding}' #- '{text,shingles}' ELSE body END AS body
+      many AS brief, body
     FROM (${liveFacts}) f CROSS JOIN vectors`;
 }
 
@@ -621,17 +681,66 @@ export function rowVisibilityPolicy(hashSessionKey) {
   return { vectorSuppression: true, rowShingles: false, hashSessionKey };
 }
 
+/** @param {VisibilityFactsCache} cache @param {string} owner */
+function factsEntry(cache, owner) {
+  let entry = cache.get(owner);
+  if (!entry) cache.set(owner, entry = {});
+  return entry;
+}
+
+/** Keep what a read gives. Its failure does not stay: the next transaction of a job can succeed.
+ * @template {"frozen" | "rows" | "brief"} Slot @param {VisibilityFactsEntry} entry @param {Slot} slot
+ * @param {NonNullable<VisibilityFactsEntry[Slot]>} read */
+function keepRead(entry, slot, read) {
+  entry[slot] = read;
+  read.catch(() => { delete entry[slot]; });
+  return read;
+}
+
+/** @type {WeakMap<KeptFacts, Map<string, { known: string, facts: VisibilityFactsCache }>>} */
+const keptFactsOf = new WeakMap();
+
+/** For a host's own query function, which may run outside a transaction. There a connection pool can answer a statement it
+ * knows from a cache. A job must not keep such an answer, so these statements ask for the time as well.
+ * @param {Query} query @returns {Query} */
+const uncached = query => (sql, values) => query(`SELECT * FROM (${sql}) answer WHERE clock_timestamp() IS NOT NULL`, values);
+
+/** The host gets an empty object. The records stay in this module. @returns {KeptFacts} */
+export function createKeptFacts() {
+  return /** @type {any} */ (Object.freeze({}));
+}
+
+/** The facts kept for a job, if the current statement would read the same ones, and an empty cache if not. So they decide
+ * what a new read would, also in a write and in a later transaction. Near-vector hits are never kept across transactions.
+ * @param {KeptFacts} keptFacts @param {Query} query @param {string} owner */
+export async function confirmedFacts(keptFacts, query, owner) {
+  const { rows: [{ ready, reconciled, snapshot, versions }] } = await query(FACT_VERSIONS, [owner]);
+  const known = JSON.stringify([ready, reconciled, versions]);
+  let byOwner = keptFactsOf.get(keptFacts);
+  if (!byOwner) keptFactsOf.set(keptFacts, byOwner = new Map());
+  let kept = byOwner.get(owner);
+  if (kept?.known !== known) byOwner.set(owner, kept = { known, facts: new Map() });
+  return { facts: kept.facts, snapshot: snapshot === true };
+}
+
 /** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
  * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact]
  * @param {typeof ROW_CHECKS} [mode] Without readFact: decode for row checks only (see decodeVisibilityFact).
+ * @param {KeptFacts} [keptFacts] Optional cross-transaction cache verified per snapshot; never holds `near`.
  * The package exports this function as is but not ROW_CHECKS or any row reader, so its public callers
  * always get frozen facts. */
-export async function readVisibility(query, owner, hashSessionKey, cache, readFact, mode) {
+export async function readVisibility(query, owner, hashSessionKey, cache, readFact, mode, keptFacts) {
+  return readVisibilityInternal(query, owner, hashSessionKey, cache, readFact, mode, keptFacts);
+}
+
+/** @param {Query} query @param {string} owner @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
+ * @param {VisibilityFactsCache} [cache] @param {VisibilityFactReader} [readFact]
+ * @param {typeof ROW_CHECKS} [mode] @param {KeptFacts} [keptFacts] @param {VisibilityFactsCache} [verifiedFacts] */
+async function readVisibilityInternal(query, owner, hashSessionKey, cache, readFact, mode, keptFacts, verifiedFacts) {
   // The reader decides whether facts may carry an unfrozen embedding; the cache keeps the two apart.
   const brief = readFact === undefined ? mode === BRIEF_ROW_CHECKS : briefReaders.has(readFact);
   const rowMode = brief || (readFact === undefined ? mode === ROW_CHECKS : rowReaders.has(readFact));
-  let entry = cache?.get(owner);
-  if (cache && entry === undefined) cache.set(owner, entry = {});
+  const entry = cache && factsEntry(cache, owner);
   const slot = brief ? "brief" : rowMode ? "rows" : "frozen";
   const reader = readFact ?? (rowMode ? prepareRowVisibilityFact : prepareVisibilityFact);
   /** @param {{ brief?: boolean, selected?: boolean }} [options] @param {string[][]} ids */
@@ -639,8 +748,15 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
     (await query(visibilityFactsSql({ rowEvidence: true, ...options }), [owner, ...ids])).rows, owner, reader);
   let facts = entry?.[slot];
   if (facts === undefined) {
-    facts = load({ brief });
-    if (entry) entry[slot] = facts;
+    if ((verifiedFacts || keptFacts) && (brief || rowMode) && readFact === undefined) {
+      const verified = verifiedFacts ?? (await confirmedFacts(/** @type {KeptFacts} */ (keptFacts), uncached(query), owner)).facts;
+      const keptEntry = factsEntry(verified, owner);
+      facts = keptEntry[slot] ?? keepRead(keptEntry, slot, load({ brief }));
+      if (entry) keepRead(entry, slot, facts);
+    } else {
+      facts = load({ brief });
+      if (entry) keepRead(entry, slot, facts);
+    }
   }
   const loaded = await facts;
   return visibilityForFacts(loaded, ids => readReceipts(query, owner, ids), hashSessionKey, async ids => {
@@ -652,7 +768,7 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
       const known = entry ? entry.near ??= new Map() : new Map();
       const unknown = ids.filter(id => !known.has(id));
       if (unknown.length) {
-        const { rows } = await query(NEAR_FACTS, [owner, unknown]);
+        const { rows } = await query(unknown.length === 1 ? NEAR_FACTS_STREAM : NEAR_FACTS, [owner, unknown]);
         // Only now: until the answer arrives, or after an error, nobody may take these memories for checked.
         for (const id of unknown) known.set(id, null);
         for (const { id, ...found } of rows) known.set(id, found);
@@ -664,6 +780,28 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
   } : undefined);
 }
 
+/** Which rows are hidden, for a host that gets nothing but that answer. So no fact has to be frozen for it.
+ * @param {Query} query @param {string} owner @param {readonly MemoryEntry[]} entries
+ * @param {{ hashSessionKey?: FactMatchPolicy["hashSessionKey"], keptFacts?: KeptFacts }} [options] */
+export async function checkRows(query, owner, entries, { hashSessionKey, keptFacts } = {}) {
+  const ask = keptFacts ? uncached(query) : query;
+  if (!entries.length) {
+    const { rows: [state] } = await ask(PENDING_LEGACY_SQL, [owner]);
+    if (state?.pending) throw new CoreError("ineligible");
+    return [];
+  }
+  if (keptFacts) {
+    const { facts: verified, snapshot } = await confirmedFacts(keptFacts, ask, owner);
+    const visibility = await readVisibilityInternal(ask, owner, hashSessionKey, undefined, undefined,
+      snapshot ? BRIEF_ROW_CHECKS : ROW_CHECKS, undefined, verified);
+    return (await visibility.check(entries)).map(({ memory, hidden }) => ({ id: memory.id, hidden }));
+  }
+  const brief = (await query(ONE_SNAPSHOT)).rows[0].snapshot === true;
+  const visibility = await readVisibilityInternal(ask, owner, hashSessionKey, undefined, undefined,
+    brief ? BRIEF_ROW_CHECKS : ROW_CHECKS);
+  return (await visibility.check(entries)).map(({ memory, hidden }) => ({ id: memory.id, hidden }));
+}
+
 /** @template {Pick<Receipt, "client" | "sessionId">} R
  * @param {any[]} rows @param {string} owner @param {(ids: string[]) => Promise<Map<string, R[]>>} loadReceipts
  * @param {FactMatchPolicy["hashSessionKey"]} [hashSessionKey]
@@ -671,6 +809,41 @@ export async function readVisibility(query, owner, hashSessionKey, cache, readFa
 export function createVisibility(rows, owner, loadReceipts, hashSessionKey, deniedMemoryIds, readFact) {
   return visibilityForFacts(prepareVisibilityFacts(rows, owner, readFact), loadReceipts, hashSessionKey,
     deniedMemoryIds && (async () => deniedMemoryIds));
+}
+
+/** Build an exact hash/digest index for text facts without vectors so row checks stay O(digests) per memory.
+ * @param {readonly VisibilityFact[]} facts @param {string} owner @returns {FactIndex} */
+function indexNamespaceFacts(facts, owner) {
+  /** @type {Map<string, number[]>} */
+  const legacyHashes = new Map();
+  /** @type {Map<string, DigestBucket>} */
+  const byDomain = new Map();
+  /** @type {number[]} */
+  const other = [];
+  for (let i = 0; i < facts.length; i++) {
+    const { fact } = facts[i];
+    if (fact.kind !== "text" || fact.text.embedding != null || fact.owner !== owner) {
+      other.push(i);
+      continue;
+    }
+    if (fact.legacyTextHash !== undefined) {
+      let list = legacyHashes.get(fact.legacyTextHash);
+      if (!list) legacyHashes.set(fact.legacyTextHash, list = []);
+      list.push(i);
+      if (fact.mode === "exact") continue;
+    }
+    const sig = [...new Set(fact.text.digests.map(d =>
+      JSON.stringify([d.alg, d.keyId, d.label ?? null, d.label === undefined, d.pipeline, d.redactionVersion]),
+    ))].sort().join("\0");
+    let bucket = byDomain.get(sig);
+    if (!bucket) byDomain.set(sig, bucket = { representative: i, byValue: new Map() });
+    for (const d of fact.text.digests) {
+      let list = bucket.byValue.get(d.value);
+      if (!list) bucket.byValue.set(d.value, list = []);
+      list.push(i);
+    }
+  }
+  return { legacyHashes, buckets: [...byDomain.values()], other };
 }
 
 /** @param {any[]} rows @param {string} owner @param {VisibilityFactReader} [readFact] */
@@ -690,7 +863,10 @@ function prepareVisibilityFacts(rows, owner, readFact = prepareVisibilityFact) {
     }
     if (stored.fact.kind === "text" && stored.fact.mode === "full" && stored.fact.text.embedding) selected.evidence.add("needs_vector");
   }
-  for (const selected of byNamespace.values()) selected.needsSha = needsTextMarks(selected.facts);
+  for (const selected of byNamespace.values()) {
+    selected.needsSha = needsTextMarks(selected.facts);
+    if (selected.facts.length > 16) selected.index = indexNamespaceFacts(selected.facts, owner);
+  }
   return byNamespace;
 }
 
@@ -764,10 +940,36 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
   async function hides(entry, evidence, groups = byNamespace) {
     const selected = groups.get(entry.memory.scope.namespace);
     if (!selected) return false;
-    const { facts, prepared } = selected;
+    const { facts, prepared, index } = selected;
     const candidate = await rowFactCandidate(entry, facts, selected.needsSha);
     const matches = createRowFactCheck(candidate, evidence, policy, entry.memory);
-    return facts.some((stored, index) => matches(stored, prepared[index]));
+    if (!index || policy.rowShingles !== false) {
+      return facts.some((stored, i) => matches(stored, prepared[i]));
+    }
+    for (const i of index.other) {
+      if (matches(facts[i], prepared[i])) return true;
+    }
+    if (index.legacyHashes.size && typeof entry.memory.textHash === "string") {
+      const hits = index.legacyHashes.get(storageHash(entry.memory.textHash));
+      if (hits) {
+        for (const i of hits) if (matches(facts[i], prepared[i])) return true;
+      }
+    }
+    if (index.buckets.length) {
+      const digests = candidate.digests;
+      for (const bucket of index.buckets) {
+        if (matches(facts[bucket.representative], prepared[bucket.representative])) return true;
+        if (digests) {
+          for (const d of digests) {
+            const hits = bucket.byValue.get(d.value);
+            if (hits) {
+              for (const i of hits) if (matches(facts[i], prepared[i])) return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
   }
 
   /** Compare vectors for brief facts. The database picks the facts near each memory, and the matcher decides with them.
@@ -841,6 +1043,7 @@ function visibilityForFacts(byNamespace, loadReceipts, hashSessionKey, loadDenie
     refuseBrief();
     const selected = new Map([...byNamespace].map(([namespace, group]) => [namespace, {
       ...group,
+      index: undefined,
       facts: group.facts.filter(fact => facts.has(fact)),
       prepared: group.prepared.filter((_, index) => facts.has(group.facts[index])),
     }]));

@@ -6,7 +6,7 @@ export { applyMigrations } from "./migrate.mjs";
 export { certifyPostgresLegacyTopicTitles } from "./certify-legacy-topic-titles.mjs";
 export { reconcilePostgresForgottenSources } from "./reconcile-forgotten-sources.mjs";
 export { canonicalDigests, factSlot } from "./facts.mjs";
-export { legacySuppressionToFact, legacySuppressionsToFacts, readVisibility } from "./memory-visibility.mjs";
+export { checkRows, createKeptFacts, legacySuppressionToFact, legacySuppressionsToFacts, readVisibility } from "./memory-visibility.mjs";
 export { selectMemory } from "./memory-rows.mjs";
 export { createPostgresSuppressionStore } from "./suppression-store.mjs";
 export { createPostgresTopicStore } from "./topics.mjs";

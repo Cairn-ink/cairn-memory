@@ -6,7 +6,7 @@ import { isReadStatement } from "./read-only.mjs";
 import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, READ_START_BATCH, WRITE_START_BATCH } from "./statement-batches.mjs";
 
 /** @import { OwnerId, Tx } from "../../core/src/index.mjs" */
-/** @import { PostgresRunOptions, PostgresUnitOfWork } from "./index.mjs" */
+/** @import { KeptFacts, PostgresRunOptions, PostgresUnitOfWork } from "./index.mjs" */
 /** @import { Connection, ConnectionSource } from "./driver.mjs" */
 /** @import { PreparedVisibilityFacts, VisibilityFactsCache } from "./memory-visibility.mjs" */
 /** @import { RawFingerprintMemo } from "./raw-text-fingerprints.mjs" */
@@ -14,7 +14,7 @@ import { LOCAL_LOCK_TIMEOUT, LOCAL_STATEMENT_TIMEOUT, LOCK_TIMEOUT, READ_BEGIN, 
  * failure?: CoreError, statementFailure?: CoreError, refusedImportDenialFailure?: CoreError,
  * mapError?: typeof toPostgresError,
  * importDenialIneligibleNamespaces?: Set<string | null>, pauseLock: boolean, indexStart?: bigint,
- * visibilityFacts?: VisibilityFactsCache, preparedVisibilityFacts: PreparedVisibilityFacts,
+ * visibilityFacts?: VisibilityFactsCache, keptFacts?: KeptFacts, preparedVisibilityFacts: PreparedVisibilityFacts,
  * forgetFingerprints?: RawFingerprintMemo, forgottenText?: import("./raw-purge.mjs").ForgottenText }} Run */
 
 // Match the hosted service so both implementations serialize on the same locks.
@@ -199,9 +199,11 @@ async function releaseConnection(connection, reusable) {
  * DISCARD ALL leaves the pseudorandom state set by setseed intact. Owner data
  * and transaction correctness are independent of that state.
  * @param {ConnectionSource} source
+ * @param {{ keptFacts?: KeptFacts }} [options]
  * @returns {PostgresUnitOfWork}
  */
-export function createPostgresUnitOfWork(source) {
+export function createPostgresUnitOfWork(source, options = {}) {
+  const keptFacts = options?.keptFacts;
   return {
     run,
     async runContextRead(owner, signal, read) {
@@ -243,6 +245,7 @@ export function createPostgresUnitOfWork(source) {
         connection, pending: new Set(), pauseLock: pauseLock === true, mapError,
         // Only repeatable-read, read-only runs can reuse their statement's facts.
         visibilityFacts: readOnly ? new Map() : undefined,
+        keptFacts,
         preparedVisibilityFacts: new Map(),
       };
       let committed = false;
