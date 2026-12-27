@@ -390,9 +390,19 @@ This is a developer preview. Know these limits before you rely on it:
 - **Semantic recall needs a key.** Without an OpenAI key, `recall_memory`
   returns `model_not_configured`, and keyword search still works. A fully local
   model path is not verified yet.
-- **Extraction quality.** The engine's default model extraction still fails our
-  own source-support bar. The evidence and the retained failures are in
-  [known limitations](docs/limitations.md).
+- **A memory written by AI can say a little too much.** In our own test, every
+  memory has to be backed by its source text, and one that says more fails the
+  whole run. In September 2026 the default model of that time finished the test
+  three times. It found everything it was asked for (45 of 45 each time), but 2
+  or 3 of the 22 to 24 memories in each run said too much, for example
+  “implemented using Go” where the source only said “uses Go”. So it failed. Two
+  newer models then took the same test: none of their 65 memories said too much,
+  but one model failed twice to save a fact. We have not repeated the test on
+  the current engine. Every memory keeps the text it was saved from, so you can
+  compare the two and correct it.
+  [The test](docs/semantic-evaluation.md) ·
+  [the third run](docs/evidence/capture-source-faithfulness.md) ·
+  [the newer models](docs/evidence/luna-extraction-comparison.md)
 
 [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
 [What each claim rests on](docs/promotion-claims.md)
