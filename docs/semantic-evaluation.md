@@ -109,8 +109,8 @@ profile's result.
 | September 2026 | Previous engine, [optional profile](plans/extraction-model-profile.md#measured-evidence) | `gpt-5.4-mini` | 25 | 0 | 24/24 |
 | September 2026 | Previous engine, [comparison run](evidence/luna-extraction-comparison.md) | `gpt-5.4-mini` | 24 | 0 | 24/24 |
 | December 2026 | Previous engine, default settings | `gpt-4.1-mini` | 25 | 0 | 24/24 |
-| December 2026 | Current engine, extraction only | `gpt-5.6-luna` | 20 | 0 | 23/24 |
-| December 2026 | Cloud extraction rules, extraction only | `gpt-5.6-luna` | 21 | 3 | 21/24 |
+| December 2026 | 0.9.0 engine, pre-release build, extraction only | `gpt-5.6-luna` | 20 | 0 | 23/24 |
+| December 2026 | Cloud extraction rules on their own, not the live service | `gpt-5.6-luna` | 21 | 3 | 21/24 |
 
 A September run with `gpt-5.6-luna` finished 34 of 36 attempts and is not in the
 table. None of its 16 memories was unsupported, but two attempts saved nothing
@@ -124,12 +124,17 @@ wrote it. Where they disagreed, the memory counted as unsupported.
 - The previous engine passed extraction, with recall and relevance 45/45. The
   whole run still **failed**: in one of three topic checks, four memories were
   filed under four separate topics. The reviewers disagreed about the other two.
-- The current engine and the Cloud rules took only the extraction half: four
+- The 0.9.0 engine and the Cloud rules took only the extraction half: four
   short English conversations, three times each. Lookups and topics were not
   tested for them.
 - The three unsupported Cloud memories were the same sentence, “VS Code is not
   used.” The source says “I do not use VS Code”. One reviewer accepted it and
   one did not.
+
+These results concern Cloud, the previous local engine with a model key, and
+developers who connect the engine with a model themselves. Automatic saving in
+Local mode on the current engine does not use a model to turn conversations
+into memories.
 
 The [raw results and both reviews](../evaluations/results/extraction-repeat-2026-12/)
 are in this repository; only local database paths were removed.

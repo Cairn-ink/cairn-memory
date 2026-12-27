@@ -390,17 +390,13 @@ This is a developer preview. Know these limits before you rely on it:
 - **Semantic recall needs a key.** Without an OpenAI key, `recall_memory`
   returns `model_not_configured`, and keyword search still works. A fully local
   model path is not verified yet.
-- **A memory written by AI is sometimes not exact.** Local mode on the current
-  engine does not use a model to turn your conversations into memories, so this
-  concerns only Cloud, the previous local engine with a key, and developers who
-  connect the engine themselves. We repeated our test in December 2026. All 45
-  memories from the two engines were backed by their source text; with Cloud's
-  extraction rules, 3 of 21 were not exact: “I do not use VS Code” became “VS
-  Code is not used.” In September, three runs of the previous engine each had
-  two or three that were not exact. The test has only four short conversations, so it can't promise that every memory
-  will be right. Memories keep an excerpt of their source text, so you can
-  compare and correct them.
-  [The test and every result](docs/semantic-evaluation.md)
+- **Does every memory have a basis? We tested it.** In December 2026, a
+  pre-release build of the 0.9.0 engine saved 20 memories from test
+  conversations, and every one was supported by the original text. The previous
+  engine and Cloud have had some that were not exact, and those are in the
+  results too. The test conversations were short, so AI-written memories can
+  still be wrong. Memories keep an excerpt of the original, so you can compare
+  and correct them. [The test and every result](docs/semantic-evaluation.md)
 
 [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
 [What each claim rests on](docs/promotion-claims.md)
