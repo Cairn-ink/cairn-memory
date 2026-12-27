@@ -114,8 +114,8 @@ profile's result.
 
 A September run with `gpt-5.6-luna` finished 34 of 36 attempts and is not in the
 table. None of its 16 memories was unsupported, but two attempts saved nothing
-for a required fact. That run used no reasoning effort; the December runs used
-low effort.
+for a required fact. That run used no reasoning effort; the December runs
+with this model used low effort.
 
 The December runs used the same questions, limits and scorer, once each. Two
 reviewers, both AI agents, labelled every memory without knowing which program
