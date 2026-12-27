@@ -43,7 +43,7 @@ export async function archiveCandidates(query, capture, batch, signer, hashSessi
     eligible = new Set(stored.flatMap((/** @type {{id: string, content: string}} */ { id, content }, /** @type {number} */ index) =>
       content ? [JSON.stringify([metadata?.[index]?.id ?? id, content])] : []));
   }
-  const facts = await readVisibilityFacts(query, scope.owner, { rawSpans: true });
+  const facts = await readVisibilityFacts(query, scope.owner, { rawSpans: true, vectors: false });
   const spanBlocked = rawSpanFilter(facts, capture, hashSessionKey);
   const candidates = positions.flatMap(index => {
     const message = batch[index];
