@@ -212,7 +212,8 @@ export function createCardVisibility({
     const actionIds = new Set(action?.factIds);
     /** @type {Promise<StoredFact[]> | undefined} */
     let allFacts;
-    const facts = () => allFacts ??= readVisibilityFacts(query, owner, { rawSpans: true })
+    // Only a forget compares its facts with the meaning of a memory. Everything else here compares texts.
+    const facts = () => allFacts ??= readVisibilityFacts(query, owner, { rawSpans: true, vectors: action !== undefined })
       .then(rows => rows.filter(({ fact }) => fact.namespace == null));
     /** @type {Promise<StoredFact[]> | undefined} */
     let actionFacts;
