@@ -394,9 +394,10 @@ This is a developer preview. Know these limits before you rely on it:
   engine does not use a model to turn your conversations into memories, so this
   concerns only Cloud, the previous local engine with a key, and developers who
   connect the engine themselves. We repeated our test in December 2026. All 45
-  memories from the two engines were backed by their source text; with Cloud, 3
-  of 21 were not exact: “I do not use VS Code” became “VS Code is not used.” The
-  test has only four short conversations, so it can't promise that every memory
+  memories from the two engines were backed by their source text; with Cloud's
+  extraction rules, 3 of 21 were not exact: “I do not use VS Code” became “VS
+  Code is not used.” In September, three runs of the previous engine each had
+  two or three that were not exact. The test has only four short conversations, so it can't promise that every memory
   will be right. Memories keep an excerpt of their source text, so you can
   compare and correct them.
   [The test and every result](docs/semantic-evaluation.md)
