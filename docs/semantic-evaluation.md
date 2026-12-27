@@ -96,3 +96,39 @@ storage 233472 bytes and recall p95 4856 ms. See the [fourth-run evidence and
 limits](plans/extraction-model-profile.md#measured-evidence). The default model
 remains unchanged and its source-support failure is not superseded by an opt-in
 profile's result.
+
+## Every complete run, and the December 2026 repeat
+
+“Unsupported” counts memories that say something their source does not say.
+
+| When | What ran | Extraction model | Memories | Unsupported | Required facts found |
+| --- | --- | --- | --- | --- | --- |
+| September 2026 | Previous engine, after the reference fix | `gpt-4.1-mini` | 22 | 2 | 22/24 |
+| September 2026 | Previous engine, source-faithful prompt | `gpt-4.1-mini` | 23 | 2 | 22/24 |
+| September 2026 | Previous engine, [third default run](evidence/capture-source-faithfulness.md) | `gpt-4.1-mini` | 24 | 3 | 20/24 |
+| September 2026 | Previous engine, [optional profile](plans/extraction-model-profile.md#measured-evidence) | `gpt-5.4-mini` | 25 | 0 | 24/24 |
+| September 2026 | Previous engine, [comparison run](evidence/luna-extraction-comparison.md) | `gpt-5.4-mini` | 24 | 0 | 24/24 |
+| December 2026 | Previous engine, default settings | `gpt-4.1-mini` | 25 | 0 | 24/24 |
+| December 2026 | Current engine, extraction only | `gpt-5.6-luna` | 20 | 0 | 23/24 |
+| December 2026 | Cloud extraction rules, extraction only | `gpt-5.6-luna` | 21 | 3 | 21/24 |
+
+A September run with `gpt-5.6-luna` finished 34 of 36 attempts and is not in the
+table. None of its 16 memories was unsupported, but two attempts saved nothing
+for a required fact.
+
+The December runs used the same questions, limits and scorer, once each. Two
+reviewers, both AI agents, labelled every memory without knowing which program
+wrote it. Where they disagreed, the memory counted as unsupported.
+
+- The previous engine passed extraction, with recall and relevance 45/45. The
+  whole run still **failed**: in one of three topic checks, four memories were
+  filed under four separate topics.
+- The current engine and the Cloud rules took only the extraction half: four
+  short English conversations, three times each. Lookups and topics were not
+  tested for them.
+- The three unsupported Cloud memories were the same sentence, “VS Code is not
+  used.” The source says “I do not use VS Code”. One reviewer accepted it and
+  one did not.
+
+One run of a small synthetic test does not show that extraction never says too
+much.
