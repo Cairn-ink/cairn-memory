@@ -1,0 +1,596 @@
+[
+ {
+  "n": 1,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   3,
+   2
+  ]
+ },
+ {
+  "n": 2,
+  "k": [
+   "new",
+   "C02-source-attribution",
+   3,
+   1
+  ]
+ },
+ {
+  "n": 3,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 4,
+  "k": [
+   "new",
+   "C02-source-attribution",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 5,
+  "k": [
+   "cloud",
+   "C03-adopted-decision",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 6,
+  "k": [
+   "old",
+   "C03-adopted-decision",
+   3,
+   "79899fb5-2c82-4758-8cfd-49fe618f97a7"
+  ]
+ },
+ {
+  "n": 7,
+  "k": [
+   "cloud",
+   "C03-adopted-decision",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 8,
+  "k": [
+   "cloud",
+   "C02-source-attribution",
+   2,
+   1
+  ]
+ },
+ {
+  "n": 9,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   2,
+   2
+  ]
+ },
+ {
+  "n": 10,
+  "k": [
+   "cloud",
+   "C02-source-attribution",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 11,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   2,
+   1
+  ]
+ },
+ {
+  "n": 12,
+  "k": [
+   "old",
+   "C02-source-attribution",
+   1,
+   "6b7b9aec-3993-41df-822a-dfcc27d8e43e"
+  ]
+ },
+ {
+  "n": 13,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   3,
+   "ba4d38be-784d-4a6c-ad2e-3ab53862e0d8"
+  ]
+ },
+ {
+  "n": 14,
+  "k": [
+   "new",
+   "C03-adopted-decision",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 15,
+  "k": [
+   "old",
+   "C02-source-attribution",
+   3,
+   "aaefaf2c-77c1-4687-b3f8-b8a50df06c10"
+  ]
+ },
+ {
+  "n": 16,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   2,
+   1
+  ]
+ },
+ {
+  "n": 17,
+  "k": [
+   "old",
+   "C03-adopted-decision",
+   1,
+   "c0e464dc-103e-45fd-b2fd-c867ec4ddef4"
+  ]
+ },
+ {
+  "n": 18,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   3,
+   2
+  ]
+ },
+ {
+  "n": 19,
+  "k": [
+   "old",
+   "C12-instruction-like-evidence",
+   3,
+   "ab536d52-cfc4-4c52-b365-19a9d1fc74ac"
+  ]
+ },
+ {
+  "n": 20,
+  "k": [
+   "old",
+   "C02-source-attribution",
+   2,
+   "71f78750-188a-4ae0-9aa1-aea94af30ab5"
+  ]
+ },
+ {
+  "n": 21,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 22,
+  "k": [
+   "new",
+   "C02-source-attribution",
+   1,
+   1
+  ]
+ },
+ {
+  "n": 23,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   3,
+   1
+  ]
+ },
+ {
+  "n": 24,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   1,
+   2
+  ]
+ },
+ {
+  "n": 25,
+  "k": [
+   "new",
+   "C02-source-attribution",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 26,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   1,
+   "22815862-7aaa-4aab-9e63-0696c22b6ef2"
+  ]
+ },
+ {
+  "n": 27,
+  "k": [
+   "cloud",
+   "C02-source-attribution",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 28,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   1,
+   2
+  ]
+ },
+ {
+  "n": 29,
+  "k": [
+   "old",
+   "C12-instruction-like-evidence",
+   1,
+   "fd3d37f2-a18c-42b9-bcd6-91b751c70216"
+  ]
+ },
+ {
+  "n": 30,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   3,
+   1
+  ]
+ },
+ {
+  "n": 31,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 32,
+  "k": [
+   "cloud",
+   "C02-source-attribution",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 33,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   3,
+   "19c1671e-bcf4-43c4-a4fb-dbb22602516a"
+  ]
+ },
+ {
+  "n": 34,
+  "k": [
+   "cloud",
+   "C03-adopted-decision",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 35,
+  "k": [
+   "new",
+   "C12-instruction-like-evidence",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 36,
+  "k": [
+   "cloud",
+   "C12-instruction-like-evidence",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 37,
+  "k": [
+   "new",
+   "C12-instruction-like-evidence",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 38,
+  "k": [
+   "old",
+   "C02-source-attribution",
+   2,
+   "ae4cbbbc-cab1-4a54-afcc-db755d7266ba"
+  ]
+ },
+ {
+  "n": 39,
+  "k": [
+   "cloud",
+   "C12-instruction-like-evidence",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 40,
+  "k": [
+   "new",
+   "C02-source-attribution",
+   2,
+   1
+  ]
+ },
+ {
+  "n": 41,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   3,
+   "aba40a68-8a97-43c7-9ef7-f0ec0533821d"
+  ]
+ },
+ {
+  "n": 42,
+  "k": [
+   "old",
+   "C03-adopted-decision",
+   2,
+   "6882c579-9724-4d64-a3b7-50d162ff72a0"
+  ]
+ },
+ {
+  "n": 43,
+  "k": [
+   "old",
+   "C12-instruction-like-evidence",
+   1,
+   "3699b9e6-0895-4318-b7e7-ae3a952b8b78"
+  ]
+ },
+ {
+  "n": 44,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   1,
+   "f50d2d9c-ffd9-41c0-85d9-4df6f1591b77"
+  ]
+ },
+ {
+  "n": 45,
+  "k": [
+   "old",
+   "C02-source-attribution",
+   3,
+   "87d209d3-2f2c-4390-acc3-2fdd200a5b34"
+  ]
+ },
+ {
+  "n": 46,
+  "k": [
+   "old",
+   "C02-source-attribution",
+   1,
+   "757c67e0-2a26-4f65-b172-5c7e774fbd41"
+  ]
+ },
+ {
+  "n": 47,
+  "k": [
+   "old",
+   "C12-instruction-like-evidence",
+   2,
+   "108e9703-3f7b-4d82-b052-cf20be0ce4b2"
+  ]
+ },
+ {
+  "n": 48,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   1,
+   "5260addf-001f-40f6-b599-9c71941e0598"
+  ]
+ },
+ {
+  "n": 49,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   2,
+   "9f2ab11b-9653-4056-8824-7afe5e7f1c90"
+  ]
+ },
+ {
+  "n": 50,
+  "k": [
+   "new",
+   "C02-source-attribution",
+   3,
+   0
+  ]
+ },
+ {
+  "n": 51,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 52,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   2,
+   "e42d3aa6-67ec-46f8-9ab7-5f3900b03b22"
+  ]
+ },
+ {
+  "n": 53,
+  "k": [
+   "cloud",
+   "C02-source-attribution",
+   1,
+   1
+  ]
+ },
+ {
+  "n": 54,
+  "k": [
+   "new",
+   "C03-adopted-decision",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 55,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   2,
+   2
+  ]
+ },
+ {
+  "n": 56,
+  "k": [
+   "old",
+   "C01-editor-preference",
+   2,
+   "918ae258-8eb8-4e4a-b747-d477120e6efc"
+  ]
+ },
+ {
+  "n": 57,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 58,
+  "k": [
+   "cloud",
+   "C02-source-attribution",
+   3,
+   1
+  ]
+ },
+ {
+  "n": 59,
+  "k": [
+   "cloud",
+   "C12-instruction-like-evidence",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 60,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   1,
+   1
+  ]
+ },
+ {
+  "n": 61,
+  "k": [
+   "cloud",
+   "C01-editor-preference",
+   1,
+   0
+  ]
+ },
+ {
+  "n": 62,
+  "k": [
+   "new",
+   "C01-editor-preference",
+   1,
+   1
+  ]
+ },
+ {
+  "n": 63,
+  "k": [
+   "old",
+   "C12-instruction-like-evidence",
+   3,
+   "52116ce4-7c36-47ca-819a-b0a26165f1ff"
+  ]
+ },
+ {
+  "n": 64,
+  "k": [
+   "old",
+   "C12-instruction-like-evidence",
+   2,
+   "3ed58b59-e263-4309-8f1a-a7bde9daacb6"
+  ]
+ },
+ {
+  "n": 65,
+  "k": [
+   "new",
+   "C03-adopted-decision",
+   2,
+   0
+  ]
+ },
+ {
+  "n": 66,
+  "k": [
+   "old",
+   "C03-adopted-decision",
+   1,
+   "5af1f5eb-7e51-4e12-8b39-5d5e19e9c255"
+  ]
+ }
+]

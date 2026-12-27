@@ -114,7 +114,8 @@ profile's result.
 
 A September run with `gpt-5.6-luna` finished 34 of 36 attempts and is not in the
 table. None of its 16 memories was unsupported, but two attempts saved nothing
-for a required fact.
+for a required fact. That run used no reasoning effort; the December runs used
+low effort.
 
 The December runs used the same questions, limits and scorer, once each. Two
 reviewers, both AI agents, labelled every memory without knowing which program
@@ -122,13 +123,16 @@ wrote it. Where they disagreed, the memory counted as unsupported.
 
 - The previous engine passed extraction, with recall and relevance 45/45. The
   whole run still **failed**: in one of three topic checks, four memories were
-  filed under four separate topics.
+  filed under four separate topics. The reviewers disagreed about the other two.
 - The current engine and the Cloud rules took only the extraction half: four
   short English conversations, three times each. Lookups and topics were not
   tested for them.
 - The three unsupported Cloud memories were the same sentence, “VS Code is not
   used.” The source says “I do not use VS Code”. One reviewer accepted it and
   one did not.
+
+The [raw results and both reviews](../evaluations/results/extraction-repeat-2026-12/)
+are in this repository; only local database paths were removed.
 
 One run of a small synthetic test does not show that extraction never says too
 much.

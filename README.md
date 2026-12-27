@@ -395,9 +395,10 @@ This is a developer preview. Know these limits before you rely on it:
   concerns only Cloud, the previous local engine with a key, and developers who
   connect the engine themselves. We repeated our test in December 2026. All 45
   memories from the two engines were backed by their source text; with Cloud, 3
-  of 21 left out who the fact was about. The test has only four short
-  conversations, so it can't promise that every memory will be right. Every
-  memory keeps the text it was saved from, so you can compare and correct it.
+  of 21 were not exact: “I do not use VS Code” became “VS Code is not used.” The
+  test has only four short conversations, so it can't promise that every memory
+  will be right. Every memory keeps an excerpt of its source text, so you can
+  compare and correct it.
   [The test and every result](docs/semantic-evaluation.md)
 
 [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
