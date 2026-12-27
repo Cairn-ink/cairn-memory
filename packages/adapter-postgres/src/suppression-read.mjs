@@ -23,18 +23,19 @@ const MAX_COMPARISONS = 262144;
 const STORABLE = /^[^\u0000\uD800-\uDFFF]+$/u;
 const overFactCap = Symbol("over suppression fact cap");
 
-const FACT_COLUMNS = `f.fact_id, f.action_id, f.kind, f.origin, f.mode, f.body, f.slot,
+const factColumns = (/** @type {string} */ body) => `f.fact_id, f.action_id, f.kind, f.origin, f.mode, ${body}, f.slot,
   f.incarnation, f.epoch::text, trunc(EXTRACT(EPOCH FROM f.created_at) * 1000000)::text AS created_at_us`;
 const FACT_SCOPE = `f.user_id = $1 AND (f.body ->> 'namespace') COLLATE "C" IS NOT DISTINCT FROM $2`;
 
 // Only a canonical singleton SHA exact fact can be pruned, and only when every
 // passage has SHA evidence. Full, mixed, keyed, and inconsistent projections
-// still reach core. Check the body against the lookup row before ruling it out.
+// still reach core, without their vectors: a snapshot is compared with texts only.
+// Check the body against the lookup row before ruling it out.
 const SNAPSHOT_FACTS = `WITH hits AS (
     SELECT DISTINCT fact_id FROM core_fact_digests
     WHERE user_id = $1 AND value = ANY($6::text[])
   )
-  SELECT ${FACT_COLUMNS} FROM core_suppression_facts f
+  SELECT ${factColumns("f.body #- '{text,embedding}' AS body")} FROM core_suppression_facts f
   LEFT JOIN hits USING (fact_id)
   WHERE ${FACT_SCOPE} AND (
     ($3 AND f.kind = 'session') OR ($4 AND f.kind = 'window') OR
@@ -58,7 +59,7 @@ const SNAPSHOT_FACTS = `WITH hits AS (
   )
   ORDER BY f.epoch LIMIT ${MAX_FACTS + 1}`;
 
-const TARGET_FACTS = `SELECT ${FACT_COLUMNS} FROM core_suppression_facts f
+const TARGET_FACTS = `SELECT ${factColumns("f.body")} FROM core_suppression_facts f
   WHERE ${FACT_SCOPE} AND (
     (f.kind = 'identity' AND (f.body ->> 'memoryId') COLLATE "C" = $3)
     OR ($4 AND f.kind IN ('text', 'session', 'window'))
@@ -167,9 +168,10 @@ function decodeFacts(rows, scope, readFact) {
   });
 }
 
-/** @param {Connection["query"]} query @param {Scope} scope @param {VisibilityFactReader} readFact @param {boolean} [textOnly] */
-async function legacyFacts(query, scope, readFact, textOnly = false) {
-  const facts = await readPreparedVisibilityFacts(query, scope.owner, { legacyOnly: true, textOnly, limit: MAX_FACTS + 1 }, readFact);
+/** @param {Connection["query"]} query @param {Scope} scope @param {VisibilityFactReader} readFact
+ * @param {{ textOnly?: boolean, vectors?: boolean }} [options] */
+async function legacyFacts(query, scope, readFact, { textOnly = false, vectors = true } = {}) {
+  const facts = await readPreparedVisibilityFacts(query, scope.owner, { legacyOnly: true, textOnly, vectors, limit: MAX_FACTS + 1 }, readFact);
   if (facts.length > MAX_FACTS) throw overFactCap;
   return scope.namespace === null ? facts : [];
 }
@@ -216,7 +218,7 @@ export function createSuppressionReads({ textMarks = false, hashSessionKey, allo
         // A text-only retry does not spend its fact budget on legacy windows or sessions.
         const readFact = visibilityFactReader(tx, run);
         // The host's rows come first: a row can be left out because of its core fact, so that has to be read afterwards.
-        const legacy = await legacyFacts(query, scoped, readFact, textOnly);
+        const legacy = await legacyFacts(query, scoped, readFact, { textOnly, vectors: false });
         const { rows } = await query(SNAPSHOT_FACTS, [
           scoped.owner, scoped.namespace, session !== undefined, occurredAtMs.length > 0,
           passages?.length !== 0, digestValues, slotPrefix,

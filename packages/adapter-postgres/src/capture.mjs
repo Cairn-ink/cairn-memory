@@ -170,7 +170,7 @@ export function preparedArchive(token, key, batch, snapshot) {
 /** @typedef {Pick<CaptureOptions, "fingerprintKeys" | "wholeDocuments">} ForgetOptions */
 /** @param {Query} query @param {CaptureKey} key @param {ForgetOptions} options */
 async function captureForgetFilter(query, { scope }, { fingerprintKeys, wholeDocuments }) {
-  const facts = await readVisibilityFacts(query, scope.owner, { textOnly: true });
+  const facts = await readVisibilityFacts(query, scope.owner, { textOnly: true, vectors: false });
   const texts = facts.flatMap(({ fact }) => fact.kind === "text" && fact.origin === "forget" &&
     (fact.namespace ?? null) === scope.namespace ? [fact] : []);
   if (!texts.length) return;
