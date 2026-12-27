@@ -16,7 +16,9 @@ const forgotten = "The orchard gate code changes every spring.";
 const legacyForgotten = "The quarry closes on Fridays.";
 const alike = "Each spring somebody picks another number for the orchard entrance.";
 const other = "The lighthouse keeper paints the stairs in June.";
-const vectors = new Map([[forgotten, axis(1)], [legacyForgotten, axis(0, 1)], [alike, axis(0.99, 0, 0.05)], [other, axis(0, 0, 0, 1)]]);
+const stairs = "Every summer the steps of the beacon tower are given a fresh coat.";
+const vectors = new Map([[forgotten, axis(1)], [legacyForgotten, axis(0, 1)], [alike, axis(0.99, 0, 0.05)], [other, axis(0, 0, 0, 1)],
+  [stairs, axis(0, 0, 0, 0.99, 0.05)]]);
 
 async function open(t) {
   const { pool, source } = await migrationDatabase(t);
@@ -48,10 +50,20 @@ async function open(t) {
   };
   await pool.query("INSERT INTO users (id) VALUES ($1)", [scope.owner]);
   await pool.query("INSERT INTO core_owner_state (user_id, legacy_facts_ready) VALUES ($1, true)", [scope.owner]);
-  const fact = { ...scope, kind: "text", mode: "full", origin: "forget", actionId: "forget",
-    text: { digests: [await coreDigest(forgotten)], embedding: [...axis(1)] } };
-  const incarnation = createHash("sha256").update(factIncarnationBody(fact)).digest("hex");
-  await uow.run(scope.owner, {}, tx => suppressions.writeFact(tx, fact, incarnation));
+  async function forget(text, actionId) {
+    const fact = { ...scope, kind: "text", mode: "full", origin: "forget", actionId,
+      text: { digests: [await coreDigest(text)], embedding: [...vectors.get(text)] } };
+    const incarnation = createHash("sha256").update(factIncarnationBody(fact)).digest("hex");
+    return uow.run(scope.owner, {}, tx => suppressions.writeFact(tx, fact, incarnation));
+  }
+  // Saved before the forget: a later save is new.
+  async function remember(id, text) {
+    await pool.query(`INSERT INTO memories
+        (id, user_id, text, text_hash, kind, source_kind, embedding, embedding_model, created_at, updated_at)
+      VALUES ($1, $2, $3, $4, 'fact', 'mcp', $5, 'fixture', now() - interval '1 day', now() - interval '1 day')`,
+    [id, scope.owner, text, (await coreDigest(text)).value, JSON.stringify([...vectors.get(text)])]);
+  }
+  await forget(forgotten, "forget");
   await pool.query(`INSERT INTO suppressions (id, user_id, kind, origin, text_hash, embedding, redaction_version)
     VALUES ('legacy', $1, 'text', 'forget', $2, $3, 1)`,
   [scope.owner, (await coreDigest(legacyForgotten)).value, JSON.stringify([...axis(0, 1)])]);
@@ -65,7 +77,7 @@ async function open(t) {
       return texts.map(text => vectors.get(text) ?? [...vectors].find(([known]) => known.toLowerCase() === text.toLowerCase())?.[1] ?? axis(0, 0, 0, 0, 1));
     } } });
   let number = 0;
-  return { pool, uow, suppressions, memories, delivered,
+  return { pool, uow, suppressions, memories, delivered, forget, remember, cards: pg.createPostgresDocumentCardStore(options),
     async save(content, extracted = [content]) {
       items = extracted;
       const event = { client: "client", sessionId: `session-${++number}`, eventId: `event-${number}` };
@@ -113,11 +125,7 @@ test("what a save compares is the stored fact, apart from the vector", migration
 
 test("a list without vectors is not used again where a transaction compares meanings", migrationDbTest, async t => {
   const store = await open(t);
-  // Saved before the forget: a later save is new.
-  await store.pool.query(`INSERT INTO memories
-      (id, user_id, text, text_hash, kind, source_kind, embedding, embedding_model, created_at, updated_at)
-    VALUES ('alike', $1, $2, $3, 'fact', 'mcp', $4, 'fixture', now() - interval '1 day', now() - interval '1 day')`,
-  [scope.owner, alike, (await coreDigest(alike)).value, JSON.stringify([...vectors.get(alike)])]);
+  await store.remember("alike", alike);
   await store.uow.run(scope.owner, {}, async tx => {
     for (const round of [1, 2]) {
       const { passages } = await snapshotOf(store, tx, { client: "client", sessionId: "session" });
@@ -139,4 +147,28 @@ test("a save still withholds the forgotten text and what means the same", migrat
   assert.deepEqual((await store.save(legacyForgotten)).saved, [other]);
   const { rows } = await store.pool.query("SELECT content FROM raw_messages WHERE user_id = $1 AND content <> ''", [scope.owner]);
   assert.deepEqual(rows.map(({ content }) => content), [`We met today. ${other}`]);
+});
+
+test("a card is read without vectors, and a forget compares its memories by meaning", migrationDbTest, async t => {
+  const store = await open(t);
+  await store.remember("other", other);
+  const body = "Notes about the coast.";
+  await store.uow.run(scope.owner, {}, tx => store.cards.put(tx, scope, { id: "card", scope, origin: "manual", title: "Coast", body,
+    contentHash: createHash("sha256").update(body).digest("hex"), date: null, sourceMessage: null,
+    sourceMemories: [{ id: "other", revision: 1 }], sentences: [], stale: [] }));
+  store.delivered.length = 0;
+  const read = work => store.uow.run(scope.owner, { readOnly: true }, work);
+  assert.deepEqual((await read(tx => store.cards.list(tx, scope))).map(({ id }) => id), ["card"]);
+  const lists = store.delivered.filter(({ rowCheck }) => !rowCheck);
+  assert.notEqual(lists.length, 0);
+  assert.deepEqual(lists.filter(({ vector }) => vector), []);
+
+  const { factId } = await store.forget(stairs, "by meaning");
+  const stateFor = async factIds => {
+    const [{ input }] = await read(tx => store.cards.listForPurge(tx, scope, undefined, { actionId: "by meaning", factIds }));
+    return input.memoryStates.get("other").status;
+  };
+  assert.equal(await stateFor([]), "visible");
+  assert.equal(await stateFor([factId]), "suppressed");
+  assert.deepEqual(await read(tx => store.cards.list(tx, scope)), []);
 });
