@@ -64,8 +64,10 @@ Codex 還要到 `/hooks` 允許 Cairn 的設定。一台電腦一次只能用一
 套件名稱是 `@cairn-ink/memory`。npm 和 PyPI 上沒有 scope 的 `cairn-memory`
 是別人的專案，跟這裡無關。
 
-**npm 上的安裝程式現在是 0.7.8。** 這一頁關於本機模式和 Codex 的說明，有些內容比它新，
-npm 上還沒有。[Changelog](CHANGELOG.md) 裡標「not published」的版本就是這些。
+**npm 上的安裝程式現在是 0.7.8。** 這一頁和 `docs/` 裡關於本機模式和 Codex 的說明，
+有些內容比它新，npm 上還沒有。[Changelog](CHANGELOG.md) 裡標「not published」的
+版本就是這些。有一點跟隱私有關：用 0.7.8 時，AI 幫你忘記或更正 Cairn 裡東西的那一輪
+還是會存，本機模式和雲端模式的 Codex 都是。要移除，請刪掉那段對話。
 
 ## 開始使用
 
@@ -317,7 +319,7 @@ Codex 的規則，以及外掛的隱私約定。
 - **直接呼叫引擎的整合。** 若你的整合直接呼叫引擎，或用 `--retained-raw-profile` 啟動 MCP 伺服器：依 id 讀取已保存的對話、列出已保存的對話，目前還不會因「忘記」而停止。沒有用離線安全遷移升級過的資料庫，仍會回傳被忘記或更正所隱藏的對話及其文字；升級過的資料庫會回傳不含文字的隱藏對話，而且忘記之後，列出已保存的對話與已保存文字的用量摘要會被拒絕（`evidence_unavailable`、`source_unavailable`）。搜尋、回想與記憶來源不會回傳隱藏的對話。`cairn-memory raw delete --conversation ID --yes` 可以移除隱藏對話的已保存文字。安裝好的設定不會開放這些讀取端。其他只有直接整合才會碰到的限制（忘記之後的 session start 與摘要讀取、清理前的索引詞彙統計）列在 [Changelog](CHANGELOG.md)。
 - **語意回想需要金鑰。** 沒有 OpenAI 金鑰時，`recall_memory` 會回報
   `model_not_configured`，關鍵字搜尋照常可用。完全在本機跑模型的路徑還沒有驗證。
-- **每則記憶都有根據嗎？我們考過。** 2026 年 12 月，0.9.0 的引擎從測試對話存出
+- **每則記憶都有根據嗎？我們考過。** 2026 年 12 月，還沒發佈的 0.9.0 引擎從測試對話存出
   20 則記憶，每一則都在原文找得到根據；前一版引擎和 Cloud 有過幾則不準的，也都列在
   結果裡。考題是短對話，AI 整理還是可能出錯；記憶會附一段原文，可以對照和修改。
   [考題和每次的結果（英文）](docs/semantic-evaluation.md)

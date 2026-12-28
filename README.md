@@ -68,9 +68,12 @@ runs one mode at a time, and memories do not move between modes.
 The package is `@cairn-ink/memory`. The unscoped packages named `cairn-memory`
 on npm and PyPI are unrelated projects.
 
-**npm has installer 0.7.8.** Some of what this page says about Local mode and
-about Codex came after it and is not on npm yet. The [changelog](CHANGELOG.md)
-lists it under the versions marked “not published”.
+**npm has installer 0.7.8.** Some of what this page and the pages in `docs/` say
+about Local mode and about Codex came after it and is not on npm yet. The
+[changelog](CHANGELOG.md) lists it under the versions marked “not published”.
+One difference matters for your privacy: with 0.7.8, the turn in which your
+assistant forgets or corrects something in Cairn is still saved, in Local mode
+and for Codex in Cloud mode. To remove it, delete that conversation.
 
 ## Use it
 

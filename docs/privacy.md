@@ -268,7 +268,7 @@ An explicitly paired plugin uses the recorded durable shared root:
   creates that file, and resuming deletes the symlink;
 - `codex-tripwire.json`: a random token only. Codex cursors record the same token,
   and a new one makes every Codex session start again at its next hook;
-- `codex-short-recall.json`: whether the service offers the short form of recall, and until
+- `codex-short-recall.json` (from installer 0.8.1, not published yet): whether the service offers the short form of recall, and until
   when that is known: two times, and the name of the record in `hosted-pause/`;
 - `sessions/*.json`: byte cursors, pending retry bounds, generation, incomplete-line discard state,
   and an optional `ownSkillTurn: true` boolean (no command or response content),
@@ -786,7 +786,8 @@ of an originally interactive thread from evading the default: Codex's
 [resume writer](https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/rollout/src/recorder.rs#L938)
 appends without replacing its original source header. Only the boolean marker
 is retained in the trusted worker handoff; command arguments are never persisted.
-The hooks of such a run also note the id of its turn next to the position in the
+From installer 0.8.1 (not published yet), the hooks of such a run also note the id of
+its turn next to the position in the
 conversation, without any text. The worker leaves that turn out when it later
 sends what the person said, and holds replies back until the person's next
 message.
