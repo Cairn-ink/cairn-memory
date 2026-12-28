@@ -283,8 +283,8 @@ An explicitly paired plugin uses the recorded durable shared root:
   to be saved all the same, `commandSince: true` when a command of Claude Code itself, such as
   `/model`, came after it, and `provenFrom`, a position in the transcript;
 - `hosted-pause/` (Linux and macOS): whether memory was last seen paused on the website, and
-  the number of that pause. From plugin 0.3.16, and with the Codex hooks that came with it,
-  there is one record for each account. Its name is a hash of the endpoint and of the hash
+  the number of that pause. From plugin 0.3.16, and with the Codex hooks of installer 0.8.1
+  (not published yet), there is one record for each account. Its name is a hash of the endpoint and of the hash
   in `hostedAccount`. A pause that could not be written at once waits in
   `hosted-pause-pending/` under the same name;
 - `hosted-pause-seen.json` (native Windows, from 0.3.14): the website pause generation
@@ -857,7 +857,8 @@ output checks only the local published pause barrier (in-process state on native
 Windows). A fetch that is sent again observes again.
 A recall already in flight when you pause can still complete for that one prompt;
 nothing is sent after the pause is seen by that hook. Capture and its detached
-worker retain their initial and pre-dispatch observations, in both clients.
+worker retain their initial and pre-dispatch observations, in both clients. For
+Codex, this describes the hooks of installer 0.8.1, which is not published yet.
 Unavailable state blocks both operations. The foreground capture launcher does
 not fetch hosted state; its detached worker performs the observations.
 

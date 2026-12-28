@@ -51,8 +51,8 @@ use `off` to restore the default. This setting enables both capture and recall
 for exec. `status` shows it only when enabled; rerunning setup preserves it.
 The hooks read the transcript's session-bound `session_meta.payload.source`,
 and also detect a native exec ancestor for `exec resume` of an older CLI thread.
-What such a run adds to the conversation is not sent later either, together with
-your next turn.
+From installer 0.8.1 (not published yet), what such a run adds to the conversation
+is not sent later either, together with your next turn.
 If the header is missing or cannot be verified, they skip capture and injection.
 Interactive sessions with verified CLI headers continue normally. Threads on the
 Codex app-server (the TUI since 0.160, the VS Code extension and the desktop app)
