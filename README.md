@@ -72,8 +72,11 @@ on npm and PyPI are unrelated projects.
 about Local mode and about Codex came after it and is not on npm yet. The
 [changelog](CHANGELOG.md) lists it under the versions marked “not published”.
 One difference matters for your privacy: with 0.7.8, the turn in which your
-assistant forgets or corrects something in Cairn is still saved, in Local mode
-and for Codex in Cloud mode. To remove it, delete that conversation.
+assistant forgets or corrects something in Cairn can still be saved, in Local
+mode and for Codex in Cloud mode. That turn can repeat what you wanted
+forgotten. To remove it, delete that conversation: with `raw delete` in Local
+mode, or under [Sources](https://cairn.ink/sea?depth=source) on cairn.ink in
+Cloud mode, which also deletes the memories and cards made from it.
 
 ## Use it
 

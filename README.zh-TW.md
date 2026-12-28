@@ -67,7 +67,9 @@ Codex 還要到 `/hooks` 允許 Cairn 的設定。一台電腦一次只能用一
 **npm 上的安裝程式現在是 0.7.8。** 這一頁和 `docs/` 裡關於本機模式和 Codex 的說明，
 有些內容比它新，npm 上還沒有。[Changelog](CHANGELOG.md) 裡標「not published」的
 版本就是這些。有一點跟隱私有關：用 0.7.8 時，AI 幫你忘記或更正 Cairn 裡東西的那一輪
-還是會存，本機模式和雲端模式的 Codex 都是。要移除，請刪掉那段對話。
+還是可能會存，本機模式和雲端模式的 Codex 都是。那一輪可能又提到你要忘掉的內容。
+要移除，請刪掉那段對話：本機模式用 `raw delete`；雲端模式到 cairn.ink 的
+[「來源」](https://cairn.ink/zh-Hant/sea?depth=source)裡刪，從那段對話整理出來的記憶和卡片也會一起刪掉。
 
 ## 開始使用
 
