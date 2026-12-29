@@ -50,9 +50,9 @@ npx @cairn-ink/memory setup
 | --- | --- | --- |
 | 帳號 | 不需要 | 需要 [cairn.ink](https://cairn.ink) 帳號，用瀏覽器登入一次 |
 | 記憶放在哪 | 這台電腦上的 SQLite 資料庫 | cairn.ink |
-| 自動保存什麼 | 你和 Claude Code、Codex 的對話，以明文保存（Linux、WSL 和 macOS） | 你的對話，由 cairn.ink 整理成記憶 |
+| 自動保存什麼 | 你和 Claude Code、Codex 的對話，以明文保存（Linux 和 WSL；macOS 目前只有 Claude Code） | 你的對話，由 cairn.ink 整理成記憶（Codex 目前只有 Linux 和 WSL） |
 | 存一筆記憶 | 你開口，agent 才存 | 自動，也可以請 agent 存 |
-| 怎麼找回來 | 你問，agent 才去查 | 每次提問自動帶入相關記憶 |
+| 怎麼找回來 | 你問，agent 才去查 | 每次提問自動帶入相關記憶（Codex 目前只有 Linux 和 WSL） |
 | 換一台電腦 | 不會同步 | 登入後是同一份記憶 |
 | 費用 | 免費 | 見[方案與價格](https://cairn.ink/zh-Hant/pricing) |
 
@@ -63,6 +63,13 @@ Codex 還要到 `/hooks` 允許 Cairn 的設定。一台電腦一次只能用一
 
 套件名稱是 `@cairn-ink/memory`。npm 和 PyPI 上沒有 scope 的 `cairn-memory`
 是別人的專案，跟這裡無關。
+
+**npm 上的安裝程式現在是 0.7.8。** 這一頁和 `docs/` 裡關於本機模式和 Codex 的說明，
+有些內容比它新，npm 上還沒有。[Changelog](CHANGELOG.md) 裡標「not published」的
+版本就是這些。有一點跟隱私有關：用 0.7.8 時，AI 幫你忘記或更正 Cairn 裡東西的那一輪
+還是可能會存，本機模式和雲端模式的 Codex 都是。那一輪可能又提到你要忘掉的內容。
+要移除，請刪掉那段對話：本機模式用 `raw delete`；雲端模式到 cairn.ink 的
+[「來源」](https://cairn.ink/zh-Hant/sea?depth=source)裡刪，從那段對話整理出來的記憶和卡片也會一起刪掉。
 
 ## 開始使用
 
@@ -84,8 +91,8 @@ Codex 還要到 `/hooks` 允許 Cairn 的設定。一台電腦一次只能用一
 
 如果 agent 沒有去用記憶工具，直接點名：「用 cairn-local 的記憶工具」。
 
-本機模式也會在你工作時把對話存下來，之後可以直接問（Linux、WSL 和 macOS；
-見[目前狀態](#目前狀態)）：
+本機模式也會在你工作時把對話存下來，之後可以直接問（Linux、WSL，以及 macOS 上的
+Claude Code；見[目前狀態](#目前狀態)）：
 
 ```text
 上週我們對資料庫搬遷做了什麼決定？
@@ -114,7 +121,7 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
 
 | 層 | 放什麼 | 本機模式 | 雲端模式 |
 | --- | --- | --- | --- |
-| **對話** | 講過的內容，以可搜尋的文字保存 | 自動存在你的電腦上（Linux、WSL 和 macOS） | 送到 cairn.ink |
+| **對話** | 講過的內容，以可搜尋的文字保存 | 自動存在你的電腦上（Linux 和 WSL；macOS 上的 Claude Code） | 送到 cairn.ink |
 | **記憶** | 值得留下的偏好、決定和事實，每筆都附 Source Receipt | 你或 agent 開口才存 | 從對話自動整理出來，也可以開口存 |
 | **卡片** | 用你存下的內容做成、可以搜尋的頁面 | 新版的本機引擎會在你的電腦上用選出的已保存訊息建立卡片 | 把相關記憶整理成主題頁，連成你在 cairn.ink 上瀏覽的地圖 |
 
@@ -134,11 +141,10 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
   `/cairn-memory:pause` 和 `/cairn-memory:resume`。暫停期間的內容事後不會補存。
 - **兩個工具。** 第一次一起設定只要用瀏覽器登入一次。先裝 Claude Code、後加
   Codex，需要用同一個帳號再登入一次。
-- **Codex。** 自動記憶支援 Linux、WSL 和 macOS。Codex 換了新版本，Cairn 會自己
+- **Codex。** 自動記憶目前只支援 Linux 和 WSL。Codex 換了新版本，Cairn 會自己
   檢查，檢查的時候照常保存。如果 Codex 改掉了 Cairn 要讀的東西，就先停止保存，
   並在 Codex 裡提醒你更新 Cairn。`npx @cairn-ink/memory status` 會顯示目前的狀況。
-  ChatGPT 桌面 App 裡的 Codex 還不支援。如果你在支援 macOS 之前就在 Mac 上設定過
-  Codex，請再執行一次 setup，它會先問過你，才打開自動記憶。`codex exec`
+  在 macOS 上只支援記憶工具，不會自動保存，也不會自動帶入記憶。`codex exec`
   這類自動執行的工作預設不會保存，要另外開啟。
 
 在工作對話上開啟之前，請先讀
@@ -154,8 +160,8 @@ Codex 的規則，以及外掛的隱私約定。
   `data/memory.sqlite`，明文搜尋索引放在旁邊的 `memory.sqlite.raw-search`。
   不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
   安裝時會從 npm 下載引擎需要的套件。
-- **已保存的對話。** 在 Linux、WSL 和 macOS 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
-  這個資料庫。資料庫沒有大小上限；有些安裝還在用的舊版引擎，存到 200 MB 就會停止保存。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
+- **已保存的對話。** 在 Linux 和 WSL 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
+  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
   `npx @cairn-ink/memory setup --local --no-capture` 或
   `npx @cairn-ink/memory config --local-capture off` 關閉。升級後也可用這兩個指令。
   不加 `--client` 就會關閉兩個工具的對話儲存，之後才加入的工具也適用。
@@ -292,10 +298,9 @@ Codex 的規則，以及外掛的隱私約定。
   可能不在裡面，所以查不到不代表沒存到。大約 50,000 則以上的歷史可能永遠建不完。
 - **本機模式要你開口才會回想。** 本機模式不會自己把記憶帶進提問，你問了，
   agent 才去查。
-- **平台。** 自動保存在 Linux、WSL、macOS 上執行，Claude Code 和 Codex 都有。
-  ChatGPT 桌面 App 裡的 Codex 還不支援。在 macOS 上，分不清楚 Codex 是你開的還是
-  程式自動開的，那段對話就不存；`npx @cairn-ink/memory status` 會說有幾段。
-  Windows 原生環境下 `setup --local` 會拒絕執行，請用 WSL，或照
+- **平台。** 自動保存在 Linux、WSL 上執行；macOS 從安裝器 0.6.7 起支援 Claude Code。
+  Codex 在 macOS 還不支援自動保存，但記憶工具可以用；若只要設定 Claude Code，請執行
+  `npx @cairn-ink/memory setup --local --client claude`。Windows 原生環境下 `setup --local` 會拒絕執行，請用 WSL，或照
   [PowerShell 原始碼安裝指南（英文）](docs/windows-install.md)操作。
 - **macOS 上用 Homebrew 裝的 Node。** 安裝時會記下 Node 帶版本號的路徑，所以
   `brew upgrade` 更新 Node 之後請重新執行 setup。
@@ -304,9 +309,11 @@ Codex 的規則，以及外掛的隱私約定。
   `CLAUDE_CONFIG_DIR` 或 `CODEX_HOME` 指定的路徑。如果 Claude Code 把 MCP 項目寫到
   自訂的 `CLAUDE_CONFIG_DIR`，本機安裝會檢查 `~/.claude.json`，可能因為無法確認
   該項目而停止。
-- **刪除的文字與搜尋索引。** 刪除對話或忘記記憶時，那段文字會立刻從 Cairn 的
-  資料庫移除，之後不會再出現；只是因「忘記」而隱藏的對話仍然保存著，要刪除才會
-  移除。搜尋不會回傳被刪除的文字，但本機搜尋索引檔可能還留著被刪內容的詞彙清單
+- **刪除的文字與搜尋索引。** 刪除一段對話之後，搜尋和你的 AI 工具就拿不到它了。如果
+  你從它開過分支，分支也要刪：每個分支都是另一段對話，裡面可能有同樣的字。
+  搜尋不會回傳被刪除的文字，除非你留著的原本那段或分支裡還有。你電腦上的資料庫檔案裡，
+  可能還留著刪掉的字的一部分。只是因「忘記」而隱藏的對話仍然保存著，要刪除才會移除。
+  本機搜尋索引檔可能還留著被刪內容的詞彙清單
   （開啟語意搜尋時還有向量），要等背景清理移除。清理只在 Cairn 執行時進行，資料
   多時可能要一段時間，而不再使用的搜尋設定留下的索引檔不會被清理。和多數資料庫
   一樣，刪掉的文字也可能留在檔案未使用的空間，直到被覆寫。
@@ -314,8 +321,10 @@ Codex 的規則，以及外掛的隱私約定。
 - **直接呼叫引擎的整合。** 若你的整合直接呼叫引擎，或用 `--retained-raw-profile` 啟動 MCP 伺服器：依 id 讀取已保存的對話、列出已保存的對話，目前還不會因「忘記」而停止。沒有用離線安全遷移升級過的資料庫，仍會回傳被忘記或更正所隱藏的對話及其文字；升級過的資料庫會回傳不含文字的隱藏對話，而且忘記之後，列出已保存的對話與已保存文字的用量摘要會被拒絕（`evidence_unavailable`、`source_unavailable`）。搜尋、回想與記憶來源不會回傳隱藏的對話。`cairn-memory raw delete --conversation ID --yes` 可以移除隱藏對話的已保存文字。安裝好的設定不會開放這些讀取端。其他只有直接整合才會碰到的限制（忘記之後的 session start 與摘要讀取、清理前的索引詞彙統計）列在 [Changelog](CHANGELOG.md)。
 - **語意回想需要金鑰。** 沒有 OpenAI 金鑰時，`recall_memory` 會回報
   `model_not_configured`，關鍵字搜尋照常可用。完全在本機跑模型的路徑還沒有驗證。
-- **抽取品質。** 引擎預設用模型抽取記憶的品質，還沒通過我們自己訂的來源支持
-  標準。證據和保留下來的失敗案例都在[已知限制（英文）](docs/limitations.md)。
+- **每則記憶都有根據嗎？我們考過。** 2026 年 12 月，還沒發佈的 0.9.0 引擎從測試對話存出
+  20 則記憶，每一則都在原文找得到根據；前一版引擎和 Cloud 有過幾則不準的，也都列在
+  結果裡。考題是短對話，AI 整理還是可能出錯；記憶會附一段原文，可以對照和修改。
+  [考題和每次的結果（英文）](docs/semantic-evaluation.md)
 
 [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
 [每項主張的依據（英文）](docs/promotion-claims.md)

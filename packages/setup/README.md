@@ -11,7 +11,7 @@ Requires Node ≥22.16 and the selected CLI on PATH. The installer itself has no
 runtime dependencies.
 Known issue: on Node.js 24.22.3, whose built-in SQLite is 3.54, some searches run slower, so recall can return fewer results when you have a lot of saved memory. Your saved data isn't affected. Node.js 22, or Node.js 24 up to 24.22.2, works as before. Setup uses the Node.js that ran it, so run setup again after you switch versions.
 
-This README describes **installer 0.8.1** (2026-12-29); what changed in each release is in the [changelog](../../CHANGELOG.md). Claude Code can
+This README describes **installer 0.8.1**, which is not published yet (npm has 0.7.8); what changed in each release is in the [changelog](../../CHANGELOG.md). Claude Code can
 recover a session if its start hook is cancelled or times out during a
 permission check. The bundled local engine records interrupted starts
 separately and preserves completed start records during recovery. When this
@@ -166,7 +166,7 @@ stop them.
 
 已知問題：Node.js 24.22.3 內建的 SQLite 是 3.54，部分搜尋會變慢，記憶很多時，回想可能找到比較少的結果。已存的資料不受影響。Node.js 22，或 Node.js 24 的 24.22.2 以前版本，都跟以前一樣。安裝程式會用執行它的那個 Node.js，所以換版本後要重新跑一次安裝。
 
-本說明對應**安裝器 0.8.1**（2026-12-29），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
+本說明對應**安裝器 0.8.1**，這一版還沒有發佈（npm 上是 0.7.8），各版的改動見 [Changelog](../../CHANGELOG.md)。Claude Code 的啟動 hook 如果在檢查權限時被取消或逾時，後續仍有機會恢復保存該對話。隨附的本機引擎會分開記錄中斷的啟動，並在恢復時保留已完成的啟動紀錄。擷取 hooks 使用這個引擎時，如果安裝器 0.6.10 留下的啟動中斷紀錄符合條件，後續保存時仍可用它恢復對話。若擷取維持開啟，重跑 setup 後，既有的 hooks 會繼續使用原本綁定的引擎。新存的內容通常約 10 秒內就搜得到，由腳本或
 Agent SDK 啟動的 Claude Code 執行也不再被保存。在 macOS 上，Claude Code 和 Codex 都能自動保存對話：
 npm 或 Homebrew 裝的 Codex 指令列工具，還有 VS Code 擴充功能裡的那一個都可以。
 安裝時要找得到指令列工具，只裝擴充功能還不夠。ChatGPT 桌面 App 裡的 Codex 還不支援。在 Mac 上用 Codex 的人，請重新執行一次 setup，自動保存才會打開。

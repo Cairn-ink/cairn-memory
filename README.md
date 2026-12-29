@@ -54,9 +54,9 @@ Setup first asks: where should your memory live?
 | --- | --- | --- |
 | Account | None | A [cairn.ink](https://cairn.ink) account, one browser sign-in |
 | Where memory lives | A SQLite database on this computer | cairn.ink |
-| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux, WSL and macOS) | Your conversations, which cairn.ink turns into memories |
+| Saved automatically | Your Claude Code and Codex conversations, as plain text (on Linux and WSL; on macOS, Claude Code only for now) | Your conversations, which cairn.ink turns into memories (Codex on Linux and WSL only for now) |
 | Saving a memory | Your agent saves one when you ask | Automatic, or ask your agent |
-| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt |
+| Getting it back | Your agent searches when you ask | Relevant memories are added to each prompt (Codex on Linux and WSL only for now) |
 | Other computers | Not synced | The same memory wherever you sign in |
 | Price | Free | See [pricing](https://cairn.ink/pricing) |
 
@@ -67,6 +67,16 @@ runs one mode at a time, and memories do not move between modes.
 
 The package is `@cairn-ink/memory`. The unscoped packages named `cairn-memory`
 on npm and PyPI are unrelated projects.
+
+**npm has installer 0.7.8.** Some of what this page and the pages in `docs/` say
+about Local mode and about Codex came after it and is not on npm yet. The
+[changelog](CHANGELOG.md) lists it under the versions marked “not published”.
+One difference matters for your privacy: with 0.7.8, the turn in which your
+assistant forgets or corrects something in Cairn can still be saved, in Local
+mode and for Codex in Cloud mode. That turn can repeat what you wanted
+forgotten. To remove it, delete that conversation: with `raw delete` in Local
+mode, or under [Sources](https://cairn.ink/sea?depth=source) on cairn.ink in
+Cloud mode, which also deletes the memories and cards made from it.
 
 ## Use it
 
@@ -90,7 +100,7 @@ If your agent does not reach for the memory tools, name them: “use the
 cairn-local memory tools”.
 
 Local mode also saves your conversations as you work, so you can ask about them
-later (on Linux, WSL and macOS; see [Status](#status)):
+later (on Linux and WSL, and for Claude Code on macOS; see [Status](#status)):
 
 ```text
 What did we decide about the database migration last week?
@@ -122,7 +132,7 @@ stones of a cairn.
 
 | Layer | What it holds | Local mode | Cloud mode |
 | --- | --- | --- | --- |
-| **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux, WSL and macOS) | Sent to cairn.ink |
+| **Conversations** | What was said, as searchable text | Saved automatically on your computer (Linux and WSL; Claude Code on macOS) | Sent to cairn.ink |
 | **Memories** | The preferences, decisions and facts worth keeping, each with its Source Receipt | Saved when you or your agent ask | Extracted from your conversations automatically, or saved on request |
 | **Cards** | Searchable pages built from what you saved | Built on your computer from selected saved messages by the current local engine | Topic pages that pull related memories together into the map you browse on cairn.ink |
 
@@ -146,13 +156,12 @@ Cloud saves and recalls for you, so you do not have to ask.
 - **Both tools.** Setting up Claude Code and Codex together takes one browser
   sign-in.
   Adding Codex after Claude Code needs one browser sign-in with the same account.
-- **Codex.** Automatic memory runs on Linux, WSL and macOS. Cairn checks every
+- **Codex.** Automatic memory runs on Linux and WSL for now. Cairn checks every
   new Codex version by itself and goes on saving while it checks. If Codex
   changed something that Cairn reads, saving stops, and Codex tells you to update
-  Cairn. `npx @cairn-ink/memory status` shows how it stands. Codex inside the
-  ChatGPT desktop app isn't supported yet. If you set up Codex on a Mac before
-  macOS was supported, run setup once more: it asks before automatic memory
-  starts. Automated `codex exec` runs are not saved unless you opt in.
+  Cairn. `npx @cairn-ink/memory status` shows how it stands. On macOS only the
+  memory tools are supported: nothing is saved or recalled automatically.
+  Automated `codex exec` runs are not saved unless you opt in.
 
 Read [what Cloud sends and how to control it](https://cairn.ink/memory/privacy)
 before you turn it on for work conversations.
@@ -168,10 +177,9 @@ hosted MCP endpoint, the Codex rules and the plugin's privacy contract.
   in `memory.sqlite.raw-search`. Nothing is
   sent to Cairn, and no Cairn account is involved. Setup downloads the engine's
   packages from npm.
-- **Saved conversations.** On Linux, WSL and macOS, Local mode saves the text of
-  your Claude Code and Codex conversations into that database automatically. The
-  database has no size limit; the previous engine, which some installations
-  still use, stops saving at 200 MB. Saving the conversation
+- **Saved conversations.** On Linux and WSL, Local mode saves the text of your
+  Claude Code and Codex conversations into that database automatically, up to
+  200 MB. On macOS it saves Claude Code conversations. Saving the conversation
   itself needs no account, no key and no model calls. Outside a pending upgrade, turn saving off with
   `npx @cairn-ink/memory setup --local --no-capture` or
   `npx @cairn-ink/memory config --local-capture off`. Both work after upgrading.
@@ -362,11 +370,11 @@ This is a developer preview. Know these limits before you rely on it:
   Histories of about 50,000 messages or more may never finish indexing.
 - **Local recall is on request.** Local mode does not add memories to your
   prompts by itself. Your agent searches when you ask.
-- **Platforms.** Automatic saving runs on Linux, WSL and macOS, for Claude Code
-  and Codex. Codex inside the ChatGPT desktop app isn't supported yet. On macOS,
-  a Codex conversation isn't saved while Cairn can't tell whether you or a
-  program started Codex; `npx @cairn-ink/memory status` says how many there were.
-  On native Windows `setup --local` refuses to run, so use WSL or the
+- **Platforms.** Automatic saving runs on Linux and WSL, and for Claude Code
+  on macOS (since installer 0.6.7). Codex automatic saving on macOS isn't
+  supported yet; the memory tools work there. To set up only Claude Code, run
+  `npx @cairn-ink/memory setup --local --client claude`. On native Windows
+  `setup --local` refuses to run, so use WSL or the
   [source-checkout guide for PowerShell](docs/windows-install.md).
 - **Homebrew Node on macOS.** Setup records Node's versioned path, so rerun
   setup after `brew upgrade` updates Node.
@@ -376,23 +384,30 @@ This is a developer preview. Know these limits before you rely on it:
   `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. If Claude Code writes its MCP entry under a
   custom `CLAUDE_CONFIG_DIR`, local setup checks `~/.claude.json` and can stop
   because it can't verify the entry.
-- **Deleted text and search indexes.** Deleting a conversation or forgetting a
-  memory removes that text from Cairn's database at once, and it is never shown
-  again; conversations a forget only hides stay saved until you delete them.
-  Search never returns deleted text, but local search index files can keep word
-  lists (and, with semantic search, vectors) from deleted items until background
-  cleanup removes them. Cleanup runs only while Cairn is running, can take a
-  while on a large store, and never covers index files for a search setup you no
-  longer use. As with most databases, deleted text can also remain in unused
-  file space until it is overwritten.
+- **Deleted text and search indexes.** Deleting a conversation takes it out of
+  search and out of what your AI tools can read. If you branched it, delete the
+  branches too: each one is a conversation of its own and can hold the same
+  text. Search never returns deleted text, unless the original or a branch that
+  you kept still holds it. The database file on your computer can still contain
+  parts of deleted text. Conversations a forget only hides stay saved until you
+  delete them. Local search index files can keep word lists (and, with semantic
+  search, vectors) from deleted items until background cleanup removes them.
+  Cleanup runs only while Cairn is running, can take a while on a large store,
+  and never covers index files for a search setup you no longer use. As with
+  most databases, deleted text can also remain in unused file space until it is
+  overwritten.
 - **After a forget.** Recall that asks for sources or reasons can be refused (`source_unavailable`) after you forget or correct a memory, until the other memories that came from a conversation it hid are corrected or forgotten. This needs a model key and is unchanged from 0.6.7; ordinary recall keeps working. The next two points are about the previous engine. After you forget something, the conversation it came from and any resumed or forked copy of it (for example `claude --resume`) are not saved from then on. Any conversation that tries to save a message dated within 30 minutes of the forgotten message is not saved from then on either, including one you start right after the forget. To resume saving, start a new conversation more than 30 minutes after the forgotten message was written. After any local forget, correct, conversation delete or Episode forget, conversations whose message times are unknown are hidden from Raw search, and a conversation that saves a message without a time is not saved from then on, including new conversations. Memories are kept. Claude Code and Codex normally record message times, so this only affects messages whose transcript entry has no timestamp. On the current engine, the conversation keeps being saved after you forget or correct a memory. The turn in which your assistant calls Cairn to do it is left out: your message, the answer, and everything in between. Cairn does not notice when you forget with a command in a terminal or when a subagent makes the call; such a turn is saved. What was saved before the call stays, for example when another hook made your assistant go on after its answer. An earlier turn that named the memory stays saved, for example the one in which your assistant first asked whether it should forget it, so a search of earlier conversations can still find it there. To remove it, delete that conversation. Messages recorded within 30 minutes of when that memory was saved stay hidden, and new messages in those 30 minutes are not saved. Messages without a recorded time are not hidden.
 - **Integrations that call the engine directly.** For integrations that call the engine directly or run the MCP server with `--retained-raw-profile`: reading a saved conversation by its id and listing saved conversations are not yet stopped by a forget. On stores that were not upgraded with the offline safety migration they still return a conversation hidden by a forget or correction, with its text. On upgraded stores the hidden conversation is returned without its text, and listing saved conversations and the saved-text usage summary are refused (`evidence_unavailable`, `source_unavailable`) after a forget. Search, recall and memory sources do not return hidden conversations. `cairn-memory raw delete --conversation ID --yes` removes a hidden conversation's saved text. Installed setups do not expose these readers. Other limits that only direct integrations reach (session-start and summary reads after a forget, and index word statistics before cleanup) are listed in the [changelog](CHANGELOG.md).
 - **Semantic recall needs a key.** Without an OpenAI key, `recall_memory`
   returns `model_not_configured`, and keyword search still works. A fully local
   model path is not verified yet.
-- **Extraction quality.** The engine's default model extraction still fails our
-  own source-support bar. The evidence and the retained failures are in
-  [known limitations](docs/limitations.md).
+- **Does every memory have a basis? We tested it.** In December 2026, a
+  pre-release build of the 0.9.0 engine saved 20 memories from test
+  conversations, and every one was supported by the original text. The previous
+  engine and Cloud have had some that were not exact, and those are in the
+  results too. The test conversations were short, so AI-written memories can
+  still be wrong. Memories keep an excerpt of the original, so you can compare
+  and correct them. [The test and every result](docs/semantic-evaluation.md)
 
 [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) ·
 [What each claim rests on](docs/promotion-claims.md)

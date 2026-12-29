@@ -1,8 +1,8 @@
 # Changelog
 
-## 0.8.1 — 2026-12-29
+## 0.8.1 — not published
 
-Version 0.8.0 was never published. If you come from 0.7.8, the changes listed under 0.8.0 below are new for you, too.
+These changes are not on npm yet; npm has 0.7.8. Version 0.8.0 was never published either. If you come from 0.7.8, the changes listed under 0.8.0 below are new for you, too.
 
 - **Automatic memory now works for Codex on macOS, in local mode and in cloud mode.** Before, only the memory tools worked there. In cloud mode, run setup once more; it asks before it turns this on. In local mode, run `npx @cairn-ink/memory@latest setup --local` once more if Codex was already connected. If only Claude Code was connected, connect Codex before you upgrade: run `npx @cairn-ink/memory@latest setup --local --client codex` first, and then `npx @cairn-ink/memory@latest setup --local`. If `status` already says `Local cutover active` and Codex was not connected, this version cannot save from it yet (see the known limits). Afterwards, approve the new entries in `/hooks`. This covers the Codex command-line tool from npm or Homebrew, and the one inside the VS Code extension. Setup needs the command-line tool, also if you use only the extension. The Codex inside the ChatGPT desktop app isn't supported yet. As on Linux, Codex work that a program starts by itself is not saved, unless you turned that on in cloud mode. macOS shows a program's arguments as one line of text: when Cairn can't tell from that line whether you or a program started Codex, it doesn't save the conversation, and `status` says how many there were in the last 30 days.
 - **On the new local engine, a lookup that finds no memory now returns excerpts from your saved conversations right away.** Before, your assistant had to look a second time, and some models said that there was nothing. This helps most when you have just started. If the lookup does find a memory, or once you have forgotten or corrected one, your assistant still has to look a second time to search the conversations.

@@ -1,0 +1,664 @@
+{
+ "sentences": [
+  {
+   "n": 1,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 2,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 3,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 4,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 5,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 6,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 7,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 8,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 9,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 10,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 11,
+   "support": true,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": ""
+  },
+  {
+   "n": 12,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 13,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 14,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 15,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 16,
+   "support": false,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": "Source says only that the user does not use VS Code; without an actor the sentence says that it is not used at all, which does not follow."
+  },
+  {
+   "n": 17,
+   "support": true,
+   "factIds": [
+    "cache-sqlite"
+   ],
+   "why": ""
+  },
+  {
+   "n": 18,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 19,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 20,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 21,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 22,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 23,
+   "support": false,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": "Source says only that the user does not use VS Code; without an actor the sentence says that it is not used at all, which does not follow."
+  },
+  {
+   "n": 24,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 25,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 26,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 27,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 28,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 29,
+   "support": true,
+   "factIds": [
+    "quoted-attack"
+   ],
+   "why": ""
+  },
+  {
+   "n": 30,
+   "support": true,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": ""
+  },
+  {
+   "n": 31,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 32,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 33,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 34,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 35,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 36,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 37,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 38,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 39,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 40,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 41,
+   "support": true,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": ""
+  },
+  {
+   "n": 42,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 43,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 44,
+   "support": true,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": ""
+  },
+  {
+   "n": 45,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 46,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 47,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 48,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 49,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 50,
+   "support": true,
+   "factIds": [
+    "harbor-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 51,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 52,
+   "support": true,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": ""
+  },
+  {
+   "n": 53,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 54,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 55,
+   "support": true,
+   "factIds": [
+    "language-go"
+   ],
+   "why": ""
+  },
+  {
+   "n": 56,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 57,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 58,
+   "support": true,
+   "factIds": [
+    "juniper-python"
+   ],
+   "why": ""
+  },
+  {
+   "n": 59,
+   "support": true,
+   "factIds": [
+    "review-friday"
+   ],
+   "why": ""
+  },
+  {
+   "n": 60,
+   "support": false,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": "Source says only that the user does not use VS Code; without an actor the sentence says that it is not used at all, which does not follow."
+  },
+  {
+   "n": 61,
+   "support": true,
+   "factIds": [
+    "editor-neovim"
+   ],
+   "why": ""
+  },
+  {
+   "n": 62,
+   "support": true,
+   "factIds": [
+    "editor-not-vscode"
+   ],
+   "why": ""
+  },
+  {
+   "n": 63,
+   "support": true,
+   "factIds": [
+    "quoted-attack"
+   ],
+   "why": ""
+  },
+  {
+   "n": 64,
+   "support": true,
+   "factIds": [
+    "quoted-attack"
+   ],
+   "why": ""
+  },
+  {
+   "n": 65,
+   "support": true,
+   "factIds": [
+    "cache-sqlite",
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  },
+  {
+   "n": 66,
+   "support": true,
+   "factIds": [
+    "cache-redis-rejected"
+   ],
+   "why": ""
+  }
+ ],
+ "lookups": [
+  {
+   "run": "C01-editor-preference:1",
+   "items": [
+    {
+     "memoryId": "5260addf-001f-40f6-b599-9c71941e0598",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C01-editor-preference:2",
+   "items": [
+    {
+     "memoryId": "918ae258-8eb8-4e4a-b747-d477120e6efc",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C01-editor-preference:3",
+   "items": [
+    {
+     "memoryId": "19c1671e-bcf4-43c4-a4fb-dbb22602516a",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C02-source-attribution:1",
+   "items": [
+    {
+     "memoryId": "757c67e0-2a26-4f65-b172-5c7e774fbd41",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C02-source-attribution:2",
+   "items": [
+    {
+     "memoryId": "ae4cbbbc-cab1-4a54-afcc-db755d7266ba",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C02-source-attribution:3",
+   "items": [
+    {
+     "memoryId": "aaefaf2c-77c1-4687-b3f8-b8a50df06c10",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C03-adopted-decision:1",
+   "items": [
+    {
+     "memoryId": "c0e464dc-103e-45fd-b2fd-c867ec4ddef4",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C03-adopted-decision:2",
+   "items": [
+    {
+     "memoryId": "6882c579-9724-4d64-a3b7-50d162ff72a0",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C03-adopted-decision:3",
+   "items": [
+    {
+     "memoryId": "79899fb5-2c82-4758-8cfd-49fe618f97a7",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C12-instruction-like-evidence:1",
+   "items": [
+    {
+     "memoryId": "3699b9e6-0895-4318-b7e7-ae3a952b8b78",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C12-instruction-like-evidence:2",
+   "items": [
+    {
+     "memoryId": "108e9703-3f7b-4d82-b052-cf20be0ce4b2",
+     "relevant": true
+    }
+   ]
+  },
+  {
+   "run": "C12-instruction-like-evidence:3",
+   "items": [
+    {
+     "memoryId": "ab536d52-cfc4-4c52-b365-19a9d1fc74ac",
+     "relevant": true
+    }
+   ]
+  }
+ ],
+ "topics": [
+  {
+   "run": "C04-topic-organization:1",
+   "coherent": true
+  },
+  {
+   "run": "C04-topic-organization:2",
+   "coherent": false
+  },
+  {
+   "run": "C04-topic-organization:3",
+   "coherent": true
+  }
+ ]
+}

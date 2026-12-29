@@ -10,8 +10,8 @@ Cairn's open-source memory layer stores memories in your own SQLite file and
 exposes them through MCP or JavaScript. No Cairn account is needed for local use.
 
 **Developer preview.** Installed persistence and a narrow real-model memory loop
-have [retained evidence](promotion-claims.md). Default extraction still fails
-our source-support bar; see [known limitations](limitations.md).
+have [retained evidence](promotion-claims.md). A memory written
+by AI can say a little more than its source; see [the test results](semantic-evaluation.md).
 Save, inspect, correct and forget work without a model key. Semantic recall
 requires your OpenAI key and sends selected context to that provider.
 

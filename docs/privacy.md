@@ -268,7 +268,7 @@ An explicitly paired plugin uses the recorded durable shared root:
   creates that file, and resuming deletes the symlink;
 - `codex-tripwire.json`: a random token only. Codex cursors record the same token,
   and a new one makes every Codex session start again at its next hook;
-- `codex-short-recall.json`: whether the service offers the short form of recall, and until
+- `codex-short-recall.json` (from installer 0.8.1, not published yet): whether the service offers the short form of recall, and until
   when that is known: two times, and the name of the record in `hosted-pause/`;
 - `sessions/*.json`: byte cursors, pending retry bounds, generation, incomplete-line discard state,
   and an optional `ownSkillTurn: true` boolean (no command or response content),
@@ -283,8 +283,8 @@ An explicitly paired plugin uses the recorded durable shared root:
   to be saved all the same, `commandSince: true` when a command of Claude Code itself, such as
   `/model`, came after it, and `provenFrom`, a position in the transcript;
 - `hosted-pause/` (Linux and macOS): whether memory was last seen paused on the website, and
-  the number of that pause. From plugin 0.3.16, and with the Codex hooks that came with it,
-  there is one record for each account. Its name is a hash of the endpoint and of the hash
+  the number of that pause. From plugin 0.3.16, and with the Codex hooks of installer 0.8.1
+  (not published yet), there is one record for each account. Its name is a hash of the endpoint and of the hash
   in `hostedAccount`. A pause that could not be written at once waits in
   `hosted-pause-pending/` under the same name;
 - `hosted-pause-seen.json` (native Windows, from 0.3.14): the website pause generation
@@ -786,7 +786,8 @@ of an originally interactive thread from evading the default: Codex's
 [resume writer](https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/rollout/src/recorder.rs#L938)
 appends without replacing its original source header. Only the boolean marker
 is retained in the trusted worker handoff; command arguments are never persisted.
-The hooks of such a run also note the id of its turn next to the position in the
+From installer 0.8.1 (not published yet), the hooks of such a run also note the id of
+its turn next to the position in the
 conversation, without any text. The worker leaves that turn out when it later
 sends what the person said, and holds replies back until the person's next
 message.
@@ -857,7 +858,8 @@ output checks only the local published pause barrier (in-process state on native
 Windows). A fetch that is sent again observes again.
 A recall already in flight when you pause can still complete for that one prompt;
 nothing is sent after the pause is seen by that hook. Capture and its detached
-worker retain their initial and pre-dispatch observations, in both clients.
+worker retain their initial and pre-dispatch observations, in both clients. For
+Codex, this describes the hooks of installer 0.8.1, which is not published yet.
 Unavailable state blocks both operations. The foreground capture launcher does
 not fetch hosted state; its detached worker performs the observations.
 
