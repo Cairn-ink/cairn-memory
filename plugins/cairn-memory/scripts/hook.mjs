@@ -6,7 +6,7 @@ import { platform } from "node:os";
 import { dirname, isAbsolute, resolve, join } from "node:path";
 import { constants, existsSync, mkdirSync, rmSync } from "node:fs";
 import { accountFingerprint as fingerprintOf, accountFingerprintNow } from "../lib/account.mjs";
-import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine, noticeAction, startedByProgram } from "../lib/automatic-memory.mjs";
+import { automaticMemoryEnabled, migrateAutomaticMemory, missingTokenLine, noticeAction, oldNodeNote, oldNodeNotice, startedByProgram } from "../lib/automatic-memory.mjs";
 
 const action = process.argv[2] ?? "status";
 // Automatic memory (capture, prompt recall and start telemetry) stays off until
@@ -30,25 +30,34 @@ if (action === "start") {
     if (marker && !automaticMemoryOn) {
       mkdirSync(marker, { recursive: true, mode: 0o700 });
       // Turning automatic memory off also drops what was still to be saved.
-      rmSync(join(process.env.CLAUDE_PLUGIN_DATA, "capture-due"), { recursive: true, force: true });
+      for (const name of ["capture-due", "turns-seen"])
+        rmSync(join(process.env.CLAUDE_PLUGIN_DATA, name), { recursive: true, force: true });
     } else if (marker) rmSync(marker, { recursive: true, force: true });
   } catch { /* Status wording only; never block a session. */ }
 }
 const captureDisabled = process.env.CAIRN_MEMORY_CAPTURE === "off";
-if (action === noticeAction(process.env) && !captureDisabled) {
-  const line = missingTokenLine(process.env, { usedWithToken });
-  if (line) await new Promise((resolve) => process.stdout.write(JSON.stringify({ systemMessage: line }) + "\n", resolve));
+if ([noticeAction(process.env), "recall"].includes(action)) {
+  // On a busy computer the start hook can be stopped before it speaks. The next prompt then says that Node.js is old.
+  const old = oldNodeNotice();
+  const missing = action === noticeAction(process.env) && !captureDisabled ? missingTokenLine(process.env, { usedWithToken }) : undefined;
+  const line = missing ?? old?.line;
+  const written = line && await new Promise((resolve) => {
+    process.stdout.once("error", () => resolve(false));
+    process.stdout.write(JSON.stringify({ systemMessage: line }) + "\n", (error) => resolve(!error));
+  });
+  if (written && !missing) old.told();
 }
 if (!automaticMemoryOn && ["start-boundary", "start", "recall", "capture", "capture-detached"].includes(action)) process.exit(0);
 // What a program asks Claude Code to do is not the person's conversation.
 if ((captureDisabled || startedByProgram(process.env)) &&
     ["capture", "capture-detached", "start-boundary"].includes(action)) process.exit(0);
 const statusDataArgument = process.argv[3] === "--plugin-data" ? process.argv[4] : undefined;
-const statusOffMarker = action === "status" ? automaticOffMarker(
-  statusDataArgument && statusDataArgument !== "${CLAUDE_PLUGIN_DATA}"
-    ? statusDataArgument : process.env.CLAUDE_PLUGIN_DATA) : undefined;
+const statusRoot = action !== "status" ? undefined :
+  statusDataArgument && statusDataArgument !== "${CLAUDE_PLUGIN_DATA}" ? statusDataArgument : process.env.CLAUDE_PLUGIN_DATA;
+const statusOffMarker = automaticOffMarker(statusRoot);
 const captureStatusNote = (statusOffMarker && existsSync(statusOffMarker)
-  ? "; automatic memory is off (turn on Automatic memory in the plugin settings, then restart Claude Code)" : "") +
+  ? "; automatic memory is off (turn on Automatic memory in the plugin settings, then restart Claude Code)"
+  : oldNodeNote(statusRoot)) +
   (action === "status" && captureDisabled
     ? "; capture is off for this session (CAIRN_MEMORY_CAPTURE=off)" : "");
 
@@ -128,7 +137,8 @@ const accountFingerprint = () => fingerprint ??= fingerprintOf(endpoint, token);
 // account could not save is never sent to another one. With a single thread-pool
 // worker, one file that hangs must not hold this up, nor recall after it.
 const positionAccount = async () => hostedConfig && token
-  ? { hostedAccount: await (fingerprint ?? accountFingerprintNow(endpoint, token)) } : {};
+  ? { hostedAccount: hostedConfig.hostedAccount ??= await fingerprint?.catch(() => undefined) ??
+    accountFingerprintNow(endpoint, token) } : {};
 const underThisAccount = (position, { hostedAccount }) => hostedAccount === undefined ||
   position.hostedAccount === hostedAccount;
 // A position from an earlier version names no account. It belongs to the one that uses
@@ -142,6 +152,11 @@ const underOtherAccount = (position, account) => !unnamed(position) && !underThi
 // account. Each one looks first whose position it is. If that has changed when its own
 // turn comes, it has nothing to say about the position any more.
 const takenOver = (position, seen) => position.hostedAccount !== seen?.hostedAccount;
+// After Claude forgot something, what it says next is left out until the person types. Where a
+// position begins at the end of a conversation, nobody knows whether that was just before.
+// Only a new conversation has nothing before it.
+const untilTyped = { ownSkillTurn: true };
+const beginsNew = (source) => ["startup", "clear"].includes(source);
 const contextReadFingerprint = prepareContextRead ? accountFingerprint().catch(() => undefined) : undefined;
 
 const { captureEvent } = await import("../lib/capture-event.mjs");
@@ -154,6 +169,8 @@ const {
 const { captureEventId, transcriptWindow } = await import("../lib/transcript.mjs");
 const { endOfTurn, turnWindow } = await import("../lib/turn-window.mjs");
 const { dueAuthority, dueSaves, dueSession, markDue, missedSaves, settleDue } = await import("../lib/capture-due.mjs");
+const { STARTED, forgetOldTurns, forgetTurns, leaveTurnOut, leftOutTurns, noteLater, noteLeftOut, noteStart, noteTurn, noteWords, seenTurns, turnAuthority,
+  turnKey } = await import("../lib/turns-seen.mjs");
 const { installId } = await import("../lib/identity.mjs");
 const {
   readControlState,
@@ -164,13 +181,13 @@ const {
 const { withFileLock } = await import("../lib/file-lock.mjs");
 const { createJsonPoster, hostedQuotaStatus, hostedTargetId, resumeHostedQuota } = await import("../lib/http.mjs");
 const { prepareRecallQuery } = await import("../lib/recall-query.mjs");
-const { resolveClient, clientProjectId, parsePairingRecord } = await import("../lib/pairing.mjs");
+const { resolveClient, clientProjectId, parsePairingRecord, stateLocations } = await import("../lib/pairing.mjs");
 const { VERSION } = await import("../lib/version.mjs");
 const { checkStateLock } = await import("../lib/state-lock.mjs");
 const { canonicalHostRoot, privateRead, sameFile } = await import("../lib/private-state.mjs");
 const { optionalHostSessionId } = await import("../lib/hosted-contract.mjs");
 const { inspectAutomaticPolicy } = await import("../lib/automatic-policy.mjs");
-const { hostedPauseStatus, completeHostedPauseRotation, observeHostedPause, deferHostedPauseStatus, withHostedPauseGate, hostedPauseMode } = await import("../lib/hosted-pause.mjs");
+const { hostedPauseStatus, completeHostedPauseRotation, observeHostedPause, deferHostedPauseStatus, withHostedPauseGate, hostedPauseMode, hostedPauseRecord } = await import("../lib/hosted-pause.mjs");
 
 // One recall-only cap from the process time origin, including startup/imports.
 // It is established before setup or stdin awaits. The HTTP
@@ -182,7 +199,8 @@ const recallEnd = recallController ? 3500 : undefined;
 // This is admission headroom; an admitted pipe write uses its own drain cap.
 const OUTPUT_WRITE_MARGIN_MS = 50;
 const CONTEXT_READ_MIN_MS = 250;
-const RECALL_RESERVE_MS = 1_300;
+// Enough to ask the plain way after a quick refusal.
+const RECALL_RESERVE_MS = 300;
 const RENDER_MAX_CHARS = 9_000;
 const AVAILABLE_TTL_MS = 3_600_000;
 const COOLDOWN_MS = 300_000;
@@ -240,6 +258,7 @@ let contextReadPending;
 let recallPromptOffset;
 let recallPosition;
 let recallAuthority;
+let turnNoted;
 async function publishRecallConfiguration() {
   if (!recallConfigurationPending) return;
   recallConfigurationPending = false;
@@ -445,7 +464,8 @@ async function recall(hookInput) {
       if (state.failure_streak >= COOLDOWN_STREAK)
         state.cooldown_until = new Date(at + COOLDOWN_MS).toISOString();
     }
-    if (!contextRead && outputDeadline - performance.now() < RECALL_RESERVE_MS) return;
+    // After a wait that ran out, a second question would be too late, and the service would answer it for nothing.
+    if (!contextRead && (reply.code === "timeout" || outputDeadline - performance.now() < RECALL_RESERVE_MS)) return;
   }
   if (!contextRead) {
     if (last) last.path = "recall-fallback";
@@ -572,8 +592,13 @@ function markersFromState(state) {
       ...(state.captureSeen === true ? { captureSeen: true } : {}),
       ...(Number.isFinite(state.prefixCutoff) ? { prefixCutoff: state.prefixCutoff } : {}),
       ...(state.ownSkillTurn === true ? { ownSkillTurn: true } : {}),
+      ...(state.unseenTurn === true ? { unseenTurn: true } : {}),
+      ...(Number.isSafeInteger(state.commandAt) && state.commandAt >= 0 ? { commandAt: state.commandAt } : {}),
+      ...(/^[a-f0-9]{32}$/.test(state.lastTurn) ? { lastTurn: state.lastTurn } : {}),
+      ...(Number.isSafeInteger(state.provenFrom) && state.provenFrom >= 0 ? { provenFrom: state.provenFrom } : {}),
       ...(typeof state.windowInitial === "boolean" ? { windowInitial: state.windowInitial } : {}),
       ...(state.windowMarked === true ? { windowMarked: true } : {}),
+      ...(state.windowByTurn === true ? { windowByTurn: true } : {}),
       ...(state.windowBoundary === "PreCompact" ? { windowBoundary: "PreCompact" } : {}),
     };
 }
@@ -598,7 +623,7 @@ async function writeStartBoundary(path, state, guard) {
   }
 }
 
-// The start never waits for a lock. A start that runs out of time leaves its locks behind,
+// The start never waits for a control lock. A start that runs out of time leaves its locks behind,
 // and only a hook that waits clears them away, so the next prompt and the save do.
 const BRIEFLY = { timeoutMs: 250, pollMs: 10 };
 const controlWait = action === "start-boundary" ? { tryOnly: true } : action === "recall" ? BRIEFLY : {};
@@ -622,7 +647,7 @@ async function writeActiveStartBoundary(path, state, deadlineMs = START_BOUNDARY
   let published;
   try {
     published = JSON.parse(await privateRead(join(dataDir, 'hosted-pause',
-      hostedTargetId(hostedConfig) + '.json'), { missing: true }));
+      hostedPauseRecord(hostedConfig) + '.json'), { missing: true }));
   } catch { return; }
   if (!Number.isSafeInteger(published?.generation) || published.generation < 0) return;
   // This shared gate validates enforced/active state, intents, completion,
@@ -637,7 +662,7 @@ async function writeActiveStartBoundary(path, state, deadlineMs = START_BOUNDARY
 // old text into its new file, and every other or unknown source keeps today's
 // rule, where the first save begins at the end of the file.
 async function writePortableStart(path, transcriptPath, source, markers) {
-  if (!token || !["startup", "clear"].includes(source)) return;
+  if (!token || !beginsNew(source)) return;
   const hostedAccount = await accountFingerprint();
   let startHostedGeneration = await seenPauseGeneration(hostedAccount);
   if (startHostedGeneration === undefined) {
@@ -696,17 +721,17 @@ async function startCapture(hookInput) {
     catch (error) {
       if (error.code !== "ENOENT") throw error;
       if (moved) return;
-      if (portableHosted()) {
-        await writePortableStart(statePath, event.transcript_path, hookInput.source, markers);
-        return;
-      }
-      await writeActiveStartBoundary(statePath, control => ({ ...markers,
+      if (portableHosted()) await writePortableStart(statePath, event.transcript_path, hookInput.source, markers);
+      else await writeActiveStartBoundary(statePath, control => ({ ...markers,
         startPending: true, startGeneration: control.generation, startedAt: observedAt, ...account,
       }));
+      // An account that is new here has no record of a pause yet, and Windows records no start of a fork.
+      if ((await captureMarkers(statePath)).startedAt === undefined) await noteStart(credentialDir, event, Date.parse(observedAt));
       return;
     }
     checkStartBoundary();
-    await beginAtEnd(statePath, event.transcript_path, markers, account);
+    await beginAtEnd(statePath, event.transcript_path,
+      beginsNew(hookInput.source) && !moved ? markers : { ...markers, ...untilTyped }, account);
   }, { tryOnly: true });
 }
 
@@ -750,7 +775,7 @@ async function noteAccount(statePath, transcriptPath, { seen, turnEnd, late = fa
     }
     goesOn = !late && !takenOver(state, seen) &&
       !(state.offset >= turnEnd && state.offset <= (await stat(transcriptPath)).size);
-    if (goesOn) noted = await beginAtEnd(statePath, transcriptPath, {}, account);
+    if (goesOn) noted = await beginAtEnd(statePath, transcriptPath, untilTyped, account);
   });
   if (!acquired || !noted) throw new Error("capture_busy");
   return goesOn;
@@ -766,9 +791,39 @@ async function beginAtPrompt(statePath, transcriptPath, account) {
     throw error;
   });
   // A fork can still copy old text into an empty file. The time of the start tells it apart.
-  if (exists) await beginAtEnd(statePath, transcriptPath, { prefixCutoff: copiedCutoff(undefined, observedAt) }, account);
+  if (exists) await beginAtEnd(statePath, transcriptPath,
+    { ...untilTyped, prefixCutoff: copiedCutoff(undefined, observedAt) }, account);
   else await writeActiveStartBoundary(statePath, ({ generation }) => ({
     startPending: true, startGeneration: generation, startedAt: observedAt, ...account }), recallEnd);
+}
+
+// Notes that the turn of this prompt is to be saved (lib/turns-seen.mjs). It runs beside
+// the recall and never holds it up. In between a turn Claude Code gives the hook the id of
+// that turn, so what the person types while saving is off keeps all of it out.
+async function noteThisTurn(hookInput) {
+  if (turnKey(hookInput?.prompt_id) === undefined || optionalHostSessionId(hookInput.session_id) === undefined ||
+      startedByProgram(process.env)) return;
+  if (captureDisabled) { await leaveTurnOut(credentialDir, hookInput); return; }
+  if (!token || !hostedConfig) return;
+  // The prompt is not in the transcript yet. With one thread-pool worker a file that hangs
+  // would hold up the recall, so there the size stays unknown, except where recall needs it.
+  const size = recallPromptOffset ?? (hasOneLibuvWorker(process.env.UV_THREADPOOL_SIZE) ? undefined :
+    await stat(hookInput.transcript_path).then((info) => info.size, (error) => error.code === "ENOENT" ? 0 : undefined));
+  const control = await readControlState(dataDir);
+  if (!control.valid || control.paused) return;
+  const { hostedAccount } = await positionAccount();
+  // The words, too: while the assistant answers they wait, and begin another turn.
+  const note = (authority) => Promise.all([noteTurn, noteWords].map((write) => write(credentialDir, hookInput, authority, size)));
+  if (!portableHosted()) {
+    await note(turnAuthority(control.generation, hostedAccount));
+    return;
+  }
+  // Windows keeps no record of a website pause, so the note names the last generation that
+  // a save saw active. An unknown one is 0, which is right only if there never was a pause.
+  const known = await seenPauseGeneration(hostedAccount) ?? 0;
+  const noteFor = (generation) => note(dueAuthority(control.generation, hostedAccount, generation));
+  await noteFor(known);
+  return async () => { if (recallAuthority && recallAuthority.generation !== known) await noteFor(recallAuthority.generation); };
 }
 
 async function recordFirstPrompt(hookInput) {
@@ -788,7 +843,7 @@ async function recordFirstPrompt(hookInput) {
     // prompt is not in the transcript yet, so everything there is older.
     if (underOtherAccount(current ?? {}, account)) {
       if (takenOver(current, known)) return;
-      await beginAtEnd(path, hookInput.transcript_path, {}, account);
+      await beginAtEnd(path, hookInput.transcript_path, untilTyped, account);
       current = await sessionState(path);
       if (underOtherAccount(current, account)) return;
     }
@@ -815,6 +870,7 @@ async function recordFirstPrompt(hookInput) {
         // The byte fence replaces every old pending range. A partial record
         // after this offset is handled by the existing transcript parser.
         await writePortableFirstPrompt(path, { ...current, firstPromptAt: observedAt,
+          ...(current.startOffset === undefined && recallPromptOffset > 0 ? untilTyped : {}),
           offset: recallPromptOffset, discardUntilNewline: false, pendingEnd: undefined,
           hostedGeneration: recallAuthority.generation, hostedTarget: recallAuthority.target, hostedAccount,
         }, guard);
@@ -853,10 +909,8 @@ const HOSTED_CAPTURE_REQUEST_MS = 25_000;
 
 // Skip only a leading copied prefix, not older timestamps later in a new turn.
 function copiedCutoff(firstPromptAt, startedAt) {
-  let cutoff = Date.parse(firstPromptAt) - FIRST_PROMPT_MARGIN_MS;
-  if (startedAt !== undefined) cutoff = Math.max(Number.isFinite(cutoff) ? cutoff : -Infinity,
-    Date.parse(startedAt) - START_CLOCK_TOLERANCE_MS);
-  return Number.isFinite(cutoff) ? cutoff : undefined;
+  const known = [Date.parse(firstPromptAt) - FIRST_PROMPT_MARGIN_MS, Date.parse(startedAt) - START_CLOCK_TOLERANCE_MS].filter(Number.isFinite);
+  return known.length > 0 ? Math.max(...known) : undefined;
 }
 function copiedPrefix(bytes, cutoff) {
   if (cutoff === undefined) return 0;
@@ -885,10 +939,20 @@ async function capture(hookInput, requestedGeneration) {
   if (requestedGeneration === undefined) { await captureSession(event, undefined, { seen, compacting }); return; }
   const turnEnd = await endOfTurn({ size: async () => (await stat(event.transcript_path)).size,
     read: (from, to) => readSlice(event.transcript_path, from, to) }, hookInput);
-  const authority = dueAuthority(requestedGeneration, await accountFingerprint());
+  const account = await accountFingerprint(), session = dueSession(event.session_id);
+  const byTurn = turnKey(hookInput.prompt_id) !== undefined, before = dueAuthority(requestedGeneration, account);
+  const authority = byTurn ? turnAuthority(requestedGeneration, account) : before;
+  // The launcher noted both already, if it could.
+  if (byTurn) await noteLater(credentialDir, hookInput, authority).catch(() => {});
   const end = await markDue(credentialDir, event, authority, turnEnd).catch(() => undefined);
-  await makeUp(event, requestedGeneration, { seen, turnEnd, compacting, late: turnEnd === undefined });
-  if (end !== undefined) await settleDue(credentialDir, dueSession(event.session_id), end, authority);
+  // An earlier version noted no turns. What it still owes here is made up as it was then.
+  for (const owed of byTurn ? await dueSaves(credentialDir) : []) {
+    if (owed.session !== session || owed.authority !== before) continue;
+    await makeUp(event, requestedGeneration, { dueEnd: owed.end, late: true });
+    await settleDue(credentialDir, session, owed.end, before);
+  }
+  await makeUp(event, requestedGeneration, { seen, turnEnd, compacting, byTurn, late: turnEnd === undefined });
+  if (end !== undefined) await settleDue(credentialDir, session, end, authority);
 }
 
 // Returning means that everything asked for was saved, or refused for good. A
@@ -930,17 +994,18 @@ async function captureOwed(hookInput) {
       transcript_path: join(directory, name), cwd: hookInput.cwd });
     if (event) sessions.set(dueSession(event.session_id), event);
   }
-  const { generation } = await readControlState(dataDir);
-  const authority = dueAuthority(generation, await accountFingerprint());
+  const { generation } = await readControlState(dataDir), account = await accountFingerprint();
+  const authority = turnAuthority(generation, account), before = dueAuthority(generation, account);
   let tried = 0;
-  for (const owed of due) {
+  // What an earlier version owes comes first: it noted no turns, so a later save would leave it out.
+  for (const owed of [...due.filter((one) => one.authority !== authority), ...due.filter((one) => one.authority === authority)]) {
     const event = sessions.get(owed.session);
     if (!event) continue; // Another project's conversation.
-    if (owed.authority === authority) {
+    if ([authority, before].includes(owed.authority)) {
       if (++tried > MAKE_UP_CONVERSATIONS) return;
       try {
         const cwd = await folderAt(event.transcript_path, owed.end) ?? event.cwd;
-        await makeUp({ ...event, cwd }, generation, { dueEnd: owed.end, late: true });
+        await makeUp({ ...event, cwd }, generation, { dueEnd: owed.end, late: true, byTurn: owed.authority === authority });
       } catch { continue; } // Still owed.
     } // Otherwise it was typed before a pause or under another account.
     await settleDue(credentialDir, owed.session, owed.end, owed.authority);
@@ -1002,7 +1067,7 @@ async function readSlice(path, offset, size) {
   return slice.subarray(0, position);
 }
 
-async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd, turnEnd, compacting }) {
+async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd, turnEnd, compacting, byTurn = false }) {
   const transcriptPath = hookInput.transcript_path;
   // Read all Claude-only metadata together under the session capture lock.
   const captureExtension = await sessionState(statePath);
@@ -1020,8 +1085,9 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       ...(portable ? { hostedGeneration: hosted.generation, hostedTarget: hostedTargetId(hostedConfig) } : {}),
       ...account });
   };
-  const { ownSkillTurn, windowInitial, windowMarked, windowBoundary, hostedGeneration, hostedTarget,
-    ...markers } = markersFromState(captureExtension);
+  const known = markersFromState(captureExtension);
+  const { ownSkillTurn, unseenTurn, commandAt, lastTurn, provenFrom = 0, windowInitial, windowMarked, windowByTurn, windowBoundary,
+    hostedGeneration, hostedTarget, ...markers } = known;
   if (cursor && ownSkillTurn === true) cursor.ownSkillTurn = true;
   if (cursor && portable) Object.assign(cursor, { hostedGeneration, hostedTarget });
   await stat(transcriptPath); // Without a transcript nothing was looked at.
@@ -1029,19 +1095,9 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   // this is, in case the save gets no further: on Windows nothing else has done so yet.
   if (!markers.captureSeen) {
     markers.captureSeen = true;
-    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...account, ...markers,
-      ...(Object.hasOwn(captureExtension, 'hostedGeneration') ? { hostedGeneration: captureExtension.hostedGeneration } : {}),
-      ...(Object.hasOwn(captureExtension, 'hostedTarget') ? { hostedTarget: captureExtension.hostedTarget } : {}),
-      ...(ownSkillTurn === true ? { ownSkillTurn: true } : {}),
-      ...(typeof windowInitial === "boolean" ? { windowInitial } : {}),
-      ...(windowMarked ? { windowMarked } : {}), ...(windowBoundary ? { windowBoundary } : {}),
-    });
+    if (dueEnd === undefined) await writeCaptureCursor(statePath, { ...cursor, ...account, ...known, ...markers });
   }
   const size = (await stat(transcriptPath)).size;
-  // A save ends where its turn ended, or where its frozen window did.
-  const end = Math.min(size, Math.max(dueEnd ?? turnEnd ?? size, cursor?.pendingEnd ?? 0));
-  const fallback = markers.startOffset === undefined && (!cursor || markers.prefixCutoff !== undefined);
-  const initial = cursor?.pendingEnd !== undefined ? windowInitial === true : fallback;
 
   // Only portable hosted cursors carry remote authority. Missing/invalid tags
   // cannot establish that an old range belongs to this active target, even at
@@ -1056,22 +1112,38 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   // On Windows the start must also match the account and the pause generation.
   const portableStart = pendingStart && portable && markers.hostedAccount === account.hostedAccount &&
     markers.startHostedGeneration === hosted.generation;
-  if (
-    (generation !== "initial" && (!cursor || cursor.generation !== generation) && !pendingStart) ||
-    (portable && !portableStart && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation))
-  ) {
+  const unknown = (generation !== "initial" && (!cursor || cursor.generation !== generation) && !pendingStart) ||
+    (portable && !portableStart && (!knownHostedAuthority || cursor.hostedGeneration !== hosted.generation)) ||
+    (!byTurn && windowByTurn !== true && provenFrom > (cursor?.offset ?? 0));
+  // On Windows the notes tell for each turn whether there was a pause since (lib/turns-seen.mjs).
+  // So the save goes on where the last one ended and looks at every turn, instead of skipping all
+  // of them. Nothing proves that a window which was frozen before the pause may still be sent.
+  const eachTurn = unknown && portable && byTurn;
+  if (eachTurn) {
+    cursor = { ...cursor, offset: cursor?.offset ?? markers.startOffset ?? 0, generation,
+      discardUntilNewline: cursor?.discardUntilNewline === true, pendingEnd: undefined };
+    delete markers.prefixCutoff;
+  }
+  const beginning = (cursor?.offset ?? 0) === (markers.startOffset ?? 0);
+  // A save ends where its turn ended, or where its frozen window did.
+  const end = Math.min(size, Math.max(dueEnd ?? turnEnd ?? size, cursor?.pendingEnd ?? 0));
+  const fallback = markers.startOffset === undefined && (!cursor || markers.prefixCutoff !== undefined);
+  const initial = cursor?.pendingEnd !== undefined ? windowInitial === true : fallback;
+
+  const skipAll = async () => {
     // Only the session's own save may move its position past unknown text.
     if (dueEnd !== undefined) return;
     const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
     await writeCursor(statePath, {
       ...markers,
+      ...untilTyped,
       prefixCutoff: undefined,
       offset: size,
       generation,
       discardUntilNewline: size > 0 && tail[0] !== 0x0a,
     });
-    return;
-  }
+  };
+  if (unknown && !eachTurn) return skipAll();
 
   cursor ??= {
     offset: markers.startOffset ?? 0,
@@ -1079,18 +1151,35 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
     discardUntilNewline: false,
     pendingEnd: undefined,
   };
-  if (cursor.offset > size || (cursor.pendingEnd ?? 0) > size) {
-    if (dueEnd !== undefined) return;
-    const tail = size === 0 ? Buffer.alloc(0) : await readSlice(transcriptPath, size - 1, size);
-    await writeCursor(statePath, {
-      ...markers,
-      prefixCutoff: undefined,
-      offset: size,
-      generation,
-      discardUntilNewline: size > 0 && tail[0] !== 0x0a,
-    });
-    return;
-  }
+  if (cursor.offset > size || (cursor.pendingEnd ?? 0) > size) return skipAll();
+  // With a turn's id from Claude Code only the turns are sent that a hook saw while they were
+  // to be saved. A retry keeps the rule that its window was frozen with.
+  const session = dueSession(hookInput.session_id), authority = turnAuthority(generation, account.hostedAccount);
+  const notes = (cursor.pendingEnd === undefined ? byTurn : windowByTurn) ? await seenTurns(credentialDir, session, authority,
+    portable ? dueAuthority(generation, account.hostedAccount, hosted.generation) : authority) : undefined;
+  const began = new Date(notes?.started);
+  if (Number.isFinite(began.getTime())) markers.startedAt ??= began.toISOString();
+  // Saving can have been turned off while the turn went on in which the last save ended.
+  const unsure = eachTurn || notes?.turns.get(lastTurn) === "off";
+  // A position in the middle of a conversation that names no turn says nothing about what is before
+  // it. What wakes the assistant goes on with that until the person types.
+  const unseen = unsure || unseenTurn === true ? true : lastTurn !== undefined ? false : cursor.offset > 0 ? true : undefined;
+  const turns = notes && { notes, judged: new Set([lastTurn]), last: lastTurn, leftOut: 0,
+    unseen, commandAt, wordsFrom: 0, used: [],
+    // On Windows nothing else proves that there was no pause before this moment.
+    provenFrom: eachTurn ? size : provenFrom,
+    since: beginning ? Date.parse(markers.startedAt ?? markers.firstPromptAt) - START_CLOCK_TOLERANCE_MS : -Infinity };
+  const turnsAt = (position) => turns === undefined ? {} : { ...(turns.unseen === true ? { unseenTurn: true } : {}),
+    ...(turns.last === undefined ? {} : { lastTurn: turns.last }), ...(turns.commandAt === undefined ? {} : { commandAt: turns.commandAt }),
+    ...(turns.provenFrom > position ? { provenFrom: turns.provenFrom } : {}) };
+  const turnsDone = async () => {
+    if (turns === undefined) return;
+    turns.judged.add(STARTED).delete(turns.last); // That one can still go on.
+    await forgetTurns(credentialDir, session, turns.judged, { used: turns.used, before: turns.wordsFrom });
+    await noteLeftOut(credentialDir, turns.leftOut).catch(() => {});
+  };
+  // Such a turn is no copied history, which the server looks for in the first window.
+  const mayHoldCopies = initial && turns === undefined;
   let offset = cursor.offset;
   const readEnd = cursor.pendingEnd ?? end;
   if (offset >= readEnd) return; // Another save has been here already.
@@ -1099,21 +1188,23 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   // EOF can precede the rest of a fork/copy. Keep the original cutoff across
   // cursors, retries and queued workers until a new turn is actually accepted.
   if (fallback && markers.firstPromptAt) {
-    markers.prefixCutoff ??= copiedCutoff(markers.firstPromptAt, pendingStart ? markers.startedAt : undefined);
-  } else if (fallback && pendingStart) {
+    markers.prefixCutoff ??= copiedCutoff(markers.firstPromptAt, markers.startedAt);
+  } else if (fallback) {
     markers.prefixCutoff ??= copiedCutoff(undefined, markers.startedAt);
   }
-  const skipped = copiedPrefix(slice, markers.prefixCutoff);
+  const skipped = copiedPrefix(slice, markers.prefixCutoff ?? (eachTurn ?
+    copiedCutoff(markers.startedAt === undefined ? markers.firstPromptAt : undefined, markers.startedAt) : undefined));
   if (skipped) {
     // The cutoff can fall into a turn that is not sent. Then the rest of it is not sent, either.
     const turnState = { ownSkillTurn: cursor.ownSkillTurn === true };
-    turnWindow(slice.subarray(0, skipped).toString("utf8"), hookInput.session_id, { turnState });
+    turnWindow(slice.subarray(0, skipped).toString("utf8"), hookInput.session_id,
+      { turnState, later: slice.subarray(skipped).toString("utf8"), turns, offset });
     cursor.ownSkillTurn = turnState.ownSkillTurn;
     offset += skipped;
     slice = slice.subarray(skipped);
     if (!slice.length) {
       await writeCursor(statePath, { ...markers, offset, generation, discardUntilNewline: false,
-        ...(cursor.ownSkillTurn ? { ownSkillTurn: true } : {}) });
+        ...(cursor.ownSkillTurn ? { ownSkillTurn: true } : {}), ...turnsAt(offset) });
       return;
     }
     cursor.discardUntilNewline = false; // The rest of a line that began before was skipped, too.
@@ -1128,6 +1219,7 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
         discardUntilNewline: true,
         pendingEnd: undefined,
         ...(cursor.ownSkillTurn === true ? { ownSkillTurn: true } : {}),
+        ...turnsAt(offset + slice.length),
       });
       return;
     }
@@ -1140,6 +1232,7 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       discardUntilNewline: false,
       pendingEnd: undefined,
       ...(cursor.ownSkillTurn === true ? { ownSkillTurn: true } : {}),
+      ...turnsAt(offset),
     });
   }
   const lastNewline = slice.lastIndexOf(0x0a);
@@ -1154,7 +1247,8 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
   // The turn can have gone on after a compaction before this save got through. When it
   // forgot something in Cairn there, what was said before that is not sent any more.
   const later = marked && pendingEnd < size ? (await readSlice(transcriptPath, pendingEnd, size)).toString("utf8") : "";
-  const window = marked ? turnWindow(consumed.toString("utf8"), hookInput.session_id, { turnState, later }) :
+  const turnsBefore = turnsAt(offset);
+  const window = marked ? turnWindow(consumed.toString("utf8"), hookInput.session_id, { turnState, later, turns, offset }) :
     transcriptWindow(consumed.toString("utf8"), hookInput.session_id, { turnState, includeOffsets: true });
   if (!window.some((message) => !message.withheld)) {
     await writeCursor(statePath, {
@@ -1164,7 +1258,9 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       discardUntilNewline: false,
       pendingEnd: undefined,
       ...(turnState.ownSkillTurn ? { ownSkillTurn: true } : {}),
+      ...turnsAt(pendingEnd),
     });
+    await turnsDone();
     return cursor.pendingEnd !== undefined && pendingEnd < end;
   }
 
@@ -1181,11 +1277,13 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
       generation,
       discardUntilNewline: false,
       pendingEnd,
-      windowInitial: initial,
+      windowInitial: mayHoldCopies,
       windowMarked: true,
       windowBoundary: boundary,
+      ...(turns === undefined ? {} : { windowByTurn: true }),
       // Retries must start from the original turn state, not this window's end.
       ...(cursor.ownSkillTurn === true ? { ownSkillTurn: true } : {}),
+      ...turnsBefore,
     });
   }
 
@@ -1226,7 +1324,7 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
           id: createHash("sha256").update(JSON.stringify([hookInput.session_id, windowStart])).digest("hex"),
           slice: index - group + 1,
           slices: Math.min(CAPTURE_WINDOW_SLICES, sent.length - group),
-          initial,
+          initial: mayHoldCopies,
           start: offset,
           end: cursor.pendingEnd ?? pendingEnd,
           final,
@@ -1250,14 +1348,36 @@ async function captureLocked(hookInput, statePath, generation, hosted, { dueEnd,
     discardUntilNewline: false,
     pendingEnd: undefined,
     ...(turnState.ownSkillTurn ? { ownSkillTurn: true } : {}),
+    ...turnsAt(pendingEnd),
   });
+  await turnsDone();
   await telemetry("capture_succeeded");
   return cursor.pendingEnd !== undefined && pendingEnd < end;
 }
 
+// A pause that did not happen says so first, and then what does stop it. The
+// website always does; the command only where Codex is connected as well.
+const NOT_PAUSED = "Cairn is NOT paused. It may still be saving this conversation and looking up memories. " +
+  "To stop it now, turn on Pause recording at https://cairn.ink/settings/general. If Codex is connected too, " +
+  "`npx @cairn-ink/memory pause` in a terminal also works. ";
+let notPaused = "";
+
+// Bash does not get the plugin's options, so a control that a skill runs cannot
+// see that Claude Code and Codex share one memory. The hooks can, and use that
+// memory's own switch. Look for the record in the one place where the hooks
+// accept it, under the same checks, so that a control moves the same switch.
+async function sharedBinding() {
+  const shared = await resolveClient({ ...clientOptions, pairingRecord: stateLocations().pairing });
+  return shared.enabled && shared.paired ? shared : undefined;
+}
+
 async function control() {
   if (action === "pause") {
-    await setPaused(dataDir, true);
+    let failure;
+    try { await setPaused(dataDir, true); } catch (error) { failure = error; }
+    // Only what a new reading finds counts, whatever the write has said.
+    const now = await readControlState(dataDir);
+    if (!now.paused || !now.valid) throw failure ?? new Error("pause_not_kept");
     process.stdout.write("Cairn automatic memory is paused.\n");
     return;
   }
@@ -1271,7 +1391,9 @@ async function control() {
   if (action === "resume") {
     const gate = quotaTarget ? await resumeHostedQuota(quotaTarget) : { status: "active" };
     if (gate.status === "unavailable") throw new Error("quota_gate_unavailable");
-    await setPaused(dataDir, false);
+    // Resuming a shared memory that is not paused would only make every open
+    // Codex conversation start again from its present end.
+    if (!binding.paired || (await readControlState(dataDir)).paused) await setPaused(dataDir, false);
     if (gate.status === "repaired") {
       process.stdout.write("Cairn quota state repaired to open; automatic memory is active.\n");
       return;
@@ -1317,10 +1439,12 @@ async function control() {
   // A turn that is being saved right now is not reported.
   const owed = new Set((await dueSaves(credentialDir)).filter(({ at }) => Date.now() - at > SAVING_NOW_MS)
     .map(({ session }) => session)).size;
-  const missed = await missedSaves(credentialDir);
+  const missed = await missedSaves(credentialDir), leftOut = await leftOutTurns(credentialDir);
   const owedNote = (owed ? `; conversations with a turn still to be saved: ${owed} ` +
     "(saved by their next turn, or when you start a new conversation in the same folder)" : "") +
-    (missed ? `; saves that could not start in the last 7 days: ${missed}` : "");
+    (missed ? `; saves that could not start in the last 7 days: ${missed}` : "") +
+    (leftOut ? `; turns left out in the last 7 days: ${leftOut} ` +
+      "(typed while saving was off, or the plugin could not see them)" : "");
   process.stdout.write(
     `Cairn automatic memory: ${state.paused ? "paused" : "active"}${note}${quotaNote}${policyNote}${owedNote}` +
     `${binding.detail ? "; " + binding.detail : ""}; ` +
@@ -1343,12 +1467,17 @@ try {
       process.env.CLAUDE_PLUGIN_DATA = resolve(rest[1]);
     }
   }
+  // A call with wrong arguments, or one that names a record itself, gets only the reason. No skill does either.
+  if (action === "pause" && !pairingRecord) notPaused = NOT_PAUSED;
   clientOptions = { client: "claude", pairingRecord, ...(recallSignal ? { signal: recallSignal } : {}) };
   binding = await resolveClient(clientOptions);
+  if (!binding.enabled && ["status", "pause", "resume"].includes(action) && rest.length &&
+      !pairingRecord && !process.env.CLAUDE_PLUGIN_OPTION_PAIRING_RECORD)
+    binding = await sharedBinding() ?? binding;
   checkRecall();
   if (!binding.enabled) {
     if (["status", "pause", "resume"].includes(action)) {
-      process.stdout.write(
+      process.stdout.write(notPaused +
         `Cairn automatic memory: ${binding.status}` +
         `${binding.detail ? "; " + binding.detail : ""}${captureStatusNote}.\n`,
       );
@@ -1374,6 +1503,7 @@ try {
             await completeHostedPauseRotation(hostedConfig, { signal: recallSignal, deadlineMs: performance.now() + 1000 }).catch(() => {});
         }
       }
+      await positionAccount(); // The record of a pause on the website names the account, too.
       quotaTarget = { root: dataDir, targetId: hostedTargetId({ endpoint, token }) };
       post = createJsonPoster({ endpoint, token, ...quotaTarget });
       if (prepareContextRead) {
@@ -1399,6 +1529,7 @@ try {
       if (action === "start-boundary") await startCapture(hookInput);
       else if (action === "start") {
         await telemetry("plugin_started");
+        await forgetOldTurns(credentialDir);
         if (token && !captureDisabled) await captureOwed(hookInput);
       }
       else if (action === "recall") {
@@ -1411,6 +1542,7 @@ try {
           try { recallPromptOffset = (await stat(hookInput.transcript_path)).size; }
           catch { /* Unknown prompt boundary cannot grant hosted authority. */ }
         }
+        turnNoted = noteThisTurn(hookInput).catch(() => {});
         await recall(hookInput);
       }
       else if (["capture", "capture-detached"].includes(action)) {
@@ -1431,7 +1563,7 @@ try {
   // Hooks are deliberately fail-open. Never emit an error or non-zero status
   // that could block a prompt or make normal Claude Code work noisy.
   if (["status", "pause", "resume"].includes(action)) {
-    process.stderr.write(`Cairn automatic memory control failed (${error?.message ?? "unknown"})${captureStatusNote}.\n`);
+    process.stderr.write(`${notPaused}Cairn automatic memory control failed (${error?.message ?? "unknown"})${captureStatusNote}.\n`);
     process.exitCode = 1;
   }
 } finally {
@@ -1442,6 +1574,8 @@ try {
   // Two diagnostic publications can wait on slow fsyncs. Start this optional
   // cleanup only with its own 250 ms headroom; it never reserves fetch/output
   // time. Near the cap, leave diagnostics for the next hook instead.
+  const noteAgain = await turnNoted;
+  await noteAgain?.().catch(() => {});
   if (!captureDisabled && recallMarkerInput && performance.now() < recallEnd - 250)
     await recordFirstPrompt(recallMarkerInput).catch(() => {});
   if (!recallController || performance.now() < recallEnd - 250) {

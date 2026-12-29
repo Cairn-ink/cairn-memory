@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises';
+import { access, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -29,6 +29,13 @@ export const pidIsDead = pid => {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
 };
+export async function executableNode(path) {
+  if (!path) return false;
+  try {
+    await access(path, constants.X_OK);
+    return (await stat(path)).isFile();
+  } catch { return false; }
+}
 export async function ownedDirectory(path, { missing = false, key = 'local_root_invalid' } = {}) {
   try {
     const stat = await lstat(path);

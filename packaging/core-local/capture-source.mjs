@@ -32,7 +32,10 @@ export async function openWorkerSource(context, operation, bytes) {
   let file;
   try {
     operation.check(); file = await openLocalSource(context.sourcePath); operation.check();
-    return { file, source: bytes.reader(file), close: () => file.close() };
+    // One event reads the conversation several times, always on the same disk.
+    const { dev } = await file.stat({ bigint: true });
+    if ((bytes.device ??= dev) !== dev) fault('source_changed');
+    return { file, disk: context.disk, source: bytes.reader(file), close: () => file.close() };
   } catch (error) {
     await file?.close();
     if (error.reason) throw error;
@@ -205,8 +208,10 @@ async function sourceStat(opened) {
 }
 export async function sourceSize(opened) { return Number((await sourceStat(opened)).size); }
 export async function fingerprint(identity, opened) {
-  const stat = await sourceStat(opened);
-  return keyed(identity.key,'source-file',[identity.sessionKey,String(stat.dev),String(stat.ino)]).digest('hex');
+  const { dev, ino } = await sourceStat(opened);
+  // Positions keep the device number from setup. The disk can have another one since the computer started again.
+  const device = dev === opened.disk?.current ? opened.disk.recorded : String(dev);
+  return keyed(identity.key,'source-file',[identity.sessionKey,device,String(ino)]).digest('hex');
 }
 export async function anchor(identity, opened, end) {
   const start = Math.max(0,end-4096), hash = keyed(identity.key,'source-anchor',[identity.sessionKey,start,end]);

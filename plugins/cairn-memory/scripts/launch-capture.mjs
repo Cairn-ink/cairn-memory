@@ -11,6 +11,7 @@ import { readControlState } from "../lib/control-state.mjs";
 import { automaticMemoryEnabled, startedByProgram } from "../lib/automatic-memory.mjs";
 import { dueAuthority, markDue, noteMissed, transcriptSize } from "../lib/capture-due.mjs";
 import { answerHash } from "../lib/turn-window.mjs";
+import { anyTurnNoted, leaveTurnOut, noteLater, turnAuthority, turnKey } from "../lib/turns-seen.mjs";
 
 let dataDir;
 let endpoint;
@@ -19,9 +20,19 @@ const token = process.env.CLAUDE_PLUGIN_OPTION_API_TOKEN ?? "";
 
 // Automatic memory stays off until the user turns on the automatic_memory option.
 const automaticMemoryOn = automaticMemoryEnabled(process.env);
-if (!automaticMemoryOn || !token || process.env.CAIRN_MEMORY_CAPTURE === "off") process.exit(0);
+if (!automaticMemoryOn || !token) process.exit(0);
 // What a program asks Claude Code to do is not the person's conversation.
 if (startedByProgram(process.env)) process.exit(0);
+if (process.env.CAIRN_MEMORY_CAPTURE === "off") {
+  // Saving can have been on when this turn began.
+  if (await anyTurnNoted(process.env.CLAUDE_PLUGIN_DATA)) {
+    try {
+      const turn = JSON.parse(await readHookInput(process.stdin, undefined, { deadlineMs: 5_000 }));
+      if (captureEvent(turn) && turnKey(turn.prompt_id)) await leaveTurnOut(process.env.CLAUDE_PLUGIN_DATA, turn);
+    } catch { /* Nothing to note, or no place for it. */ }
+  }
+  process.exit(0);
+}
 try {
   endpoint = normalizeEndpoint(
     process.env.CLAUDE_PLUGIN_OPTION_API_ENDPOINT ?? "https://cairn.ink",
@@ -60,7 +71,7 @@ try {
   event = captureEvent(value);
   // Claude Code calls this hook before it has written the answer. A hash of the
   // answer lets the worker recognise it in the transcript; the text stays there.
-  turn = { hook_event_name: value.hook_event_name, prompt_id: value.prompt_id, answer: answerHash(value.last_assistant_message) };
+  turn = { hook_event_name: value.hook_event_name, trigger: value.trigger, prompt_id: value.prompt_id, answer: answerHash(value.last_assistant_message) };
 } catch {
   process.exit(0);
 }
@@ -69,8 +80,12 @@ if (!event) process.exit(0);
 // point of the transcript. The worker, which runs later, ends its save there.
 const turnSize = await transcriptSize(event);
 // Recorded before the worker starts: it stays until the worker settles it.
-await accountFingerprint(endpoint, token)
-  .then((account) => markDue(recordDir, event, dueAuthority(control.generation, account), turnSize)).catch(() => {});
+await accountFingerprint(endpoint, token).then(async (account) => {
+  const byTurn = turnKey(turn.prompt_id) !== undefined;
+  const authority = (byTurn ? turnAuthority : dueAuthority)(control.generation, account);
+  if (byTurn) await noteLater(recordDir, { ...event, ...turn }, authority).catch(() => {});
+  await markDue(recordDir, event, authority, turnSize);
+}).catch(() => {});
 const payload = JSON.stringify({
   ...event,
   capture_generation: control.generation,

@@ -106,8 +106,8 @@ test('decline, unrelated registrations, concurrent edits and symlinks do not ove
   assert.equal(attempted,false);
   assert.equal(await readFile(path,'utf8'),unrelated);
   await writeFile(path,'{}');
-  await assert.rejects(installHandoff({...ctx,authorize:async()=>{await writeFile(path,'{"edit":true}');}}));
-  assert.equal(await readFile(path,'utf8'),'{"edit":true}');
+  await installHandoff({...ctx,clients:['claude'],authorize:async()=>{await writeFile(path,'{"edit":true}');}});
+  assert.equal(JSON.parse(await readFile(path,'utf8')).edit,true);
   if (process.platform !== 'win32') {
     await mkdir(ctx.env.CODEX_HOME);
     await symlink(path,join(ctx.env.CODEX_HOME,'hooks.json'));

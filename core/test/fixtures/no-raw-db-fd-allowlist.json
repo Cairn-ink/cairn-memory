@@ -1,5 +1,20 @@
 [
   {
+    "path": "packages/setup/lib/client-permissions.mjs",
+    "source": "import { lstat, opendir, realpath } from 'node:fs/promises'",
+    "reason": "Inspect client paths and transcript metadata without opening a database or conversation."
+  },
+  {
+    "path": "integrations/client/own-group.mjs",
+    "source": "import { lstatSync, readFileSync } from 'node:fs'",
+    "reason": "Read only local Linux account and name service configuration files, never database files."
+  },
+  {
+    "path": "integrations/client/own-group.mjs",
+    "source": "const text = readFileSync(path, 'utf8');",
+    "reason": "Read bounded system-owned group, passwd and nsswitch files to verify group membership."
+  },
+  {
     "path": "core/automatic-qualification.mjs",
     "source": "const system = readFileSync(new URL('./prompts/qualify-memories.md', import.meta.url), 'utf8');",
     "reason": "Bundled Markdown model prompts read as program resources, never a database path."
@@ -330,8 +345,28 @@
     "reason": "Codex configuration and installer-owned staging/lock files, not the SQLite store."
   },
   {
+    "path": "packages/setup/lib/first-message.mjs",
+    "source": "import { readFile } from 'node:fs/promises'",
+    "reason": "Import for reading the plugin's own note of its last start, never a database path."
+  },
+  {
+    "path": "packages/setup/lib/first-message.mjs",
+    "source": "const { observed_at: started, auth, endpoint } = JSON.parse(await readFile(path, 'utf8'));",
+    "reason": "Read the plugin's small state file in Claude Code's data folder; nothing is written."
+  },
+  {
+    "path": "packages/setup/lib/node-path.mjs",
+    "source": "import { access, constants, stat } from 'node:fs/promises'",
+    "reason": "Imports for checking that a program called node exists and can run; no file is opened."
+  },
+  {
     "path": "packages/setup/lib/handoff-install.mjs",
-    "source": "import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'",
+    "source": "import { existsSync, readFileSync, renameSync } from 'node:fs'",
+    "reason": "Last comparison and replacement of one host settings file without waiting in between, never a database path."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'",
     "reason": "Imports for checking and staging the four bundled helper modules and host configuration."
   },
   {
@@ -358,6 +393,11 @@
     "path": "packages/setup/lib/handoff-install.mjs",
     "source": "await writeFile(temp, next, { flag: 'wx', mode: 0o600 });",
     "reason": "Stage a private configuration update with exclusive creation before replacing a host setting."
+  },
+  {
+    "path": "packages/setup/lib/handoff-install.mjs",
+    "source": "if ((existsSync(path) ? readFileSync(path, 'utf8') : undefined) !== before) throw busy();",
+    "reason": "Compare one host settings file, already checked for type and link count, right before it is replaced."
   },
   {
     "path": "packages/setup/lib/handoff-install.mjs",
@@ -971,7 +1011,7 @@
   },
   {
     "path": "packages/setup/lib/local-descriptor.mjs",
-    "source": "import { lstat, mkdir, open, readdir, realpath, rename, rm } from 'node:fs/promises'",
+    "source": "import { access, lstat, mkdir, open, readdir, realpath, rename, rm, stat } from 'node:fs/promises'",
     "reason": "Local installation descriptor JSON and exclusive descriptor staging files, not database bytes."
   },
   {
@@ -981,7 +1021,7 @@
   },
   {
     "path": "packages/setup/lib/local-mode.mjs",
-    "source": "import { readFile, lstat, stat, access, mkdir, open, readdir, rm } from 'node:fs/promises'",
+    "source": "import { readFile, lstat, mkdir, open, readdir, rm } from 'node:fs/promises'",
     "reason": "Installation configuration, ownership/lock files and manifest metadata, not database bytes."
   },
   {
@@ -1053,11 +1093,6 @@
     "path": "integrations/codex/schema-evidence.mjs",
     "source": "import { readFile,mkdir,lstat,writeFile } from 'node:fs/promises'",
     "reason": "Schema-evidence JSON and generated schema program files, not SQLite storage."
-  },
-  {
-    "path": "integrations/codex/source.mjs",
-    "source": "import { open } from 'node:fs/promises'",
-    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
   },
   {
     "path": "integrations/codex/tripwire.mjs",
@@ -1801,7 +1836,7 @@
   },
   {
     "path": "packages/setup/lib/local-capture.mjs",
-    "source": "import { link, mkdir, mkdtemp, open, rename, lstat, readdir, rm, rmdir, unlink } from 'node:fs/promises'",
+    "source": "import { link, mkdir, mkdtemp, open, rename, lstat, readdir, readFile, rm, rmdir, unlink } from 'node:fs/promises'",
     "reason": "Installer metadata filesystem import; only settings, Codex support stub and capture request temps use exclusive create behind store/sidecar and private-directory checks."
   },
   {
@@ -1813,6 +1848,16 @@
     "path": "packages/setup/lib/local-capture.mjs",
     "source": "temporary => open(temporary, 'wx', 0o600), '{}\\n');",
     "reason": "Installer Codex support stub temp, exclusively created 0600 then atomically renamed; checked against canonical store/sidecar paths, never opens the SQLite store."
+  },
+  {
+    "path": "packages/setup/lib/local-capture.mjs",
+    "source": "return /sourceIdentity\\.device/u.test(await readFile(join(runtimeRoot, 'integrations/client/raw/local-hook.mjs'), 'utf8'));",
+    "reason": "Read one program file of the installed previous engine, below the engine folder; its name is fixed, so it is never a database."
+  },
+  {
+    "path": "packages/setup/lib/local-capture.mjs",
+    "source": "await atomicMetadata(path, database, temporary => open(temporary, 'wx', 0o600), text);",
+    "reason": "Write one small record of the previous engine's capture folder to a new temporary file; a path that is the database is refused first."
   },
   {
     "path": "packages/setup/lib/local-capture.mjs",
@@ -1913,26 +1958,6 @@
     "path": "adapters/mcp/local-daemon.mjs",
     "source": "import { chmod, opendir, unlink } from 'node:fs/promises'",
     "reason": "Private runtime directory only: opendir lists that one directory for crash-temp cleanup, and unlink removes only this identity's matched endpoint temps. No DB, WAL or SHM path is opened."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "import { constants } from 'node:fs'",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "import { open, lstat } from 'node:fs/promises'",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "const handle = await open(prefix, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
-  },
-  {
-    "path": "integrations/client/raw/local-source-open.mjs",
-    "source": "file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);",
-    "reason": "Local transcript opener only; never accepts a database path from capture authority."
   },
   {
     "path": "integrations/openclaw/src/setup.mjs",
@@ -2116,8 +2141,13 @@
   },
   {
     "path": "packages/setup/lib/local-cutover-detach.mjs",
-    "source": "import { readdir } from 'node:fs/promises'",
-    "reason": "Metadata and path operations only; this import binds no API that opens database data descriptors."
+    "source": "import { readdir, readFile } from 'node:fs/promises'",
+    "reason": "Metadata and path operations, and one read of a tool's own settings file; never a database."
+  },
+  {
+    "path": "packages/setup/lib/local-cutover-detach.mjs",
+    "source": "present = JSON.parse(file && (await readFile(settings, 'utf8')).trim() || '{}');",
+    "reason": "Status reads the settings of Claude Code (settings.json) or Codex (hooks.json) at the path that setup recorded when it wrote its hooks there; that JSON file is outside the data folder, so it is never a database."
   },
   {
     "path": "packages/setup/lib/local-cutover-release.mjs",
@@ -2189,31 +2219,31 @@
     "source": "import { realpathSync } from 'node:fs'",
     "reason": "Canonical path resolution for the validated private parent directory uses filesystem metadata."
   },
-    {
-      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
-      "source": "import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from \"node:fs\"",
-      "reason": "Stages and publishes backups inside the private offline backup directory."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
-      "source": "return { status: \"ready\", text: readFileSync(proofPath, \"utf8\") };",
-      "reason": "Reads the bounded, private JSON proof for verification."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
-      "source": "writeFileSync(path, JSON.stringify(proof) + \"\\n\", { mode: 0o600, flag: \"wx\", flush: true });",
-      "reason": "Exclusively writes and flushes the private JSON proof in the backup stage."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/schema/open.mjs",
-      "source": "import { chmodSync, realpathSync, statSync } from \"node:fs\"",
-      "reason": "Provides path and identity metadata and sets the mode of newly initialized stores."
-    },
-    {
-      "path": "packages/adapter-sqlite/src/schema/upgrade.mjs",
-      "source": "import { chmodSync, realpathSync } from \"node:fs\"",
-      "reason": "Resolves the source path and applies the private mode to the staging copy."
-    },
+  {
+    "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+    "source": "import { mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from \"node:fs\"",
+    "reason": "Stages and publishes backups inside the private offline backup directory."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+    "source": "return { status: \"ready\", text: readFileSync(proofPath, \"utf8\") };",
+    "reason": "Reads the bounded, private JSON proof for verification."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/legacy/upgrade-backup-support.mjs",
+    "source": "writeFileSync(path, JSON.stringify(proof) + \"\\n\", { mode: 0o600, flag: \"wx\", flush: true });",
+    "reason": "Exclusively writes and flushes the private JSON proof in the backup stage."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/schema/open.mjs",
+    "source": "import { chmodSync, realpathSync, statSync } from \"node:fs\"",
+    "reason": "Provides path and identity metadata and sets the mode of newly initialized stores."
+  },
+  {
+    "path": "packages/adapter-sqlite/src/schema/upgrade.mjs",
+    "source": "import { chmodSync, realpathSync } from \"node:fs\"",
+    "reason": "Resolves the source path and applies the private mode to the staging copy."
+  },
   {
     "path": "packages/adapter-sqlite/src/uow.mjs",
     "source": "import { realpathSync, statSync } from \"node:fs\"",
@@ -2256,7 +2286,7 @@
   },
   {
     "path": "plugins/cairn-memory/lib/automatic-memory.mjs",
-    "source": "import { existsSync, mkdirSync, readlinkSync, realpathSync, rmSync, statSync } from \"node:fs\"",
+    "source": "import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, rmdirSync, statSync } from \"node:fs\"",
     "reason": "Creates, checks, dates and removes the empty automatic-memory record directories under the plugin data directory, resolves the plugin root to match it against the installed plugins, and finds the program of the running client; no call opens a file, returns a file descriptor or takes a database path."
   },
   {
@@ -2268,6 +2298,46 @@
     "path": "plugins/cairn-memory/lib/capture-due.mjs",
     "source": "import { mkdir, readdir, rmdir, stat } from \"node:fs/promises\"",
     "reason": "Creates, lists, dates and removes the empty record directories of due turns under the plugin data directory, and reads the size of the conversation file; no call opens a file, returns a file descriptor or takes a database path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "import { constants } from \"node:fs\"",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "import { open } from \"node:fs/promises\"",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "const file = await open(leftOutPath(path),",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/cursor.mjs",
+    "source": "const file = await open(list, constants.O_RDONLY | constants.O_NOFOLLOW);",
+    "reason": "Bounded private list of left-out turns beside the cursor (hashes only), never a SQLite store path."
+  },
+  {
+    "path": "integrations/codex/source.mjs",
+    "source": "import { open, lstat } from 'node:fs/promises'",
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
+  },
+  {
+    "path": "integrations/codex/running-host-darwin.mjs",
+    "source": "import { stat } from 'node:fs/promises'",
+    "reason": "Compares the device and inode of the running Codex program with the file at its path; stat only, nothing is opened."
+  },
+  {
+    "path": "integrations/codex/source.mjs",
+    "source": "const handle = await open(prefix, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_DIRECTORY);",
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
+  },
+  {
+    "path": "integrations/codex/source.mjs",
+    "source": "file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);",
+    "reason": "Bounded capture source/transcript input, not the engine SQLite path."
   },
   {
     "path": "plugins/cairn-memory/scripts/hook.mjs",
@@ -2293,5 +2363,15 @@
     "path": "plugins/cairn-memory/lib/refused-folder.mjs",
     "source": "import { lstat, readdir } from \"node:fs/promises\"",
     "reason": "Looks at the owner and kind of the entries in the plugin's data directory for the status command; no call opens a file."
+  },
+  {
+    "path": "plugins/cairn-memory/lib/context-read-state.mjs",
+    "source": "import { mkdir, rename, unlink, writeFile } from \"node:fs/promises\"",
+    "reason": "Windows only: writes the small JSON record of the short lookup form to a new temporary file with a random UUID in its name and renames it; never a database file."
+  },
+  {
+    "path": "plugins/cairn-memory/lib/context-read-state.mjs",
+    "source": "await writeFile(temporary, text, { mode: 0o600, flag: \"wx\" });",
+    "reason": "Windows only: writes the small JSON record of the short lookup form to a new temporary file with a random UUID in its name and renames it; never a database file."
   }
 ]

@@ -960,6 +960,9 @@
     "literal:sourceId": 2,
     "literal:uuid": 1
   },
+  "integrations/client/own-group.mjs": {
+    "key:uid": 1
+  },
   "integrations/client/pairing.mjs": {
     "key:id": 3,
     "literal:binding_history_invalid": 8,
@@ -1143,7 +1146,8 @@
   "integrations/codex/qualification.mjs": {
     "key:agent_id": 1,
     "key:id": 2,
-    "key:session_id": 1
+    "key:session_id": 1,
+    "key:turn_id": 1
   },
   "plugins/cairn-memory/lib/transcript.mjs": {
     "key:uuid": 1

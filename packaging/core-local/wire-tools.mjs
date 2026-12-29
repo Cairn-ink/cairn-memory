@@ -164,7 +164,7 @@ export function missingAuthority(name) {
   return response(name, fail('authority_required'));
 }
 
-export async function callTool(service, scope, handles, name, args, checkpointForget, recall, linkedCards = false) {
+export async function callTool(service, scope, handles, name, args, checkpointForget, recall, linkedCards = false, conversations = undefined) {
   const readSet = { owner: scope.owner, namespaces: [scope.namespace], accessGenerations: [0] };
   const reply = value => response(name, ok(value));
   const refuse = code => response(name, fail(code));
@@ -227,10 +227,20 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
         const compact = mixed || (currentDefault && query.types.length === 1 && query.types[0] === 'memory');
         const budget = compact ? { maxTokens: maxTokens ?? 3_000, maxItems: maxItems ?? COMPACT_MEMORY_MAX_ITEMS }
           : { ...(maxTokens !== undefined && { maxTokens }), ...(maxItems !== undefined && { maxItems }) };
-        const { assembly, diagnostics, snapshot } = await service.readContext(readSet, {
+        const started = conversations?.now();
+        let found = await service.readContext(readSet, {
           ...query, ...(compact && { representation: mixed ? 'context-compact-v2' : 'memory-compact-v1', raw: false }),
           ...(mixed && { includeCardFetchRefs: true }), budget,
         });
+        // The instructions ask for a second read after an empty one, which also searches the original conversations. Give it
+        // at once, inside the same time limit. No memory matched, so the question does not go to the provider again.
+        if (compact && !found.assembly.items.length && !found.assembly.omissions &&
+            await conversations?.mayAnswer(readSet).catch(() => false)) {
+          found = await service.readContext(readSet, { ...query, types: ['memory'], semantic: false, representation: 'representation-v2-dated',
+            budget: { ...(maxTokens !== undefined && { maxTokens }), ...(maxItems !== undefined && { maxItems }) },
+          }, { deadlineAtMs: started + query.deadlineMs }).catch(() => found);
+        }
+        const { assembly, diagnostics, snapshot } = found;
         const items = diagnostics.items.map(item => ({ ...item, ref: legacyRef(item.ref) }));
         return response(name, ok(assembly), {
           [diagnosticsKey]: { ...diagnostics, items },
@@ -244,7 +254,9 @@ export async function callTool(service, scope, handles, name, args, checkpointFo
     const code = error.code === 'invalid_text' ? 'invalid_input' : suppressed ? 'memory_suppressed' : error.code ?? 'memory_operation_failed';
     const assembly = name === 'read_memory_context';
     const details = error.diagnostics;
-    return response(name, fail(code, error.retryable === true, assembly ? undefined : details),
+    // A first read has to write the search index, and a slow disk can use up its time. What it saved helps the next read.
+    const outOfTime = code === 'index_unavailable' && details?.coverage?.stops?.deadline === true;
+    return response(name, fail(code, error.retryable === true || outOfTime, assembly ? undefined : details),
       assembly && details ? { [diagnosticsKey]: { candidates: details } } : undefined);
   }
 }

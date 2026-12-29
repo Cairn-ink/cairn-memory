@@ -102,7 +102,7 @@ export async function assertSessionRearm(identity,cursor) {
     cursor.offset < receipt.replacementCursor.offset || cursor.issuedOrdinal < receipt.replacementCursor.issuedOrdinal)
     rearmFail('rearm_invalid');
   const root = await checkedPath(identity.stateRoot,{ directory:true });
-  if (String(root.dev) !== receipt.rootDevice || String(root.ino) !== receipt.rootInode) rearmFail('rearm_invalid');
+  if (String(root.ino) !== receipt.rootInode) rearmFail('rearm_invalid');
   return receipt;
 }
 const reasons = new Set(['rearm_pending','rearmed','replayed','stale_revision','action_conflict','rearm_invalid','rearm_refused',

@@ -26,7 +26,9 @@ Nothing else of a tool call or its result is sent. A menu or plan is sent only w
 
 Also from 0.3.15, runs that a program starts (`claude -p` or the Agent SDK) are not sent. Claude Code writes into every record what started it, so when a person and a program use the same conversation, only the person's turns are sent.
 
-Also from 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not sent: your message, the answer and everything in between, also when the call fails. When you sent several messages while Claude was still answering and they began this turn together, those before the last one are still sent. What was sent before that call stays; see [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).
+Also from 0.3.15, the turn in which Claude calls Cairn to forget, delete or correct something is not sent: your message, the answer and everything in between, also when the call fails. When you sent several messages while Claude was still answering and they began this turn together, 0.3.15 still sends those before the last one; from 0.3.16 none of them is sent. What was sent before that call stays; see [limitations](limitations.md#what-the-claude-plugin-reads-during-a-turn-0315).
+
+From plugin 0.3.16, a turn is sent only if one of the plugin's hooks saw it while it was to be saved. What you type while automatic memory is off, with `CAIRN_MEMORY_CAPTURE=off`, without a token, under another account or while the plugin is disabled is not sent later, also not when you turn saving on again in the same conversation. This needs a Claude Code version that gives hooks the id of the turn (from 2.1.196). See [the plugin guide](claude-plugin-details.md#which-turns-are-sent).
 
 Cairn Memory's own skill turns (`status`, `pause`, `resume`, and future skills in
 the same plugin namespace) are withheld from invocation through the next submitted
@@ -266,6 +268,8 @@ An explicitly paired plugin uses the recorded durable shared root:
   creates that file, and resuming deletes the symlink;
 - `codex-tripwire.json`: a random token only. Codex cursors record the same token,
   and a new one makes every Codex session start again at its next hook;
+- `codex-short-recall.json`: whether the service offers the short form of recall, and until
+  when that is known: two times, and the name of the record in `hosted-pause/`;
 - `sessions/*.json`: byte cursors, pending retry bounds, generation, incomplete-line discard state,
   and an optional `ownSkillTurn: true` boolean (no command or response content),
   keyed by a hash of the Claude session id. `hostedAccount` is a scrypt hash of the
@@ -273,7 +277,16 @@ An explicitly paired plugin uses the recorded durable shared root:
   native Windows also the website pause generation and target, and from 0.3.14
   `startHostedGeneration` for a start that is not used yet. From 0.3.15 also
   `windowMarked: true` and `windowBoundary: "PreCompact"`, so that a repeated save is the
-  same as the first try;
+  same as the first try. From 0.3.16 also `windowByTurn: true` for the same reason,
+  `lastTurn` (a hash of the id of the last turn that was looked at), `unseenTurn: true`
+  when the running turn is left out, `savedMeanwhile: true` when what is typed during it is
+  to be saved all the same, `commandSince: true` when a command of Claude Code itself, such as
+  `/model`, came after it, and `provenFrom`, a position in the transcript;
+- `hosted-pause/` (Linux and macOS): whether memory was last seen paused on the website, and
+  the number of that pause. From plugin 0.3.16, and with the Codex hooks that came with it,
+  there is one record for each account. Its name is a hash of the endpoint and of the hash
+  in `hostedAccount`. A pause that could not be written at once waits in
+  `hosted-pause-pending/` under the same name;
 - `hosted-pause-seen.json` (native Windows, from 0.3.14): the website pause generation
   that was last seen as active, with the same hash of the endpoint and token;
 - `capture-due/` (from 0.3.14): an empty directory for each turn that is due and not saved
@@ -282,6 +295,19 @@ An explicitly paired plugin uses the recorded durable shared root:
   a pause or a change of account, when automatic memory is turned off, or after 30 days;
 - `capture-missed/` (from 0.3.14): an empty directory for each save that never started. Its
   name holds the time and a random id. It is removed after 7 days;
+- `turns-seen/` (from 0.3.16): empty directories for each turn that a hook saw while it was to be
+  saved: one for its end, and two to four for each message that you sent. The name holds a
+  hash of the session id, a hash of the id that Claude Code gives the turn, a hash of the pause
+  generation and the account (or `off`), and for a message that you sent the transcript's size at
+  that moment. Half of those for a message hold, in place of the turn's id, a hash of the session id
+  and the words of the message together: that is how the plugin recognises a message that you sent
+  while Claude was still answering. Whoever can read this folder could test with it whether you
+  sent certain words in a conversation whose id they know; the transcript itself holds them in full.
+  They are removed when automatic memory is turned off, or after 30 days. Before that, those of a turn
+  are removed when a later one was saved, and those with the words when that message was saved, or
+  otherwise when you sent a later message while Claude was not answering and it was saved;
+- `turns-left-out/` (from 0.3.16): an empty directory for each save that left out turns of
+  yours. Its name holds the time, how many they were and a random id. It is removed after 7 days;
 - `automatic-memory-reminder/` (from 0.3.14): an empty directory whose time says when the
   last notice about a missing token was shown;
 - process-owned lock files coordinating control changes and session capture.
@@ -409,7 +435,8 @@ which goes on from its last position, or when a new conversation starts in the s
 project folder, and then only up to the size in that note or, if it is later, to the end
 that the failed save had noted for itself. From 0.3.15 the plugin also looks at the lines
 that follow, on your computer only: when that turn went on to forget something in Cairn,
-what it said before is not sent any more.
+what it said before is not sent any more. From 0.3.16 it reads the notes in `turns-seen`
+again and sends only the turns that they name, except for what an earlier version still owed.
 
 The API token is supplied by Claude Code plugin configuration and is not written by this plugin.
 
@@ -759,6 +786,10 @@ of an originally interactive thread from evading the default: Codex's
 [resume writer](https://github.com/openai/codex/blob/rust-v0.160.1/codex-rs/rollout/src/recorder.rs#L938)
 appends without replacing its original source header. Only the boolean marker
 is retained in the trusted worker handoff; command arguments are never persisted.
+The hooks of such a run also note the id of its turn next to the position in the
+conversation, without any text. The worker leaves that turn out when it later
+sends what the person said, and holds replies back until the person's next
+message.
 Missing, partial, unsafe or unsupported headers fail closed. This also means an
 interactive prompt with no verifiable transcript header receives no recall.
 No transcript enumeration or native credential read is added.
@@ -820,12 +851,13 @@ shared identity record; same account/endpoint remains the person's choice. Local
 deletion does not revoke a server credential.
 
 Hosted automatic recall and capture in both clients also require a freshly
-validated, enforced `/api/memory/pause-state` observation. Claude recall observes
-once immediately before its fetch, after project and quota preparation; output
-checks only the local published pause barrier (in-process state on native Windows).
+validated, enforced `/api/memory/pause-state` observation. Recall observes
+once immediately before its fetch, in Claude after project and quota preparation;
+output checks only the local published pause barrier (in-process state on native
+Windows). A fetch that is sent again observes again.
 A recall already in flight when you pause can still complete for that one prompt;
-nothing is sent after the pause is seen by that hook. Capture, its detached worker
-and Codex retain their initial and pre-dispatch observations.
+nothing is sent after the pause is seen by that hook. Capture and its detached
+worker retain their initial and pre-dispatch observations, in both clients.
 Unavailable state blocks both operations. The foreground capture launcher does
 not fetch hosted state; its detached worker performs the observations.
 
@@ -887,7 +919,10 @@ first byte: the start hook records the account hash, the hosted generation last
 seen for that account and the local generation, and the first capture uses the
 start only when all three are unchanged. A pause, another account, a resumed or
 forked conversation, an unknown source or an existing transcript leaves the first
-capture at EOF. Text waiting under one account is not sent to another one, from
+capture at EOF. From 0.3.16 a capture that would establish EOF this way goes on from its old
+position instead and sends only turns whose note in `turns-seen` names the same account, local
+generation and hosted generation and was made before the turn's first line was in the
+transcript, and the turns after such a one. Text waiting under one account is not sent to another one, from
 0.3.15 on every system: when the saved position names another account, the conversation
 goes on from the end of its transcript. The next session start does that, the next
 prompt when the start could not, or else the next save, before it asks the network for

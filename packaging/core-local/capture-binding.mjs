@@ -21,6 +21,10 @@ export async function captureStoreIdentity(database) {
   return { device: String(info.dev), inode: String(info.ino) };
 }
 
+// A disk can get another device number when the computer starts again. The
+// number of a file on it stays, so that is what a record is compared with.
+export const sameInode = (current, recorded) => current.inode === recorded.inode;
+
 export function trustedBinding(value, directory) {
   const binding = exact(value, ['version', 'phase', 'generation', 'database', 'device', 'inode', 'attemptId', 'migrationId', 'attestation',
     'legacyDigest', 'sourceRoot', 'sourceIdentity', 'authority', 'supportPath', 'executable']);
@@ -61,8 +65,7 @@ export async function withCaptureBinding(directory, executable, signal, work, ti
         request.client !== binding.authority.client || request.sourceRoot !== binding.sourceRoot ||
         request.rawMode !== 'local-plain-v1' || request.interpretationConsent || !request.plaintextRawConsent || !request.foregroundConsent ||
         typeof request.providerApiKeyEnv !== 'string' || !providerKeyName.test(request.providerApiKeyEnv)) fail();
-    const actual = await captureStoreIdentity(binding.database);
-    if (actual.device !== binding.device || actual.inode !== binding.inode) fail();
+    if (!sameInode(await captureStoreIdentity(binding.database), binding)) fail();
     return work(binding, legacy, request.providerApiKeyEnv);
   }, { signal, timeoutMs });
 }

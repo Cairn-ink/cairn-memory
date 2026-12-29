@@ -512,6 +512,12 @@ This document describes the public contract implemented by the plugin. JSON Sche
 
 `/api/memory/capture`, `/api/memory/recall`, and `/api/mcp` use `Authorization: Bearer <token>`. The hosted Cairn.ink service accepts a personal access token or OAuth access token. A compatible service may choose its own token issuer but must preserve user ownership boundaries.
 
+From plugin 0.3.16, Claude Code's connection to `/api/mcp` carries the token in
+`X-Cairn-Claude-Code-Key` instead, because it offers no browser sign-in once an `Authorization`
+header is configured. The service uses this header only when there is no `Authorization`. An
+`Authorization` that is no longer valid gets `401`, whatever this header says. An empty or invalid
+value counts as none.
+
 `/api/memory/telemetry` is unauthenticated and content-free. A compatible service may return `204` without storing it.
 
 The Claude plugin's local credential status observes the HTTP results of its
@@ -563,7 +569,9 @@ Capture clients may supply these optional time and window fields:
   save and not the turn.
 
 Claude sets `initial` when the range began without a cursor or a SessionStart
-byte boundary, including when only a first-prompt time was available. A synchronous
+byte boundary, including when only a first-prompt time was available. From plugin 0.3.16 a
+save that knows the id of its turn, and has a note of each turn a hook saw, never sets
+`initial`: copied turns have no such note and are not in the window. A synchronous
 local SessionStart handler records EOF under one nonblocking capture-lock attempt,
 with a two-second host timeout; telemetry remains asynchronous. An existing cursor
 or start boundary of the same account returns without acquiring the lock. An existing empty file

@@ -66,7 +66,7 @@ export async function setupDetected(argv, context) {
   const metadata = clients.includes('claude') ? await context.inspectClaude() : undefined;
   const claudeReady = metadata && ['api_endpoint', 'api_token'].every(key => metadata.configured.includes(key));
   let codexVerdict, codexCredential;
-  if (clients.includes('codex')) {
+  if (clients.includes('codex') && !context.skipCodex) {
     try {
       codexCredential = await readCodexCredential();
       codexVerdict = await (context.inspectCodex ?? setupCodex)({ ...context, action, flags, write: () => {}, inspectOnly: true,
@@ -76,18 +76,16 @@ export async function setupDetected(argv, context) {
       write(t('codex_inspection_skipped', { reason: error instanceof SetupError ? t(error.key, error.params) : t('codex_failed') }));
     }
   }
-  const macos = context.platform === 'darwin';
-  let macosSaid = false;
+  // On macOS an earlier version was set up without automatic memory for Codex: ask before it starts.
+  const starts = codexVerdict?.qualified && codexVerdict.startsOnMac && codexVerdict.installed?.enabled !== false;
+  const codexReady = codexVerdict?.installed?.enabled && !starts;
   write('');
   if (claudeReady) write(t('claude_connected'));
-  if (codexVerdict?.installed?.enabled) write(t('codex_connected'));
-  if (!claudeReady || (codexVerdict?.qualified && !codexVerdict.installed?.enabled)) {
-    if (claudeReady || codexVerdict?.installed?.enabled) write('');
-    const privacyKey = claudeReady || !clients.includes('claude') ? 'privacy_codex' : 'privacy_both';
-    // On macOS, Codex saves nothing by itself. A version that changes this must ask again.
-    macosSaid = macos && privacyKey === 'privacy_codex';
-    write(t(macosSaid ? 'codex_macos_privacy' : privacyKey, { privacy: PRIVACY_URL }));
-    if (macos && !macosSaid && codexVerdict?.qualified && !codexVerdict.installed?.enabled) write(t('codex_macos'));
+  if (codexReady) write(t('codex_connected'));
+  if (!claudeReady || (codexVerdict?.qualified && !codexReady)) {
+    if (claudeReady || codexReady) write('');
+    if (starts) write(t('codex_macos_new'));
+    write(t(claudeReady || !clients.includes('claude') ? 'privacy_codex' : 'privacy_both', { privacy: PRIVACY_URL }));
     write('');
   }
   const agreed = [];
@@ -105,15 +103,17 @@ export async function setupDetected(argv, context) {
   } else if (codexVerdict) {
     if (!codexVerdict.qualified) {
       if (codexVerdict.saves) write(t('codex_format_unchecked', { version: codexVerdict.hostVersion }));
-      else if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t(macos ? 'codex_macos_skipped' : 'codex_setup_skipped'));
+      else if (agreed.includes('claude') && !context.progress.wantsHandoff) write(t('codex_setup_skipped'));
       else {
-        if (!macosSaid) write(t(macos ? 'codex_macos' : 'codex_fallback_disclosure'));
+        write(t('codex_fallback_disclosure'));
         if (affirmative(await prompt(t('connect_codex_mcp')))) {
           agreed.push('codex');
           fallback = true;
         }
       }
-    } else if (codexVerdict.installed?.enabled || affirmative(await prompt(t(claudeReady ? 'connect_codex_shared' : 'connect_codex')))) {
+    // Whoever had the memory tools alone has not agreed to share Claude Code's memory yet.
+    } else if (codexReady || affirmative(await prompt(t(starts && (codexVerdict.installed || !claudeReady) ? 'codex_macos_start' :
+      claudeReady ? 'connect_codex_shared' : 'connect_codex')))) {
       agreed.push('codex');
     }
   }
@@ -121,6 +121,9 @@ export async function setupDetected(argv, context) {
     if (!context.progress.handoffWindows) write(t('clients_declined'));
     return 0;
   }
+  // The check of Codex can pass a moment later. Automatic memory that is on then stays on;
+  // whoever did not have it agreed to the memory tools alone.
+  const toolsOnly = fallback && !(codexVerdict.installed?.enabled && !codexVerdict.startsOnMac);
   let shared = agreed.includes('claude') && agreed.includes('codex') && !fallback;
   let authOptions = context.authOptions;
   const reauthorize = flags.includes('--reauthorize');
@@ -198,23 +201,26 @@ export async function setupDetected(argv, context) {
       ...(shared || agreed.includes('claude') ? {} : { pairingConsent: 'standalone',
         claudeDeclined }), identityPlan,
       ...(endpointChoice && (forced || reauthorize) ? { endpointOverride: endpointChoice } : {}), endpointChoice,
-      forceReauthorize: forced, expectedCodex: codexVerdict?.before, hostsStopped: shared });
+      forceReauthorize: forced, expectedCodex: codexVerdict?.before, hostsStopped: shared, toolsOnly });
     code = Math.max(code, result);
     if (result) break;
   }
   if (!code) {
     write('');
-    if (shared) write(t('done_shared'));
-    const next = shared ? (claudeReady && codexVerdict?.installed?.enabled ? 'next_reopen' : 'next_both') :
-      agreed.includes('claude') ? 'claude_restart' : 'next_codex';
-    if (macos && agreed.includes('codex')) {
-      // Codex has only the memory tools here: nothing to allow in /hooks, and the tools need their own sign-in.
-      if (agreed.includes('claude')) write(t('claude_restart'));
-      if (!fallback) write(t(context.progress.codexToolsSignedIn ? 'codex_restart' : 'codex_macos_next'));
+    // What was written decides, not what was planned. The step of a tool that has no automatic
+    // memory now has said what there is. Elsewhere, a plugin that is turned off keeps its last lines.
+    const claude = agreed.includes('claude') && !(context.platform === 'darwin' && context.progress.claudeDisabled);
+    const codex = agreed.includes('codex') && context.progress.install === true;
+    if (shared && claude && codex) {
+      write(t('done_shared'));
+      // Codex asks again about entries that changed.
+      write(t(claudeReady && codexReady && !context.progress.hooks ? 'next_reopen' : 'next_both'));
     } else {
-      write(t(next));
-      if (agreed.includes('codex') && !fallback && !claudeReady) write(t('optional_mcp'));
+      if (claude) write(t('claude_restart'));
+      if (codex) write(t('next_codex'));
     }
+    if (codex && !claudeReady) write(t('optional_mcp'));
+    if (claude && !context.progress.claudeDisabled) context.progress.firstMessage = { write, t, since: Date.now() };
   }
   return code;
 }

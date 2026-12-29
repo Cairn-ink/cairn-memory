@@ -349,10 +349,17 @@ test('Claude marker is cleared on disable; absent cursor stays refused until a n
   assert.deepEqual(db.prepare('SELECT sealed FROM raw_parts').all().map(row=>Buffer.from(row.sealed).toString()),['on period copper']);
 });
 
+async function foreignGroup(t,target) {
+  const {promises}=await import('node:fs'),{syncBuiltinESMExports}=await import('node:module'),original=promises.lstat;
+  promises.lstat=async(path,...args)=>{const value=await original(path,...args);if(path===target)value.gid+=1;return value;};
+  syncBuiltinESMExports();t.after(()=>{promises.lstat=original;syncBuiltinESMExports();});
+}
+
 for (const unsafe of ['symlink','writable','no-start']) test(`Claude delayed observation refuses ${unsafe} without a marker`,async t=>{
   const f=await lazyFixture(t,'claude-code');
   if(unsafe==='symlink'){unlinkSync(f.sourcePath);symlinkSync(join(f.request.sourceRoot,'missing'),f.sourcePath);}
-  if(unsafe==='writable') {const {chmodSync}=await import('node:fs');chmodSync(f.sourcePath,0o660);}
+  // 660 is refused when the file belongs to a group with other accounts in it. own-group-setup.test.mjs has the other side.
+  if(unsafe==='writable') {const {chmodSync}=await import('node:fs');chmodSync(f.sourcePath,0o660);await foreignGroup(t,f.sourcePath);}
   assert.equal((await f.hook(unsafe==='no-start'?'Stop':'SessionStart')).status,'blocked');
   assert.equal(existsSync(join(f.request.installationDirectory,'state','starts')),false);
 });
@@ -414,7 +421,7 @@ test('a restored stale Claude start marker cannot authorize a new authority',asy
 for(const unsafe of ['writable-parent','foreign-parent'])test(`Claude missing file below ${unsafe} never writes a marker`,async t=>{
   const f=await lazyFixture(t,'claude-code'),parent=join(f.request.sourceRoot,'unsafe');mkdirSync(parent,{mode:0o700});
   const fs=await import('node:fs');const {syncBuiltinESMExports}=await import('node:module');const original=fs.promises.lstat;
-  if(unsafe==='writable-parent')fs.chmodSync(parent,0o770);
+  if(unsafe==='writable-parent'){fs.chmodSync(parent,0o770);await foreignGroup(t,parent);}
   else {fs.promises.lstat=async(path,...args)=>{const value=await original(path,...args);if(path===parent)value.uid=process.getuid()+1;return value;};syncBuiltinESMExports();}
   try {assert.equal((await f.hook('SessionStart',{transcript_path:join(parent,'missing.jsonl')})).status,'blocked');}
   finally {fs.promises.lstat=original;syncBuiltinESMExports();}

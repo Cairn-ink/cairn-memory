@@ -144,11 +144,12 @@ export function receipts(fn) {
       byRequest(thread, request) {
         return db.prepare('SELECT * FROM receipts WHERE thread=? AND request=? AND seen=0').get(thread, request);
       },
-      next(thread) {
-        // Rotate through stalled tasks so a slow assistant cannot hide other replies.
-        const row = db.prepare('SELECT * FROM receipts WHERE thread=? AND seen=0 AND stopped=0 ORDER BY next_poll, rowid LIMIT 1').get(thread);
-        if (row) db.prepare('UPDATE receipts SET next_poll=? WHERE thread=? AND id=?').run(now, thread, row.id);
-        return row;
+      pending(thread) {
+        return db.prepare('SELECT id FROM receipts WHERE thread=? AND seen=0 AND stopped=0 ORDER BY next_poll, rowid LIMIT 3').all(thread);
+      },
+      rotate(thread, id) {
+        // Advance only attempted lookups, so a timeout can't starve later replies.
+        db.prepare('UPDATE receipts SET next_poll=? WHERE thread=? AND id=?').run(now, thread, id);
       }
     });
     db.exec('COMMIT');

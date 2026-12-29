@@ -1,3 +1,4 @@
+import { othersCanWrite } from '../../integrations/client/own-group.mjs';
 import { lstat, realpath } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { clearTimeout, setTimeout } from 'node:timers';
@@ -8,6 +9,7 @@ import { detectRunningHost, boundBinary, savingVerdict, readableCreator } from '
 import { checkCodexHost, statusIsCurrent } from './capture-codex-check.mjs';
 import { tellingInput } from '../../integrations/codex/parser.mjs';
 import { sessionSourceMetadata } from '../../integrations/codex/session-source.mjs';
+import { recordUnclearRun } from '../../integrations/codex/unclear-runs.mjs';
 import { openLocalSource } from '../../integrations/client/raw/local-source-open.mjs';
 import { withCaptureBinding } from './capture-binding.mjs';
 import { dispatchCapture } from './capture-dispatch.mjs';
@@ -36,12 +38,13 @@ async function openBoundAdapter(binding, operation) {
   return captureAdapter(binding, operation);
 }
 
-async function sourcePresent(binding, path, allowMissing) {
-  const { sourceRoot, sourceIdentity } = binding;
+async function sourcePresent(binding, context, allowMissing) {
+  const { sourceRoot, sourceIdentity } = binding, path = context.sourcePath;
   if (!path.startsWith(sourceRoot + '/') || await realpath(sourceRoot) !== sourceRoot) fault('source_unavailable');
   const root = await lstat(sourceRoot, { bigint: true });
-  if (!root.isDirectory() || root.uid !== BigInt(process.getuid()) || root.mode & 0o022n ||
-      String(root.dev) !== sourceIdentity.device || String(root.ino) !== sourceIdentity.inode) fault('source_changed');
+  if (!root.isDirectory() || root.uid !== BigInt(process.getuid()) || othersCanWrite(root) ||
+      String(root.ino) !== sourceIdentity.inode) fault('source_changed');
+  context.disk = { current: root.dev, recorded: sourceIdentity.device };
   let current = sourceRoot;
   const segments = relative(sourceRoot, path).split('/');
   for (const [index, segment] of segments.entries()) {
@@ -49,28 +52,35 @@ async function sourcePresent(binding, path, allowMissing) {
     let info;
     try { info = await lstat(current); }
     catch (error) { if (allowMissing && error.code === 'ENOENT') return false; throw error; }
-    if (info.isSymbolicLink() || info.uid !== process.getuid() || info.mode & 0o022 ||
+    if (info.isSymbolicLink() || info.uid !== process.getuid() || othersCanWrite(info) ||
         (index === segments.length - 1 ? !info.isFile() : !info.isDirectory())) fault('source_unavailable');
   }
   if (await realpath(path) !== path) fault('source_changed');
   return true;
 }
 
-async function codexFormat(configPath, context, signal) {
+// The first line of a conversation says whether a person began it.
+const firstLine = (context, signal, onFormatProblem) => sessionSourceMetadata(context.sourcePath, context.sessionId, {
+  onFormatProblem, signal, qualifyCreator: readableCreator, openSource: openLocalSource,
+});
+
+async function codexFormat(configPath, context, signal, { directory, event }) {
   const host = await detectRunningHost();
-  if (!host || host.execSession === true) fault('capture_refused');
+  if (!host || host.execSession === true && host.unclear !== true) fault('capture_refused');
   const checked = await checkCodexHost(configPath, host);
   if (checked.status === 'unavailable' && !checked.identity) fault('capture_refused');
   const qualification = await savingVerdict(configPath, host);
   if (qualification.status === 'changed') fault('capture_refused');
   context.host = host;
-  const selection = await sessionSourceMetadata(context.sourcePath, context.sessionId, {
-    onFormatProblem: () => { context.formatProblem = true; },
-    signal,
-    qualifyCreator: readableCreator, openSource: openLocalSource,
-  });
-  if (context.formatProblem) return null;
+  const selection = await firstLine(context, signal, () => { context.formatProblem = true; });
+  // Without a clear host nothing about the conversation is kept, also not that it cannot be read.
+  if (context.formatProblem && host.unclear !== true) return null;
   if (!selection?.interactive || !await boundBinary(host)) fault('capture_refused');
+  if (host.unclear === true) {
+    // Both local engines count in one place: an upgrade keeps the number.
+    if (event === 'Stop') await recordUnclearRun(dirname(directory), context.sessionId);
+    fault('capture_refused');
+  }
   return selection.formatAuthority;
 }
 
@@ -78,13 +88,16 @@ async function codexFormat(configPath, context, signal) {
 // a headless Claude Code run, in codex exec, and for a prompt in a conversation
 // that already has a position. This look takes no lock. It decides only how
 // long the event waits.
-async function savesNothing({ directory, event, payload, headless }) {
+async function savesNothing({ directory, event, payload, headless }, signal) {
   try {
     const { authority, supportPath } = JSON.parse(await privateRead(join(directory, 'binding.json'))), legacy = dirname(directory);
     if (authority.client === 'claude-code') return headless === true;
     const context = hookContext(payload, event, authority.client), host = await detectRunningHost();
     if (context.refuse) return false;
-    if (host?.execSession === true) return context.source !== 'fork';
+    // On macOS a person's question can look like codex exec. The conversation says who began it. As
+    // long as that cannot be read, it can be a person.
+    const line = host?.newRun === true ? await firstLine(context, signal) : undefined;
+    if (host?.execSession === true || line && !line.interactive) return context.source !== 'fork';
     // Another program needs its check, also when the conversation has a position.
     if (event !== 'UserPromptSubmit' || !await statusIsCurrent(supportPath, host)) return false;
     const identity = await loadIdentity({ authority, stateRoot: join(legacy, 'state'), identityKeyPath: join(legacy, 'identity.key') },
@@ -145,9 +158,9 @@ async function capture(binding, legacy, input, operation, allowed) {
     }
     operation.check();
     const present = context.sourcePath !== null &&
-      await sourcePresent(binding, context.sourcePath, client === 'claude-code' || context.refuse);
+      await sourcePresent(binding, context, client === 'claude-code' || context.refuse);
     context.pluginRoot = client === 'claude-code' ? binding.supportPath : null;
-    context.formatAuthority = client === 'codex' && !context.refuse ? await codexFormat(binding.supportPath, context, operation.signal) : null;
+    context.formatAuthority = client === 'codex' && !context.refuse ? await codexFormat(binding.supportPath, context, operation.signal, input) : null;
     await bindRoot(options, identity, initialize, operation);
     return await captureLock(identity.lockPath, async () => {
       runtime.check(identity.wireSessionId);
@@ -157,9 +170,10 @@ async function capture(binding, legacy, input, operation, allowed) {
         return { status: 'blocked', reason: 'ENOENT' };
       }
       let cursor = await readSession(identity, client);
-      if (cursor && context.refuse) return refuseCapture(identity, cursor);
-      // Keep this before anything can fail. The position follows once the transcript can be read.
+      // Keep this before anything can fail. The position follows once the transcript can be read,
+      // and it ends when saving is turned off and on. This does not.
       if (context.refuse) await noteRefusal(identity);
+      if (cursor && context.refuse) return refuseCapture(identity, cursor);
       if (client === 'codex' && cursor?.blockedReason) return { status: 'blocked', reason: cursor.blockedReason };
       if (cursor && context.formatProblem) return refuseCapture(identity, cursor, 'source_unavailable');
       if (!present && context.refuse) return { status: 'blocked', reason: 'capture_refused' };
@@ -235,7 +249,7 @@ export async function runBoundCapture(input, signal) {
     delay: ms => new Promise(resolve => setTimeout(resolve, ms)),
     check() { if (controller.signal.aborted || performance.now() >= end - 2000) fault(signal.aborted ? 'cancelled' : 'work_limit'); } };
   try {
-    const turn = await savesNothing(input) ? NO_TURN_MS : TURN_MS;
+    const turn = await savesNothing(input, operation.signal) ? NO_TURN_MS : TURN_MS;
     return await withCaptureBinding(input.directory, input.executable, operation.signal,
       async (binding, legacy) => {
         const allowed = () => savingAllowed(legacy, binding.authority.client);

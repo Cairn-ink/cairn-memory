@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, realpath, rename, unlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { othersCanWrite } from '../own-group.mjs';
 import { checkedPath, syncDirectory, notifyWrite } from '../private-state.mjs';
 import { absolute, fail, runtimeRoot } from './local-setup-input.mjs';
 
@@ -9,8 +10,8 @@ export async function directory(path, privateLeaf = false) {
   try {
     if (!absolute(path) || await realpath(path) !== path) fail('unsafe_path');
     const info = await lstat(path);
-    if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid() || (info.mode & 0o022) ||
-        privateLeaf && (info.mode & 0o777) !== 0o700) fail('unsafe_path');
+    if (!info.isDirectory() || info.isSymbolicLink() || info.uid !== process.getuid() ||
+        (privateLeaf ? (info.mode & 0o777) !== 0o700 : othersCanWrite(info))) fail('unsafe_path');
     return { device:String(info.dev),inode:String(info.ino) };
   } catch { fail('unsafe_path'); }
 }
@@ -51,7 +52,7 @@ export async function nativeSnapshot(path, request) {
     if (!absolute(path)) fail('unsafe_path'); await nativeDirectory(dirname(path),request);
     let initial;
     try { initial = await lstat(path); } catch (error) { if (error.code === 'ENOENT') return { text:'',identity:null }; throw error; }
-    if (!initial.isFile() || initial.isSymbolicLink() || initial.uid !== process.getuid() || initial.nlink !== 1 || (initial.mode & 0o022) || initial.size > 1048576) fail('unsafe_path');
+    if (!initial.isFile() || initial.isSymbolicLink() || initial.uid !== process.getuid() || initial.nlink !== 1 || othersCanWrite(initial) || initial.size > 1048576) fail('unsafe_path');
     file = await open(path,constants.O_RDONLY|constants.O_NOFOLLOW); const stat = await file.stat();
     if (stat.dev !== initial.dev || stat.ino !== initial.ino || stat.size > 1048576) fail('configuration_changed');
     const text = await file.readFile('utf8'), final = await file.stat();

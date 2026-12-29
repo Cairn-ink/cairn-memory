@@ -9,6 +9,7 @@ import { ownData } from '../../../core/local-authority-input.mjs';
 import { readLocalInstallation } from './local-setup.mjs';
 import { createLocalRawHost, localHostResult, trackHostStartChecks } from './local-host.mjs';
 import { directory, events } from './local-setup-files.mjs';
+import { othersCanWrite } from '../own-group.mjs';
 import { absolute, exact, locations, runtime, checkSignal, fail, failure, reasons as setupReasons } from './local-setup-input.mjs';
 
 export const hookReasons = Object.freeze([...setupReasons,'headless_skipped']);
@@ -39,7 +40,8 @@ async function source(record,path,allowMissing = false) {
   const root = record.request.sourceRoot;
   if (!path.startsWith(root+'/')) fail('source_refused');
   const identity = await directory(root);
-  if (identity.device !== record.sourceIdentity.device || identity.inode !== record.sourceIdentity.inode) fail('source_refused');
+  // The disk can get another device number when the computer starts again. The number of the folder stays.
+  if (identity.inode !== record.sourceIdentity.inode) fail('source_refused');
   // Check every component, not just the final realpath: aliases, intermediate
   // symlinks and unsafe/foreign ancestors cannot select an unrelated transcript.
   let current = root;
@@ -49,7 +51,7 @@ async function source(record,path,allowMissing = false) {
     let info;
     try { info = await lstat(current); }
     catch (error) { if (allowMissing && error.code === 'ENOENT') return false; throw error; }
-    if (info.isSymbolicLink() || info.uid !== process.getuid() || info.mode & 0o022 ||
+    if (info.isSymbolicLink() || info.uid !== process.getuid() || othersCanWrite(info) ||
         (index === components.length-1 ? !info.isFile():!info.isDirectory())) fail('source_refused');
   }
   if (await realpath(path) !== path) fail('source_refused');

@@ -29,8 +29,8 @@ export async function inspectPreparation(profile,config) {
     const current = exact(marker,['version','phase','profileDigest','configDigest','authorityCommitment','keyCommitment','rootDevice','rootInode']);
     const expected = binding(profile,config);
     if (current.version !== 'local-raw-host-preparation-v1' || current.phase !== 'ready' ||
-        Object.keys(expected).some(field => expected[field] !== current[field]) || current.rootDevice !== String(root.dev) ||
-        current.rootInode !== String(root.ino) || current.keyCommitment !== await keyValue(profile)) fail('preparation_invalid');
+        Object.keys(expected).some(field => expected[field] !== current[field]) ||
+        typeof current.rootDevice !== 'string' || !/^\d+$/u.test(current.rootDevice) || current.rootInode !== String(root.ino) || current.keyCommitment !== await keyValue(profile)) fail('preparation_invalid');
     const workerRoot = exact(JSON.parse(await privateRead(join(profile.stateRoot,'root.json'))),['version','keyCommitment']);
     if (workerRoot.version !== 'local-raw-state-v1' || workerRoot.keyCommitment !== current.keyCommitment) fail('preparation_invalid');
     await checkedPath(join(profile.stateRoot,'sessions'),{ directory:true });

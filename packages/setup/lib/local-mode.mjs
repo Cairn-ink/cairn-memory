@@ -1,12 +1,13 @@
+import { clientBlocked } from './client-permissions.mjs';
 import { constants } from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { readFile, lstat, stat, access, mkdir, open, readdir, rm } from 'node:fs/promises';
+import { readFile, lstat, mkdir, open, readdir, rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { homedir } from 'node:os';
 import { availableClient, codexHome, withCodexInspectionEnvironment, codexEnvironmentCause, snapshot } from './codex.mjs';
 import { installEngine, engineIdFor, engineBaseId } from './local-engine.mjs';
 import { localRoot, requestedRoot, canonicalPath, boundedJSON, readDescriptor, writeDescriptor, withLocalLock, interruptedPurgeLock,
-  engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, localFilesystemError, legacyProvenanceFile } from './local-descriptor.mjs';
+  engineIdPattern, executableFor, newDescriptor, beginOperation, recordClient, publishedReferences, deletionPath, inside, ownedDirectory, ownedLocalTree, executableNode, localFilesystemError, legacyProvenanceFile } from './local-descriptor.mjs';
 import { readClaudeServers, registerClaude, detachClaude } from './local-claude.mjs';
 import { registerCodex, detachCodex, checkCodexLock, codexCapabilities, inspectLocalCodexServers } from './local-codex.mjs';
 import { isLegacyCutoverInstaller } from './local-cutover-eligibility.mjs';
@@ -72,13 +73,6 @@ async function lostActivation(root, descriptor) {
     return receipt ? receipt.phase === 'active' : !cutover.aborting && !legacySourceRetained(cutover);
   } catch { return true; }
 }
-async function executableNode(path) {
-  if (!path) return false;
-  try {
-    await access(path, constants.X_OK);
-    return (await stat(path)).isFile();
-  } catch { return false; }
-}
 
 // Published v1 installers validate an exact set of descriptor keys.
 async function hasDeferredCutover(root, descriptor) {
@@ -114,11 +108,17 @@ async function absentCutoverStore(path) {
     if (missing !== path) {
       // The legacy engine creates missing directories on its first store open.
       // A missing first component also rules out the store and its companions.
-      const { directory } = await cutoverImport('files');
-      const before = await directory(parent);
-      if (await exists(missing)) return false;
-      const after = await directory(parent);
-      return before.device === after.device && before.inode === after.inode && !await exists(missing);
+      // A store ancestor is outside the client directory permission exception.
+      const { absolute } = await cutoverImport('request');
+      async function storeAncestor() {
+        if (!absolute(parent) || await canonicalPath(parent) !== parent) return;
+        const info = await lstat(parent);
+        if (info.isDirectory() && !info.isSymbolicLink() && info.uid === process.getuid() && !(info.mode & 0o022)) return info;
+      }
+      const before = await storeAncestor();
+      if (!before || await exists(missing)) return false;
+      const after = await storeAncestor();
+      return !!after && before.dev === after.dev && before.ino === after.ino && !await exists(missing);
     }
     const { privateLocation } = await cutoverImport('paths');
     const location = privateLocation(path);
@@ -388,6 +388,15 @@ async function continueLocal(options, selection, context) {
       (!options.cloud && (descriptor?.migration?.cutover || detection.descriptorError))))
     validateLocalOptions(options, selection, descriptor);
   context.beforeRouting?.();
+  if (action === 'setup' && !detection.descriptorError &&
+      (options.local || union === 'unknown' || (!options.cloud && union !== 'cloud'))) {
+    // A tool that setup will ask about is checked once the person has chosen it.
+    const known = clientNames.filter(client => states[client].available && (selection.client ? selection.client === client :
+      !interactive || flags.includes('--dry-run') || recorded(descriptor, client)));
+    const asLocal = options.local || union === 'local';
+    if (await clientsBlocked(known, options, detection, context, asLocal)) return { handled: true, code: 2 };
+    if (asLocal) detection.checked = known;
+  }
   const previewError = action === 'setup' && detection.descriptorError && flags.includes('--dry-run');
   if (!detection.descriptorError && (action === 'setup' || action === 'status' || action === 'uninstall' && options.local)) {
     const { root } = detection;
@@ -723,6 +732,18 @@ async function localDryRun(options, selection, detection, context) {
   if (descriptor?.operation) writeLocalResume(write, t, 'local_resume_hint');
   return 0;
 }
+const unchecked = detection => client => !detection.checked?.includes(client);
+async function clientsBlocked(selected, options, { root }, context, local = true) {
+  const choices = local && selected.length ? await captureSettings(root) : undefined;
+  for (const client of selected) {
+    const capture = !options.noCapture && (!local || options.capture || choices.clients[client]?.enabled !== false);
+    if ((capture || client === 'codex') && await clientBlocked(client, context, { local, hosted: !local, capture, handoff: options.handoff })) {
+      if (local && capture) context.write(context.t('local_capture_setup_off', { client: client === 'claude' ? 'Claude Code' : 'Codex', reason: 'unsafe_path' }));
+      return true;
+    }
+  }
+  return false;
+}
 async function setupClients(local, { client: requested }, { descriptor, states }, { write, t, prompt, interactive }) {
   const selected = [];
   for (const client of clientNames) {
@@ -752,7 +773,7 @@ export async function activeSetupClients(options, selection, detection, context)
     if (client && !states[client].available) refusal('mode_unknown', detection, context, { client, probe: 'CLI' });
     else refusal(Object.values(states).some(state => state.available) ? 'clients_declined' : 'clients_missing', detection, context);
   }
-  return selected;
+  return await clientsBlocked(selected.filter(unchecked(detection)), options, detection, context) ? [] : selected;
 }
 
 async function setupLocal(options, selection, detection, context, { requireAbsentStore = false, finishUpgrade = false, fresh, currentOnly, decision }) {
@@ -769,6 +790,8 @@ async function setupLocal(options, selection, detection, context, { requireAbsen
     write(t(detection.descriptor ? 'local_done' : 'clients_declined'));
     return 0;
   }
+  // Turning saving on in this run asks more of a tool than the first check did.
+  if (await clientsBlocked(selected.filter(client => optIn || unchecked(detection)(client)), { ...options, capture: enabled }, detection, context)) return 2;
   if (selected.includes('codex') && !['done', 'manual'].includes(detection.descriptor?.operation?.checkpoints.codex?.state)) await checkCodexLock(dirname(detection.destinations.codex));
   let codexCapable;
   if (selected.includes('codex') && !['done', 'manual'].includes(detection.descriptor?.operation?.checkpoints.codex?.state)) {
@@ -929,7 +952,7 @@ export async function localStatus(detection, { write, t, env = process.env, plat
       write(t('local_status_client', { client: client === 'claude' ? 'Claude Code' : 'Codex' }));
       const state = registration(states[client]);
       write(t('local_status_registration', { state: t('local_registration_' + state) }));
-      await captureStatus(root, client, { write, t, env, platform });
+      await captureStatus(root, client, { write, t, env, platform, previousEngine: !descriptor?.migration?.cutover });
     }
     if (!descriptor) return;
     if (uninstalled) write(t(clientNames.every(client => registration(states[client]) === 'missing') ?

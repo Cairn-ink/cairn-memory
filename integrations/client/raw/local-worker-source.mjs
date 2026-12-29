@@ -3,6 +3,9 @@ import { checkCodexHeader } from './codex.mjs';
 import { budget, settings, sourceReader } from './bounds.mjs';
 import { keyed } from './local-worker-state.mjs';
 import { fault } from './local-worker-input.mjs';
+import { directory } from './local-setup-files.mjs';
+import { privateRead } from '../private-state.mjs';
+import { dirname, join } from 'node:path';
 
 export { RECORD_LIMIT } from './local-worker-input.mjs';
 export const READ_LIMIT = 128*1024*1024;
@@ -23,6 +26,9 @@ export async function openWorkerSource(context, operation, bytes) {
   let file;
   try {
     operation.check(); file = await openLocalSource(context.sourcePath); operation.check();
+    // One event reads the conversation several times, always on the same disk.
+    const { dev } = await file.stat({ bigint: true });
+    if ((bytes.device ??= dev) !== dev) fault('source_changed');
     return { file, source: bytes.reader(file), close: () => file.close() };
   } catch (error) {
     await file?.close();
@@ -74,7 +80,15 @@ export async function delimitRecord(opened, end, bytes) {
 }
 export async function fingerprint(identity, opened) {
   const stat = await sourceStat(opened);
-  return keyed(identity.key,'source-file',[identity.sessionKey,String(stat.dev),String(stat.ino)]).digest('hex');
+  return keyed(identity.key,'source-file',[identity.sessionKey,await recordedDevice(identity,String(stat.dev)),String(stat.ino)]).digest('hex');
+}
+// The disk of the conversations can get another device number when the computer starts again.
+// Positions keep the number from setup, also the first position after such a restart.
+async function recordedDevice(identity, device) {
+  const text = await privateRead(join(dirname(identity.stateRoot),'installation.json'),{ missing:true });
+  const { version, request, sourceIdentity } = JSON.parse(text ?? '{}');
+  if (version !== 'local-raw-installation-v1') return device;
+  return (await directory(request.sourceRoot)).device === device ? sourceIdentity.device : device;
 }
 export async function anchor(identity, opened, end) {
   const start = Math.max(0,end-4096), hash = keyed(identity.key,'source-anchor',[identity.sessionKey,start,end]);

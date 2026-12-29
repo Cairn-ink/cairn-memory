@@ -1,8 +1,11 @@
+import { clientWritable } from './client-permissions.mjs';
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { existsSync, readFileSync, renameSync } from 'node:fs';
+import { lstat, mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isDeepStrictEqual } from 'node:util';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { prepareConnection, status } from './handoff/cloud.mjs';
 import { privatePath } from './handoff/state.mjs';
 import { tomlString } from './output.mjs';
@@ -76,7 +79,7 @@ function hook(client, event, entry, node = process.execPath) {
     ...(event === 'UserPromptSubmit' ? {} : {
       matcher: '^mcp__cairn_handoff__handoff_' + (post ? 'send$' : ''),
     }),
-    hooks: [{ type: 'command', command, timeout: post ? 120 : 4, ...(post && { async: true }) }],
+    hooks: [{ type: 'command', command, timeout: post ? (client === 'codex' ? 420 : 120) : 4, ...(post && { async: true }) }],
   };
 }
 
@@ -93,10 +96,30 @@ function hooks(text, client, entry, previous) {
     const current = hook(client, event, entry);
     const commands = [current.hooks[0].command];
     if (previous) commands.push(hook(client, event, previous.entry, previous.node).hooks[0].command);
-    value.hooks[event] = groups.map(group => ({
-      ...group, hooks: group.hooks.filter(item => !commands.includes(item?.command)),
-    })).filter(group => group.hooks.length);
-    value.hooks[event].push(current);
+    // Codex remembers approvals by position and content. Upgrade the first
+    // matching command in place, and remove only duplicates we own.
+    let placed = false;
+    const next = [];
+    for (const group of groups) {
+      const items = [];
+      for (const item of group.hooks) {
+        if (!commands.includes(item?.command)) {
+          items.push(item);
+        } else if (!placed) {
+          placed = true;
+          if (group.matcher === current.matcher) {
+            items.push(current.hooks[0]);
+          } else {
+            // Restore our matcher without applying it to another hook.
+            if (items.length) next.push({ ...group, hooks: items.splice(0) });
+            next.push(current);
+          }
+        }
+      }
+      if (items.length || !group.hooks.length) next.push({ ...group, hooks: items });
+    }
+    if (!placed) next.push(current);
+    value.hooks[event] = next;
   }
   return JSON.stringify(value, null, 2) + '\n';
 }
@@ -114,6 +137,9 @@ function codexBlock(entry, node = process.execPath) {
   return [owned, '[mcp_servers.cairn_handoff]', 'command = ' + tomlString(node),
     'args = [' + args(entry, 'serve', 'codex').map(tomlString).join(', ') + ']', '# End Cairn temporary handoff', ''].join('\n');
 }
+
+const server = (entry, node = process.execPath) => ({ type: 'stdio', command: node, args: args(entry, 'serve', 'claude') });
+const entryIn = text => JSON.parse(text || '{}').mcpServers?.[name];
 
 function registration(text, client, entry, root) {
   if (client === 'codex') {
@@ -134,7 +160,6 @@ function registration(text, client, entry, root) {
   if (!object(data)) throw new Error();
   if (data.mcpServers === undefined) data.mcpServers = {};
   if (!object(data.mcpServers)) throw new Error();
-  const server = (file, command = process.execPath) => ({ type: 'stdio', command, args: args(file, 'serve', client) });
   const current = data.mcpServers[name];
   const previous = current === undefined ? null : previousInstall(current?.args?.[1], current?.command, root);
   if (previous && !isDeepStrictEqual(current, server(previous.entry, previous.node))) throw new Error();
@@ -142,13 +167,13 @@ function registration(text, client, entry, root) {
   return { previous, next: JSON.stringify(data, null, 2) + '\n' };
 }
 
-async function read(path) {
+export async function read(path) {
   try {
     const dir = await lstat(dirname(path));
-    if (!dir.isDirectory() || (process.getuid && (dir.uid !== process.getuid() || (dir.mode & 0o022)))) throw new Error();
+    if (!dir.isDirectory() || (process.getuid && (dir.uid !== process.getuid() || clientWritable(dirname(path), dir)))) throw new Error();
     const stat = await lstat(path);
     if (!stat.isFile() || stat.nlink !== 1 || stat.size > 4194304 ||
-        (process.getuid && (stat.uid !== process.getuid() || (stat.mode & 0o022)))) throw new Error();
+        (process.getuid && (stat.uid !== process.getuid() || clientWritable(path, stat)))) throw new Error();
     return await readFile(path, 'utf8');
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
@@ -158,7 +183,7 @@ async function plan(home, env, client, root, entry) {
   const original = await read(mcp);
   const before = await read(settings);
   const { next, previous } = registration(original ?? '', client, entry, root);
-  return [{ path: mcp, before: original, next },
+  return [{ path: mcp, before: original, next, previous },
     { path: settings, before, next: hooks(before ?? '', client, entry, previous) }];
 }
 
@@ -168,43 +193,137 @@ function unchanged({ path, before, next }) {
     isDeepStrictEqual(JSON.parse(before), JSON.parse(next)));
 }
 
+const busy = () => Object.assign(new Error(), { code: 'handoff_busy' });
+
 async function change({ path, before, next }) {
   if (next === before) return;
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-  if (await read(path) !== before) throw new Error();
+  if (await read(path) !== before) throw busy();
   if (next === undefined) return unlink(path);
   const temp = path + '.' + randomUUID();
   try {
     await writeFile(temp, next, { flag: 'wx', mode: 0o600 });
-    if (await read(path) !== before) throw new Error();
-    await rename(temp, path);
+    await read(path);
+    // No waiting between the last look and the rename: it keeps the gap, in
+    // which a write of the host would be lost, as short as we can make it.
+    if ((existsSync(path) ? readFileSync(path, 'utf8') : undefined) !== before) throw busy();
+    try { renameSync(temp, path); }
+    catch (error) {
+      // Windows refuses while the host has the file open.
+      throw process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error.code) ? busy() : error;
+    }
   } finally { await unlink(temp).catch(() => {}); }
+}
+
+// A running Claude Code rewrites its own profile all the time. Read the file
+// again for every try and add only our part, so that nothing it wrote is lost.
+// Codex does not: `expected` holds its files, and an edit there stops the setup.
+export async function merge(path, add, signal, expected) {
+  for (let tries = 1; ; tries++) {
+    signal?.throwIfAborted();
+    const before = await read(path);
+    if (expected.has(path) && expected.get(path) !== before) throw busy();
+    const step = { path, before, next: add(before ?? '') };
+    if (unchanged(step)) return;
+    try {
+      await change(step);
+      if (expected.has(path)) expected.set(path, step.next);
+      return { path, before: step.next, next: before };
+    } catch (error) {
+      if (error.code !== 'handoff_busy' || expected.has(path) || tries === 20) throw error;
+      await sleep(25 + Math.random() * 50);
+    }
+  }
+}
+
+// Takes our part out again and puts back what `before` had in its place.
+function withdraw(text, before, entry, previous) {
+  const value = JSON.parse(text || '{}'), old = JSON.parse(before || '{}');
+  if (isDeepStrictEqual(value.mcpServers?.[name], server(entry))) {
+    if (old.mcpServers?.[name] === undefined) delete value.mcpServers[name];
+    else value.mcpServers[name] = old.mcpServers[name];
+    if (!old.mcpServers && !Object.keys(value.mcpServers).length) delete value.mcpServers;
+  }
+  const items = groups => (Array.isArray(groups) ? groups : []).flatMap(group => Array.isArray(group?.hooks) ? group.hooks : []);
+  for (const event of Object.keys(value.hooks ?? {})) {
+    const command = hook('claude', event, entry).hooks[0].command;
+    if (!items(value.hooks[event]).some(item => item?.command === command)) continue;
+    // A partial setup may have had only some of these hooks.
+    const earlier = previous && hook('claude', event, previous.entry, previous.node).hooks[0].command;
+    const had = items(old.hooks?.[event]).filter(item => item?.command === earlier || item?.command === command);
+    value.hooks[event] = value.hooks[event].map(group => !Array.isArray(group?.hooks) ? group
+      : { ...group, hooks: group.hooks.flatMap(item => item?.command === command ? had.splice(0) : [item]) })
+      .filter(group => !Array.isArray(group?.hooks) || group.hooks.length);
+    if (!value.hooks[event].length && !old.hooks?.[event]) delete value.hooks[event];
+  }
+  if (value.hooks && !old.hooks && !Object.keys(value.hooks).length) delete value.hooks;
+  return JSON.stringify(value, null, 2) + '\n';
+}
+
+async function register(home, env, client, root, entry, { signal, applied, start, expected }) {
+  const [mcp, settings] = paths(home, env, client);
+  const { previous, was } = start.get(client);
+  let written = 0;
+  for (const [path, add] of [
+    [mcp, text => {
+      const { next } = registration(text, client, entry, root);
+      // Somebody may have replaced or removed our entry during the browser step.
+      if (client === 'claude' && ![was, server(entry)].some(value => isDeepStrictEqual(entryIn(text), value))) throw new Error();
+      return next;
+    }],
+    [settings, text => hooks(text, client, entry, previous)],
+  ]) {
+    const undo = await merge(path, add, signal, expected);
+    if (undo) { applied.unshift({ ...undo, client }); written++; }
+  }
+  return written;
 }
 
 export async function installHandoff({ clients, env, home = homedir(), authorize = prepareConnection, ...options }) {
   const root = join(home, '.cairn-handoff');
   const runtime = await bundle(root);
-  const changes = [];
-  for (const client of clients) changes.push(...await plan(home, env, client, root, runtime.entry));
+  const applied = [], start = new Map(), expected = new Map();
+  // Refuse settings that we cannot edit before the browser opens.
+  for (const client of clients) {
+    const steps = await plan(home, env, client, root, runtime.entry);
+    if (client === 'codex') for (const { path, before } of steps) expected.set(path, before);
+    start.set(client, { previous: steps[0].previous, was: client === 'claude' ? entryIn(steps[0].before) : undefined });
+  }
   const commit = await authorize({ ...options, clients });
   options.signal?.throwIfAborted();
   await copy(root, runtime);
-  const applied = [];
   try {
-    for (const step of changes) {
-      options.signal?.throwIfAborted();
-      if (unchanged(step)) {
-        if (await read(step.path) !== step.before) throw new Error();
-        continue;
+    // A host that read its file just before our write puts the old text back.
+    // Look again after a moment, and stop when nothing was missing.
+    for (let round = 1; ; round++) {
+      let written = 0;
+      for (const client of clients) {
+        written += await register(home, env, client, root, runtime.entry,
+          { signal: options.signal, applied, start, expected });
       }
-      await change(step);
-      applied.unshift({ path: step.path, before: step.next, next: step.before });
+      if (!written) break;
+      if (round === 5) throw busy();
+      await sleep(250);
     }
     options.signal?.throwIfAborted();
     await commit?.();
   } catch (error) {
-    // Never overwrite an edit made by a running host during the browser step.
-    for (const step of applied) await change(step).catch(() => {});
+    // Never overwrite an edit made by a running host. If Claude Code wrote after
+    // us, take only our part out. An entry without a sign-in would be useless.
+    const version = basename(dirname(runtime.entry)), left = new Set();
+    for (const { client, ...step } of applied) {
+      try {
+        await change(step).catch(async failed => {
+          if (client !== 'claude' || failed.code !== 'handoff_busy') throw failed;
+          // A removed or empty file holds nothing of ours.
+          if (await read(step.path)) await merge(step.path, text => withdraw(text, step.next, runtime.entry, start.get(client).previous), undefined, expected);
+        });
+        // Our part can still be there in a form that we do not recognize.
+        if (start.get(client).previous?.entry !== runtime.entry && (await read(step.path))?.includes(version)) left.add(step.path);
+      } catch { left.add(step.path); }
+    }
+    // Name each file that we could not clean up or cannot read.
+    if (left.size) error.left = [...left];
     throw error;
   }
 }
@@ -227,7 +346,12 @@ export async function showHandoffStatus({ env, clients, write, t, home = homedir
     try {
       const [mcp] = paths(home, env, client);
       const text = await read(mcp);
-      if (!text?.includes(name)) continue;
+      if (!text?.includes(name)) {
+        // A valid grant can outlive the app profile that used it. Keep
+        // memory-only installs quiet and never re-register on a status check.
+        if (saved(client)) write(t('handoff_missing', { client: display(client) }));
+        continue;
+      }
       const runtime = await bundle(root);
       const steps = await plan(home, env, client, root, runtime.entry);
       const exact = steps.every(unchanged);

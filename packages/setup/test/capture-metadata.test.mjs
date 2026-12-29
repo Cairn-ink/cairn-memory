@@ -6,6 +6,7 @@ import { join, dirname } from 'node:path';
 import { createTestWorkspace } from '../../../tools/testing/workspace.mjs';
 import { clientConfigDirectory, configureCapture } from '../lib/local-capture.mjs';
 import { newDescriptor, executableFor } from '../lib/local-descriptor.mjs';
+import { findOwnGroup } from '../../../integrations/client/own-group.mjs';
 
 async function fixture(t) {
   const ws = createTestWorkspace(t, { prefix: 'capture-metadata-' }), root = join(ws.path, 'local'), home = join(ws.path, 'home');
@@ -210,6 +211,7 @@ for (const custom of [false, true]) for (const mode of [0o700, 0o750, 0o755, nul
   assert.ok(f.output.includes('local_capture_status'));
 });
 
+const noOwnGroup = findOwnGroup() === undefined && 'This account has no group of its own';
 async function directorySnapshot(path) {
   const stat = await lstat(path);
   return { mode: stat.mode, uid: stat.uid, value: stat.isSymbolicLink() ? await fs.readlink(path) :
@@ -234,17 +236,27 @@ for (const unsafe of ['775', '777', 'symlink', 'symlink-component', 'file', 'for
   }
   const before = await directorySnapshot(f.home), rootBefore = await directorySnapshot(f.root);
   const originalLstat = fs.lstat;
-  if (unsafe === 'foreign-owner') intercept(t, 'lstat', original => async (target, ...args) => {
+  // 775 is refused when the folder belongs to a group with other accounts in it.
+  const foreign = { 'foreign-owner': 'uid', 775: 'gid', 'custom-writable': 'gid' }[unsafe];
+  if (foreign) intercept(t, 'lstat', original => async (target, ...args) => {
     const stat = await original(target, ...args);
-    if (target === path) Object.defineProperty(stat, 'uid', { value: process.getuid() + 1 });
+    if (target === path) Object.defineProperty(stat, foreign, { value: stat[foreign] + 1 });
     return stat;
   });
   await assert.rejects(clientConfigDirectory('codex', f.env), { key: 'local_root_invalid', code: 2 });
   await assert.rejects(f.configure('codex'), { key: 'local_root_invalid', code: 2 });
   // End the synthetic ownership interception before comparing real metadata.
-  if (unsafe === 'foreign-owner') { fs.lstat = originalLstat; syncBuiltinESMExports(); }
+  if (foreign) { fs.lstat = originalLstat; syncBuiltinESMExports(); }
   assert.deepEqual(await directorySnapshot(f.home), before);
   assert.deepEqual(await directorySnapshot(f.root), rootBefore);
+});
+
+for (const custom of [false, true]) test(`Codex directory 775 of a group with nobody else in it is accepted (custom=${custom})`, { skip: noOwnGroup }, async t => {
+  const f = await fixture(t), path = join(f.home, custom ? 'codex-config' : '.codex');
+  if (custom) f.env.CODEX_HOME = path;
+  await mkdir(path, { mode: 0o700 }); await chmod(path, 0o775);
+  assert.equal(await clientConfigDirectory('codex', f.env), path);
+  assert.equal((await lstat(path)).mode & 0o777, 0o775);
 });
 
 for (const leaf of ['capture', 'capture-usage', 'capture-support', 'capture-support/claude']) test(`private ${leaf} still requires mode 0700`, async t => {
@@ -289,15 +301,27 @@ for (const unsafe of ['775', '777', 'symlink', 'symlink-component', 'file', 'for
     else { await mkdir(join(directory, 'child'), { mode: 0o700 }); target = join(alias, 'child/hooks.json'); }
   } else if (unsafe !== 'foreign-owner') await chmod(directory, parseInt(unsafe, 8));
   const inventory = await directorySnapshot(f.home), originalLstat = fs.lstat;
-  if (unsafe === 'foreign-owner') intercept(t, 'lstat', original => async (path, ...args) => {
+  // 775 is refused when the folder belongs to a group with other accounts in it.
+  const foreign = { 'foreign-owner': 'uid', 775: 'gid' }[unsafe];
+  if (foreign) intercept(t, 'lstat', original => async (path, ...args) => {
     const stat = await original(path, ...args);
-    if (path === directory) Object.defineProperty(stat, 'uid', { value: process.getuid() + 1 });
+    if (path === directory) Object.defineProperty(stat, foreign, { value: stat[foreign] + 1 });
     return stat;
   });
   await assert.rejects(nativeSnapshot(target, { client: 'codex', clientConfigPath: path }), { reason: 'unsafe_path' });
   await assert.rejects(nativeWrite(target, '{"hooks":{}}\n', before, { client: 'codex', clientConfigPath: path }));
-  if (unsafe === 'foreign-owner') { fs.lstat = originalLstat; syncBuiltinESMExports(); }
+  if (foreign) { fs.lstat = originalLstat; syncBuiltinESMExports(); }
   assert.deepEqual(await directorySnapshot(f.home), inventory);
+});
+
+test('Codex native settings in a directory 775 of a group with nobody else in it are read and written', { skip: noOwnGroup }, async t => {
+  const { nativeSnapshot, nativeWrite } = await import('../../../integrations/client/raw/local-setup-files.mjs');
+  const f = await fixture(t), directory = join(f.home, 'codex-config'), path = join(directory, 'hooks.json');
+  await mkdir(directory, { mode: 0o700 }); await writeFile(path, '{}\n', { mode: 0o600 }); await chmod(directory, 0o775);
+  const request = { client: 'codex', clientConfigPath: path };
+  await nativeWrite(path, '{"hooks":{}}\n', await nativeSnapshot(path, request), request);
+  assert.equal(await readFile(path, 'utf8'), '{"hooks":{}}\n');
+  assert.equal((await lstat(directory)).mode & 0o777, 0o775);
 });
 
 for (const client of ['claude-code', 'codex']) test(`${client} directory relaxation is bound to the request directory`, async t => {

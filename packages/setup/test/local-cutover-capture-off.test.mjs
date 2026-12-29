@@ -254,7 +254,7 @@ test('a tool added after the upgrade has no generation to enable', linux, t => {
   operator(f, confirm);
   operator(f, [...off, ...scope('claude')]);
   const message = operator(f, [...setup, ...scope('codex')]);
-  assert.match(message, /cannot be turned back on for Codex/u);
+  assert.match(message, /This version cannot turn on saving for Codex/u);
   assert.doesNotMatch(message, /--capture|--local-capture on/u);
   stopped(f, 'codex');
   const result = run(f, [...enable, ...scope('claude')]);

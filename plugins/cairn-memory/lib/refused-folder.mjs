@@ -7,7 +7,7 @@ const quote = (value) => "'" + value.replaceAll("'", "'\\''") + "'";
 // For status: why every save is refused when others can write to the folder, and what to do. It asks
 // the same check that a save goes through. A folder that is another account's as a whole is not named here.
 // The order of the steps matters: each one keeps Cairn from sending what was said before.
-// `note` tells what else is switched off. Somebody who paused is not told to resume.
+// `note` tells what else is switched off. Somebody who paused is told so and stays paused.
 export async function refusedFolder(path, paused, note) {
   let reason;
   try {
@@ -19,8 +19,9 @@ export async function refusedFolder(path, paused, note) {
   let foreign = false;
   try {
     for (const name of await readdir(path)) {
-      const entry = await lstat(join(path, name));
-      foreign ||= entry.uid !== process.getuid() || entry.isSymbolicLink();
+      // A lock that is gone by now was no hindrance.
+      const entry = await lstat(join(path, name)).catch((error) => { if (error.code !== "ENOENT") throw error; });
+      if (entry) foreign ||= entry.uid !== process.getuid() || entry.isSymbolicLink();
     }
   } catch { foreign = true; }
   // To take the permission away would accept what another account put there.

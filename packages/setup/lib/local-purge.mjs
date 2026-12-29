@@ -89,13 +89,24 @@ async function inventory(root, omit = []) {
 
 // Only recorded data may disappear. Compare the remaining names AND
 // identities, including companions even when their database is gone.
-async function historicalFiles(path, recorded, missing) {
+// A program that only read the kept database can leave a new, empty log and a
+// new index file beside it. Nothing else may be added or replaced.
+async function historicalFiles(path, recorded, missing, added) {
   const current = await storeFiles(path, true);
   for (const file of recorded) {
     check(sqliteSuffixes.some(suffix => file.path === path + suffix));
     if (!current.some(item => item.path === file.path)) missing.add(file.path);
   }
-  check(equal(recorded.filter(file => !missing.has(file.path)), current));
+  for (const file of current) {
+    const old = recorded.find(item => item.path === file.path);
+    if (old?.identity === file.identity) continue;
+    const info = await stat(file.path);
+    check(current[0].path === path && info && identity(info) === file.identity &&
+      (file.path === path + '-shm' || file.path === path + '-wal' && info.size === 0n));
+    if (old) missing.add(file.path);
+    added.set(file.path, file.identity);
+  }
+  check(equal(recorded.filter(file => !missing.has(file.path)), current.filter(file => !added.has(file.path))));
   return current;
 }
 
@@ -110,22 +121,49 @@ async function remainingBackups(root, recorded, missing) {
   return current;
 }
 
+// A disk can get another device number when the computer starts again. The numbers of
+// the files on it stay. The database and the backups can be on disks of their own.
+async function withCurrentDisks(record, root) {
+  const disks = new Map(), files = [...record.stores.flatMap(store => store.files), ...record.legacy ?? [], ...record.backups];
+  const children = (folder, contents) => contents.filter(Array.isArray).map(([name, id]) => [id, join(folder, name)]);
+  const known = [[record.root, root], ...(record.entries ?? []).flatMap(([name, id, contents]) =>
+    [[id, join(root, name)], ...children(join(root, name), contents)]),
+  ...files.flatMap(({ path, identity, contents = [] }) => [[identity, path], ...children(path, contents)])];
+  // The folder tells the disk of a file only when no file of that disk is left.
+  for (const [id, path] of [...known, ...known.map(([id, path]) => [id, dirname(path)])]) {
+    const [disk] = id.split(':'), info = await stat(path);
+    if (info && !disks.has(disk)) disks.set(disk, String(info.dev));
+  }
+  // A list begins with the name of a file, which can look like an identity. A stamp begins with the identity.
+  const current = value => {
+    if (Array.isArray(value)) {
+      const named = typeof value[0] === 'string' && !(value.length === 4 && /^\d+$/u.test(value[1]));
+      return named ? [value[0], ...value.slice(1).map(current)] : value.map(current);
+    }
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, current(item)]));
+    const [, disk, file] = typeof value === 'string' && /^(\d+)(:\d+)$/u.exec(value) || [];
+    return disks.has(disk) ? disks.get(disk) + file : value;
+  };
+  return current(record);
+}
+
 export async function readPurge(root, { clean = false, detach = false } = {}) {
   const path = join(root, recordName);
   if (!await stat(path)) return;
   try {
-    const record = await boundedJSON(path, limit, { privateFile: true });
+    let record = await boundedJSON(path, limit, { privateFile: true });
     // A normal detach needs only the pending-operation fence.
     if (detach && !record?.pending) return;
-    check(record?.version === 1 && record.root === identity(await stat(root)) &&
-      Array.isArray(record.stores) && record.stores.length && Array.isArray(record.backups));
-    const missing = new Set();
+    check(record?.version === 1 && Array.isArray(record.stores) && record.stores.length && Array.isArray(record.backups));
+    record = await withCurrentDisks(record, root);
+    check(record.root === identity(await stat(root)));
+    const missing = new Set(), added = new Map();
     for (const store of record.stores) {
       check(cutoverId(store.attempt) && validPath(store.source) &&
         (!inside(root, store.source) || store.source === join(root, 'data/memory.sqlite')));
       const path = captureTargetFor(store.source, store.attempt);
       if (record.pending) check(equal(store.files, await storeFiles(path, store !== record.stores.at(-1))));
-      else store.files = await historicalFiles(path, store.files, missing);
+      else store.files = await historicalFiles(path, store.files, missing, added);
       if (store.retained) {
         check(store.retained === archive(root, store.attempt));
         if (!record.pending && !await stat(store.retained)) {
@@ -139,7 +177,7 @@ export async function readPurge(root, { clean = false, detach = false } = {}) {
     } else if (clean) {
       record.backups = await remainingBackups(root, record.backups, missing);
       const legacy = record.legacy?.[0]?.path;
-      if (legacy) record.legacy = await historicalFiles(legacy, record.legacy, missing);
+      if (legacy) record.legacy = await historicalFiles(legacy, record.legacy, missing, added);
       for (const store of record.stores) {
         if (store.source !== legacy) {
           for (const suffix of sqliteSuffixes) check(!await stat(store.source + suffix));
@@ -151,6 +189,8 @@ export async function readPurge(root, { clean = false, detach = false } = {}) {
         if (missing.has(dir)) continue;
         if (name === 'data' || name === 'backups') {
           const remaining = contents.filter(([child]) => !missing.has(join(dir, child)));
+          for (const [path, id] of added) if (dirname(path) === dir) remaining.push([basename(path), id]);
+          remaining.sort(([a], [b]) => a < b ? -1 : 1);
           if (!remaining.length && contents.length && !await stat(dir)) continue;
           expected.push([name, id, remaining]);
         } else expected.push(entry);
@@ -263,7 +303,7 @@ async function plan(root, descriptor, databasePath) {
   const proof = join(maintenance, 'retired-marker.json');
   if (await stat(proof)) {
     const saved = await boundedJSON(proof, 1024, { privateFile: true });
-    check(saved.attempt === cutover.attemptId && saved.marker === identity(pinned.stat));
+    check(saved.attempt === cutover.attemptId && /^\d+:\d+$/u.test(saved.marker) && saved.marker.split(':')[1] === String(pinned.stat.ino));
   }
   const files = [];
   for (const name of config) {
