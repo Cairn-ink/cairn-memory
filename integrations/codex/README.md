@@ -61,8 +61,12 @@ marker leaves a trace after it is deleted. Cursors record the arm token in
 starts again at its next hook. Codex never writes control.json.
 
 The UserPromptSubmit recall port redacts/bounds queries, hashes the host session
-identity, rechecks hosted/local generations before dispatch and injection, and
-uses one 3.0 s process-clock signal and a 2.5 s fetch deadline. `context.mjs` quotes bounded complete entries/receipts under
+identity, asks the website for a pause right before each query leaves, rechecks the
+pause state on this computer before dispatch and injection, and
+uses one 3.0 s process-clock signal and a 2.5 s fetch deadline. When the service says in a
+reply that it has the short form of recall (`/api/memory/context-read`), the next prompts ask
+for that: compact memories and, where the service offers them, short excerpts of saved
+conversations. After a failure they ask the older way, for five minutes. `context.mjs` quotes bounded complete entries/receipts under
 a fixed trusted untrusted-data preamble and rejects execution/authority attempts.
 The installed context gate follows the actual running host’s binary-identity format verdict,
 using the delivery format covered by the A7 pinned-host adversarial evaluation
@@ -95,6 +99,9 @@ is private 0700/0600. Host-owned transcript directories need not have Cairn mode
 Codex state is `codex-cursors/<hash>.json`, never Claude's `sessions/`. It holds
 opaque identity, epochs/digests, finite coverage counters, pending byte/batch
 boundaries and event IDs. No path, raw session ID or source text is stored.
+Beside it, `<hash>.programs` has one line for each turn that a program ran in the
+conversation (`codex exec resume`): a hash of the turn's id. The worker leaves
+those turns out.
 Acknowledged and reason-skipped byte counts conserve the offset; truncation and
 unknown final tails remain visible. An authorized later hook may retry the same
 pending range. Losing that source ends in `source_unavailable`; a new session

@@ -181,8 +181,7 @@ export async function repairActiveCapture(root, maintenance, descriptor, engineI
   const repaired = [], outcomes = [], saving = new Set(repairing.filter(client => settings.clients[client]?.enabled));
   // A tool that waits for the rest of the setup is not said to be on.
   const say = async complete => {
-    const waiting = repairing.filter(client => options.pending && !complete && saving.has(client) &&
-      (client === 'claude' || (context.platform ?? process.platform) === 'linux'));
+    const waiting = repairing.filter(client => options.pending && !complete && saving.has(client));
     for (const { client, receipt, outcome, offerCapture } of repaired) {
       if (outcome.status === 'active' && waiting.includes(client)) continue;
       if (outcome.status === 'active' && client === 'codex' && selected.includes(client)) {

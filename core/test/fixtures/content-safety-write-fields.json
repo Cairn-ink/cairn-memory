@@ -1143,7 +1143,8 @@
   "integrations/codex/qualification.mjs": {
     "key:agent_id": 1,
     "key:id": 2,
-    "key:session_id": 1
+    "key:session_id": 1,
+    "key:turn_id": 1
   },
   "plugins/cairn-memory/lib/transcript.mjs": {
     "key:uuid": 1

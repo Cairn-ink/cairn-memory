@@ -1,0 +1,42 @@
+name: codex windows, what keeps a hook open
+on:
+  push:
+    branches: [ci/codex-windows-hold]
+permissions:
+  contents: read
+defaults:
+  run:
+    shell: bash
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24.22.1 }
+      - run: |
+          npm ci --prefix adapters/mcp --ignore-scripts | tail -1
+          npm ci --prefix adapters/openai --ignore-scripts | tail -1
+          TMPDIR="$RUNNER_TEMP" node packages/setup/build-runtime.mjs
+          tar -czf runtime.tar.gz packages/setup/runtime
+      - run: node --test packages/setup/test/codex-background-status.test.mjs integrations/codex/test/background-task.test.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: runtime, path: runtime.tar.gz, retention-days: 1 }
+  look:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+        node: ['22.16.0', '24.22.1']
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: '${{ matrix.node }}' }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: runtime }
+      - run: rm -rf packages/setup/runtime && tar -xzf runtime.tar.gz
+      - run: node --test --test-reporter=spec packages/setup/test/codex-windows.test.mjs packages/setup/test/codex-background-status.test.mjs integrations/codex/test/background-task.test.mjs

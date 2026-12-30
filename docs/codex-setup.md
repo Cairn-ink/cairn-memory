@@ -33,8 +33,8 @@ npx @cairn-ink/memory uninstall --local
 移除需加 `--yes`。兩個工具同時使用資料庫時，`storage_busy` 請重試，不能
 當成沒有記憶。遇到雲端衝突，請依畫面順序先解除 Codex hooks、移除 `cairn`
 MCP，再移除 Claude 外掛與舊 MCP，最後重跑本機安裝；切回雲端則先解除
-本機連接，再跑 `setup --cloud`，不會搬移資料。Linux／WSL 已測試，macOS
-尚未測試，Windows 原生環境會拒絕本機安裝。完整步驟見
+本機連接，再跑 `setup --cloud`，不會搬移資料。Linux、WSL 與 macOS
+都實際測過，Windows 原生環境會拒絕本機安裝。完整步驟見
 [安裝器 README](../packages/setup/README.md#local-mode--本機模式)。以下說明雲端模式。
 
 ## 版本與格式證據
@@ -97,7 +97,7 @@ node packages/setup/bin/memory.mjs setup --client codex --dry-run
 npx @cairn-ink/memory@latest setup --client codex
 ```
 
-需要 Node ≥22.16、Linux／WSL，以及已驗收的 Codex。安裝時只詢問尚未連接的工具，已連接的工具直接更新。預設連到 cairn.ink，登入時顯示，不詢問 endpoint 或每日上限。Codex 每日預設 200 次自動保存，已有設定會保留；可用 `setup --codex-daily-cap N` 或 `config --codex-daily-cap N` 修改。接著走與 Claude 相同的瀏覽器授權。Hooks 不接受 broad PAT fallback；授權 route 不支援時保留 disabled 狀態，明說原因。`--no-browser` 顯示代碼供手動開頁，`--reauthorize` 換發 hook credential；保存成功並讀回驗證後才 ACK。
+需要 Node ≥22.16、Linux／WSL／macOS／Windows，以及已驗收的 Codex。安裝時只詢問尚未連接的工具，已連接的工具直接更新；macOS 和 Windows 上，之前裝好、還沒有自動記憶的 Codex 會先問一次。預設連到 cairn.ink，登入時顯示，不詢問 endpoint 或每日上限。Codex 每日預設 200 次自動保存，已有設定會保留；可用 `setup --codex-daily-cap N` 或 `config --codex-daily-cap N` 修改。接著走與 Claude 相同的瀏覽器授權。Hooks 不接受 broad PAT fallback；授權 route 不支援時保留 disabled 狀態，明說原因。`--no-browser` 顯示代碼供手動開頁，`--reauthorize` 換發 hook credential；保存成功並讀回驗證後才 ACK。
 
 MCP 是獨立授權：預設保留或新增裸 HTTP entry，提供 `codex mcp login cairn`，由 Codex 保存 OAuth credential。請在中立目錄登入，避免專案設定覆寫。既有有效 PAT／env credential 路徑保留；明確選 `pat` 或 `--manual-token` 時才用隱藏 prompt 保存 MCP PAT。**MCP PAT 為 config.toml 裡的 0600 明文；它不會被拿來當 hook credential。**
 
@@ -123,14 +123,14 @@ Claude 已連接、這次新增 Codex 時，問題改為「連接 Codex，和 Cl
 
 Claude 的 `configure --json` 若有回傳非敏感 endpoint 就使用，沒有回傳則視為未知，不因此 exit 2。請確認兩個工具使用同一帳號與 endpoint。已知 endpoint 不同時提供兩個選項，也可用 `--endpoint <origin> --reauthorize` 明確選定另一台伺服器。Codex MCP URL 只有在登入已確認依網址隔離且沒有額外驗證欄位時才會自動更改；否則先登出並移除 MCP entry，再重跑。保留憑證時指定 `--endpoint` 會 exit 2，要求加上 `--reauthorize`；`setup --dry-run --endpoint X` 則保持唯讀預演、exit 0。重新授權會顯示換發訊息，沒有 override 時沿用已知 Codex endpoint，雙工具 run 只走一次新的 browser approval。無法驗證的 Codex 既有憑證不會偷偷換發。MCP OAuth／PAT 仍獨立。
 
-Codex inspection 失敗會印出本地化原因與 `setup --client codex` 修復指引，Claude 繼續設定。Windows 會明說 credential 檔案權限尚未驗收，並指向 `setup --client codex` 的 MCP 手動 fallback。只有 Codex 且格式未合格時，保留 MCP-only fallback，明確同意後才保存 MCP PAT；自動 hooks 維持關閉。
+Codex inspection 失敗會印出本地化原因與 `setup --client codex` 修復指引，Claude 繼續設定。Windows 沒有 0600 這類權限，靠個人資料夾本來的權限保護：設定檔、credential 和對話檔解開捷徑以後都要在個人資料夾裡、而且在本機硬碟；Codex 的資料夾放在別處時，畫面會說明原因，並指向 `setup --client codex` 的 MCP 手動 fallback。只有 Codex 且格式未合格時，保留 MCP-only fallback，明確同意後才保存 MCP PAT；自動 hooks 維持關閉。
 
 非 TTY 的預設 `setup` 不會詢問、安裝或授權，有偵測到工具時 exit 2；`status` 與 `setup --dry-run` 可使用。`--client claude|codex` 維持單工具規則，`disable`／`uninstall`／`pause`／`resume` 維持 per-client flags。預設 `status` 回報兩者，包含缺少 CLI 的訊息。Explicit Codex-only setup 保留原有 pairing／standalone 行為；不會替 Claude 更新 marketplace。
 
 
 Opaque project ID 使用同一 root 的既有 HMAC key 與相同的 literal project path。配對安裝測試直接比較 Claude、Codex 的結果；不使用新 salt、client discriminator 或 realpath 重寫 project path。Codex-only 首次安裝使用既有 standalone identity transaction。
 
-Codex 只會記下你自己的對話。`codex exec` 和其他由程式自動跑的 Codex 工作預設不會記下，也不會注入提問回想。判斷依據是經 session ID 驗證的 `session_meta.payload.source`；原本互動建立、後來用 `exec resume` 的工作另查原生 Codex 父程序的 exec 參數。缺少或無法驗證 header 時也會略過。互動對話維持原有行為。
+Codex 只會記下你自己的對話。`codex exec` 和其他由程式自動跑的 Codex 工作預設不會記下，也不會注入提問回想。判斷依據是經 session ID 驗證的 `session_meta.payload.source`；原本互動建立、後來用 `exec resume` 的工作另查原生 Codex 父程序的 exec 參數。它寫進那段對話的內容，之後也不會跟著你的下一句一起存。缺少或無法驗證 header 時也會略過。互動對話維持原有行為。
 
 Codex 0.160 起，互動 TUI 改由共用的 app-server daemon 建立 thread，header 一律寫 `source: vscode`；VS Code extension、桌面 app 與其他接 app-server 的程式也是如此，`originator` 則是用戶端自己報的名字。0.5.1 只把 `originator` 為 `codex-tui`（TUI）、`codex_vscode`（VS Code extension）、`Codex Desktop`（桌面 app）的 `vscode` thread 當成互動對話；其他名稱或沒有 `originator` 的一律視同 exec，預設不保存也不回想，開啟 `--codex-capture-exec` 後才會處理。
 
@@ -174,7 +174,7 @@ Pause／resume 操作共享本機控制；不擅自解除 hosted pause。Disable
 
 Claude 的 Stop／PreCompact foreground launcher 不請求 hosted pause-state，保持 1 s host timeout；只有 detached worker 觀察 hosted state，dispatch 前再重查。
 
-Stop／PreCompact 的入口總 budget 750 ms，host timeout 1 s；只回 `{}`，透過 stdin 交付 closed、無正文的 handoff。這兩個 foreground 入口不讀 credential、不請求 hosted pause-state；detached worker 才讀 credential 並驗證 enforced state，且在 dispatch 前重查。硬碟慢、或同一段對話的 worker 還在送上一輪，行程開始後 500 ms 內寫不好讀取範圍時，入口改把當下的 pause generation、對話檔大小和對話位置交給 worker（同樣無正文）；worker 在同一把 session lock 內重查安裝、pause、來源與 binding，只釋出到那個大小，不建立 boundary。中途暫停、關閉或換了 generation，就不送，也不移動位置。Worker 最長 62.5 s，失敗不污染 host stdout/stderr；所有自動入口內部失敗 exit 0。登記的 command 先以 `/usr/bin/env -i` 建立 HOME／固定 node PATH／LANG，再啟動第一個 Node process，避免 host preloads 先於 entry 執行。Worker／version 子程序亦使用封閉環境，不繼承 Node preloads、proxy credential 或 plugin token。
+Stop／PreCompact 的入口總 budget 750 ms，host timeout 1 s（macOS 要執行 ps 和 lsof 才找得到 Codex，所以是 2,500 ms 和 3 s；Windows 要問 PowerShell，所以是 9,000 ms 和 10 s）；只回 `{}`，透過 stdin 交付 closed、無正文的 handoff。這兩個 foreground 入口不讀 credential、不請求 hosted pause-state；detached worker 才讀 credential 並驗證 enforced state，且在 dispatch 前重查。硬碟慢、或同一段對話的 worker 還在送上一輪，行程開始後 500 ms 內（macOS 是 2,000 ms，Windows 是 7,000 ms）寫不好讀取範圍時，入口改把當下的 pause generation、對話檔大小和對話位置交給 worker（同樣無正文）；worker 在同一把 session lock 內重查安裝、pause、來源與 binding，只釋出到那個大小，不建立 boundary。中途暫停、關閉或換了 generation，就不送，也不移動位置。Worker 最長 62.5 s，失敗不污染 host stdout/stderr；所有自動入口內部失敗 exit 0。登記的 command 先以 `/usr/bin/env -i` 建立 HOME／固定 node PATH／LANG，再啟動第一個 Node process，避免 host preloads 先於 entry 執行；Windows 的 command 是 PowerShell，先清掉 `NODE_OPTIONS`、`NODE_PATH` 這類變數再啟動 Node。Worker／version 子程序亦使用封閉環境，不繼承 Node preloads、proxy credential 或 plugin token。
 
 Capture 只讀 hook 授權的 source，選 canonical submitted user／assistant text。Tool、reasoning、mirror、HookPrompt、hook context、compaction summary、環境 metadata 都不送出；使用既有 redactor、4,000／20,000 UTF-16 units、24 messages、65,536 DTO bytes、frozen idempotent event IDs。`client:codex`，不傳原始路徑或 session ID。Processing、lost reply、quota refusal 保留 pending range；有效 acknowledge 才前進。
 

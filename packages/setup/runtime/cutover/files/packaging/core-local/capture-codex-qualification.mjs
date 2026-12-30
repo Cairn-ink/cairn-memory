@@ -27,7 +27,7 @@ export const KNOWN_FORMATS = Object.freeze([
   '01d8c5c9ec43cfe7d4e1073e2f973b10dc1ba86662e89389660c3ac458236f0c',
   '1f8cfeb64284fbd16c51aa2d0d23cec7dc57e7f6c15276e05b23f60a6ba5f656',
   '65ff99e2d8d98c0a7e797c617d99feb26de4a88cf5fb298bd6f94d97fb218794',
-  '20762e4170dde4b3a07fb17890102fd4642f1334898f460e8cb1cf3aa2da4e90',
+  '34d1e4786c2c1119f8a7f5ba135171fa0567844edaa3cd0746e0f69d7e77235d',
 ]);
 const policy = sha(canonical(KNOWN_FORMATS));
 // The previous engine, and a version with another list of formats, keep their
@@ -62,7 +62,7 @@ export function execInvocation(args) {
   return false;
 }
 export async function detectRunningHost({pid=process.ppid,proc='/proc',read=readFile,link=readlink,identity=binaryIdentity}={}) {
-  if (process.platform!=='linux') return undefined;
+  if (process.platform!=='linux') return process.platform==='darwin' ? (await import('../../integrations/codex/running-host-darwin.mjs')).detectDarwinHost({pid,identity}) : undefined;
   const visited=new Set();
   let host, execSession=false;
   for(let depth=0;depth<24 && pid>1 && !visited.has(pid);depth++) {

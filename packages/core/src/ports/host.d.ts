@@ -617,6 +617,11 @@ export interface ContextRawReadStore {
     limit: number;
     lexicalOnly: boolean;
   }): Promise<{ turns: readonly ContextRawTurn[]; coverage: ContextRawCoverage }>;
+  /** Whether the read set holds any saved message, without reading text. Without it, callers search. */
+  hasMessages?(tx: Tx, readSet: ContextReadSet): Promise<boolean>;
+  /** Whether no memory of this owner was ever forgotten or corrected. The suppression epoch cannot tell, because an upgrade
+   * from the previous engine starts it at a number that also counted saves. */
+  nothingForgotten?(tx: Tx, owner: OwnerId): Promise<boolean>;
   revalidate(tx: Tx, readSet: ContextReadSet, turns: readonly ContextRawTurn[]): Promise<boolean>;
 }
 

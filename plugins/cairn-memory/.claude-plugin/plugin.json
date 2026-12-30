@@ -1,7 +1,7 @@
 {
   "name": "cairn-memory",
   "displayName": "Cairn.ink Memory",
-  "version": "0.3.14",
+  "version": "0.3.16",
   "description": "Save, find and forget your own memories in Cairn from Claude, with optional automatic memory for Claude Code. Every memory keeps a source receipt.",
   "author": {
     "name": "Cairn.ink",
@@ -27,14 +27,14 @@
     "api_endpoint": {
       "type": "string",
       "title": "Cairn endpoint",
-      "description": "Used only by automatic memory. HTTPS Cairn.ink or compatible endpoint; plain HTTP is allowed only on localhost.",
+      "description": "Used by automatic memory and the Cairn tools. HTTPS Cairn.ink or compatible endpoint, without a slash at the end; plain HTTP is allowed only on localhost.",
       "required": false,
       "default": "https://cairn.ink"
     },
     "api_token": {
       "type": "string",
       "title": "Cairn token",
-      "description": "Used only by automatic memory. Personal access token created in Cairn.ink settings.",
+      "description": "Used by automatic memory and the Cairn tools. Personal access token created in Cairn.ink settings.",
       "sensitive": true,
       "required": false
     },
@@ -47,7 +47,7 @@
     "context_read": {
       "type": "boolean",
       "title": "Compact memory recall",
-      "description": "Ask the service for compact memories before falling back to plain recall.",
+      "description": "Ask the service for compact memories and, where it offers them, short excerpts from your saved conversations. Falls back to plain recall.",
       "default": true
     },
     "pairing_record": {

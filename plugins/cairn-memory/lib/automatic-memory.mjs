@@ -186,7 +186,8 @@ export const noticeAction = (env) => ["", "cli"].includes(env.CLAUDE_CODE_ENTRYP
 // A start that has a token clears the record, so the next loss is told at once.
 // Nobody would see it in a run that a program started, so such a run does not
 // use up the day's one either. Whoever turned automatic memory off is not told
-// that nothing is saved.
+// that nothing is saved. A cloud session is a new computer every time, where
+// setup cannot be run: it would say so in every conversation, for nothing.
 export function missingTokenLine(env = process.env, { usedWithToken = false, now = Date.now() } = {}) {
   const root = dataRoot(env);
   if (!root) return undefined;
@@ -197,7 +198,7 @@ export function missingTokenLine(env = process.env, { usedWithToken = false, now
       if (last !== undefined) rmSync(record, { recursive: true, force: true });
       return undefined;
     }
-    if (startedByProgram(env)) return undefined;
+    if (startedByProgram(env) || env.CLAUDE_CODE_REMOTE === "true") return undefined;
     if (!automaticMemoryEnabled(env) && existsSync(migratedRecord(root))) return undefined;
     const notice = automaticMemoryEnabled(env) || usedWithToken ? "gone" : "never";
     if (last !== undefined && (notice === "never" || Math.abs(now - last) < REMIND_EVERY_MS)) return undefined;

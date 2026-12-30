@@ -7,7 +7,7 @@ import { receiptProjector } from "./inspect.mjs";
 import { decodeEntry, decodeJson, LIVE_SCOPE, MEMORY_COLUMNS } from "./memory-rows.mjs";
 import { importTextBlocked, rawFactPolicy } from "./raw-facts.mjs";
 import { rawFenceReader } from "./raw-lineage.mjs";
-import { decodeRawRow, rawRowsNewestFirst, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
+import { decodeRawRow, hasRawRows, rawRowsNewestFirst, rawSegment, rawSessionKey, readRawRow } from "./raw-rows.mjs";
 import { receiptIdentityKey } from "./receipt-identity.mjs";
 import { archivedReceiptExcerpt, scopeKey, sha256 } from "./storage-values.mjs";
 import { scopedSuppression } from "./suppressions.mjs";
@@ -421,6 +421,12 @@ export function createContextRawRead(port, hashSession, storeKey, lineage, recei
 
   /** @type {ContextRawReadStore} */
   const raw = {
+    hasMessages: (tx, readSet) => port(tx, readSet.owner, {}, db =>
+      hasRawRows(db, readSet.namespaces.map(namespace => ({ owner: readSet.owner, namespace })))),
+    // Two kinds of marks say something else: a message came again with other words, or a conversation was deleted.
+    nothingForgotten: (tx, owner) => port(tx, owner, {}, db => db.prepare(`SELECT 1 FROM cairn_suppression_facts WHERE owner_id = ?
+      UNION ALL SELECT 1 FROM cairn_legacy_denials WHERE owner_id = ? AND fingerprint NOT LIKE 'card-conflict:%'
+        AND fingerprint NOT LIKE 'read-receipt-address-v1:%' LIMIT 1`).get(owner, owner) === undefined),
     async search(tx, readSet, query, { limit, ...options }) {
       // However this search ends, only the rows it counts carry over to the next one.
       const previous = tokenCache;

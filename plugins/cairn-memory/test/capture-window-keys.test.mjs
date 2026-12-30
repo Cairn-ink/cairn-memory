@@ -3,7 +3,7 @@ import { appendFile, readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { harness, oldTime, row } from './capture-window-harness.mjs';
 
-const keys = ['end', 'final', 'id', 'initial', 'parser', 'slice', 'slices', 'start'];
+const keys = ['end', 'final', 'id', 'initial', 'marked', 'parser', 'slice', 'slices', 'start'];
 const rows = count => Array.from({ length: count }, (_, index) => row(`message-${index}`)).join('');
 
 async function captureServer(t, { holdCapture, ...options } = {}) {

@@ -344,7 +344,12 @@ function assertRepairAndUninstallMessages(legacy, candidate) {
     }
     expected[index] = lines.join('\n');
   }
-  assert.deepEqual(compare(candidate, message('en', 'local_privacy'), 'candidate'), expected);
+  // The current engine has no size limit, so the candidate leaves out the sentence about it.
+  // Pin where 0.6.11 printed that sentence. Everything else must stay the same.
+  const cap = /(?<=local capture: [a-z]+ \([a-z_]+\)\.)\s+Raw\s+cap:\s+200,000,000\s+bytes\./gu;
+  assert.deepEqual(expected.map(output => output.match(cap)?.length ?? 0), [0, 2, 2, 2, 0, 1, 1, 0, 2]);
+  assert.deepEqual(compare(candidate, message('en', 'local_privacy'), 'candidate'),
+    expected.map(output => output.replace(cap, '')));
 }
 
 async function qualifyRepairAndUninstall(cells) {

@@ -10,7 +10,8 @@ import { binaryIdentity, observeHost } from '../../../integrations/codex/qualifi
 import { publishCursor } from '../../../integrations/codex/cursor.mjs';
 import { policyPath } from '../../../integrations/client/automatic-policy.mjs';
 import { setPaused } from '../../../integrations/client/control-state.mjs';
-import { hostedTargetId } from '../../../integrations/client/transport-hosted.mjs';
+import { hostedPauseRecord } from '../../../integrations/client/hosted-pause.mjs';
+import { withAccount } from '../../../integrations/codex/installed-state.mjs';
 import { controlCodex, installedStatus, mergeHooks, setupInstalledCodex } from '../lib/codex-runtime.mjs';
 import { translator } from '../lib/messages.mjs';
 
@@ -307,7 +308,8 @@ test('status says that conversations are saved only when saving is really set up
   await writeFile(program,current,{mode:0o600});
   await says('codex_format_unchecked');
   // The website was on pause when the hooks last asked.
-  const website = join(f.root,'hosted-pause',hostedTargetId(f.config)+'.json'), active = await readFile(website,'utf8');
+  const account = await withAccount(f.config,JSON.parse(signedIn).token);
+  const website = join(f.root,'hosted-pause',hostedPauseRecord(account)+'.json'), active = await readFile(website,'utf8');
   await privateWrite(website,JSON.stringify({...JSON.parse(active),paused:true}));
   await says('codex_format_pending');
   await privateWrite(website,active);
