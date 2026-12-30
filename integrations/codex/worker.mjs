@@ -6,7 +6,7 @@ import { transcriptDigest } from "./digest.mjs";
 import { checkedPath } from "../client/private-state.mjs";
 import { stateLock } from "../client/state-lock.mjs";
 import { hash, planBatches } from "../client/common-profile.mjs";
-import { cursorPath, readCursor, publishCursor, initialCursor } from "./cursor.mjs";
+import { cursorPath, readCursor, publishCursor, initialCursor, leaveTurnOut, turnsLeftOut } from "./cursor.mjs";
 import { MAX_LINE, MAX_READ, PARSER_REVISION, verifyHeader, parseLine } from "./parser.mjs";
 import { openSource, readBytes } from "./source.mjs";
 import { codexControl, startIfArmed } from "./tripwire.mjs";
@@ -41,7 +41,7 @@ export const bindingId = binding => hash(binding.targetId, binding.projectId, wi
 function account(s, records, start, end) {
   for (const r of records.filter((r) => r.start >= start && r.end <= end)) {
     if (r.user) {
-      if (r.unread) s.suppressReplies = true;
+      if (r.unread || r.leftOut) s.suppressReplies = true;
       else delete s.suppressReplies;
     }
     if (r.message) {
@@ -57,7 +57,8 @@ export const stopped = cursor => cursor?.status === "unsupported_format" &&
   (!cursor.parserRevision || cursor.parserRevision === PARSER_REVISION);
 
 // `frozen`: these bytes are a range that is being sent, perhaps begun by an earlier version.
-function scan(bytes, start, binding, { epoch, discard, discardReason, suppressReplies: suppress = false }, frozen = false) {
+// `leftOut`: tells which turns to leave out. A frozen range stays as it was.
+function scan(bytes, start, binding, { epoch, discard, discardReason, suppressReplies: suppress = false }, { frozen = false, leftOut } = {}) {
   let messages = false, directEnd = start;
   const records = [];
   let at = 0;
@@ -84,7 +85,7 @@ function scan(bytes, start, binding, { epoch, discard, discardReason, suppressRe
         record = parseLine(bytes.subarray(at, nl), {
           sessionId: binding.sessionId,
           wireSessionId: wireBinding(binding).sessionId,
-          epoch, frozen, start: start + at, end: start + end,
+          epoch, frozen, leftOut, start: start + at, end: start + end,
           onUser: unread => { user = true; suppress = unread; },
         });
       } catch (error) {
@@ -97,9 +98,9 @@ function scan(bytes, start, binding, { epoch, discard, discardReason, suppressRe
       // replayable manifest, even when no message preceded it.
       if (user) {
         record.user = true;
-        if (suppress) record.unread = true;
+        if (suppress && !record.leftOut) record.unread = true;
       }
-      if (record.unread && messages) break;
+      if ((record.unread || record.leftOut) && messages) break;
       if (suppress && record.message) {
         records.push({ start: record.start, end: record.end, reason: "non_conversation" });
       } else records.push(record);
@@ -109,6 +110,55 @@ function scan(bytes, start, binding, { epoch, discard, discardReason, suppressRe
     at = end;
   }
   return { records, end: start + at, discard, discardReason, directEnd };
+}
+
+// The tools that forget or correct something in Cairn. The Claude Code plugin and local mode
+// have the same list.
+const EDITS = ["forget_memory", "correct_memory", "forget_in_cairn"];
+const edits = (name) => typeof name === "string" && EDITS.includes(name.split("__").at(-1));
+const LOOK = 64 * 1024 * 1024;
+
+// The turn of a row in which Codex calls such a tool. A call that was stopped leaves no item,
+// and one that a script makes leaves only the script. Words that name a tool are no call.
+function forgettingTurn(line, sessionId) {
+  let row;
+  try { row = JSON.parse(line); } catch { return undefined; }
+  const p = row?.payload;
+  if (row?.type === "event_msg")
+    return p?.type === "item_completed" && p.thread_id === sessionId &&
+      p.item?.type === "McpToolCall" && edits(p.item.tool) ? p.turn_id : undefined;
+  if (row?.type !== "response_item") return undefined;
+  const names = p?.type === "function_call" ? [p.name]
+    : p?.type === "custom_tool_call" && typeof p.input === "string"
+      ? Array.from(p.input.matchAll(/\btools\s*[?.[]+\s*["'`]?(\w+)/g), (m) => m[1]) : [];
+  return names.some(edits) ? p.internal_chat_message_metadata_passthrough?.turn_id : undefined;
+}
+
+// The turns from `start` on in which something is forgotten. Such a turn names what has to go.
+// The call comes after the words that ask for it, often past the end that the hook released, so
+// this looks on to the end of the file. Past 64 MiB the next window looks; the words may have
+// been sent by then.
+async function forgettingTurns(file, start, size, sessionId) {
+  const turns = new Set(), end = Math.min(size, start + LOOK);
+  const buffer = Buffer.alloc(Math.min(MAX_READ, end - start));
+  for (let at = start; at < end; ) {
+    const piece = buffer.subarray(0, end - at);
+    let read = 0;
+    for (let more = 1; more && read < piece.length; read += more)
+      more = (await file.read(piece, read, piece.length - read, at + read)).bytesRead;
+    if (read < piece.length) break; // The reader deals with a file that has become shorter.
+    const lines = piece.subarray(0, piece.lastIndexOf(10) + 1);
+    for (const name of EDITS) {
+      for (let hit = 0; (hit = lines.indexOf(name, hit)) >= 0; ) {
+        const from = lines.lastIndexOf(10, hit) + 1;
+        hit = lines.indexOf(10, hit);
+        if (hit - from < MAX_LINE) turns.add(forgettingTurn(lines.toString("utf8", from, hit), sessionId));
+      }
+    }
+    // The next piece begins with the line that this one cuts off, unless that line is too long.
+    at += lines.length || piece.length;
+  }
+  return turns;
 }
 
 async function prepared(binding, options, action) {
@@ -317,7 +367,7 @@ async function prepared(binding, options, action) {
         if (s.pending) {
           bytes = await readBytes(file, s.pending.start, s.pending.end);
           if (digest(bytes) !== s.pending.digest) return await boundary("source_changed", true);
-          scanned = scan(bytes, s.pending.start, binding, s, true);
+          scanned = scan(bytes, s.pending.start, binding, s, { frozen: true });
           // discard applies only at the pending start; acknowledgement stores its final value on
           // completion.
           batches = planBatches(
@@ -337,8 +387,14 @@ async function prepared(binding, options, action) {
         } else {
           let start = s.offset;
           bytes = await readBytes(file, start, Math.min(end, start + WINDOW));
+          // Both after the text was read: the hook of a program's turn wrote its line before that
+          // text. The list keeps the rest of a turn out when it is read without the call.
+          const known = await turnsLeftOut(cp);
+          for (const turn of await forgettingTurns(file, start, size, sessionId))
+            if (!known?.(turn)) await leaveTurnOut(cp, turn);
+          const leftOut = await turnsLeftOut(cp);
           try {
-            scanned = scan(bytes, start, binding, s);
+            scanned = scan(bytes, start, binding, s, { leftOut });
           } catch {
             return await stop();
           }

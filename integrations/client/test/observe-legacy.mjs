@@ -18,7 +18,8 @@ export function legacyCaptureBody(body) {
     const keys = Object.keys(window).sort();
     if (keys.length === 4) assert.deepEqual(keys, ['id', 'initial', 'slice', 'slices']);
     else {
-      assert.deepEqual(keys, ['end', 'final', 'id', 'initial', 'parser', 'slice', 'slices', 'start']);
+      assert.deepEqual(keys, ['end', 'final', 'id', 'initial', 'marked', 'parser', 'slice', 'slices', 'start']);
+      assert.equal(window.marked, true);
       assert.ok(Number.isSafeInteger(window.start) && window.start >= 0 && Number.isSafeInteger(window.end) && window.end > window.start);
       assert.equal(typeof window.final, 'boolean');
       assert.equal(window.parser, 1);
@@ -217,6 +218,10 @@ export async function observeHosted(pluginRoot) {
       if (Object.hasOwn(state, 'captureSeen'))
         assert.equal(state.captureSeen, true, 'capture bookkeeping remains present');
       delete state.captureSeen;
+      if (Object.hasOwn(state, 'windowMarked')) assert.equal(state.windowMarked, true);
+      delete state.windowMarked;
+      if (Object.hasOwn(state, 'hostedAccount')) assert.match(state.hostedAccount, /^[a-f0-9]{64}$/);
+      delete state.hostedAccount;
       return JSON.stringify(state);
     };
     cursorFiles.push(await legacyCursor());

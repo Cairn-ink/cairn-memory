@@ -1,5 +1,7 @@
+import { constants } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
-import { privateRead, privateWrite } from "../client/private-state.mjs";
+import { checkedPath, privateRead, privateWrite } from "../client/private-state.mjs";
 import { hash, PROFILE } from "../client/common-profile.mjs";
 import { FORMAT } from "./parser.mjs";
 
@@ -56,6 +58,36 @@ const closed = (x, keys) =>
   Object.keys(x).every((k) => keys.includes(k));
 export const cursorPath = (root, targetId, sessionId) =>
   join(root, "codex-cursors", `${hash(targetId, "codex", sessionId)}.json`);
+
+// The turns of a conversation that are never sent, one line with a hash for each: a program ran
+// them, or Codex forgot something in Cairn in them. The hook of a program adds its turn before
+// Codex writes it, and does not wait for a worker that is sending. A conversation without a
+// position begins at its end, so it needs no list.
+const leftOutPath = (path) => path.replace(/\.json$/, ".left-out");
+const MAX_LEFT_OUT = 4 * 1024 * 1024;
+export async function leaveTurnOut(path, turn) {
+  if (typeof turn !== "string" || !(await checkedPath(path, { missing: true }))) return;
+  const file = await open(leftOutPath(path),
+    constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    await file.appendFile(hash("turn", turn) + "\n");
+  } finally {
+    await file.close();
+  }
+}
+/** Tells of a turn whether it is on the list. */
+export async function turnsLeftOut(path) {
+  const list = leftOutPath(path);
+  if (!(await checkedPath(list, { missing: true }))) return undefined;
+  const file = await open(list, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    if ((await file.stat()).size > MAX_LEFT_OUT) throw new Error("state_too_large");
+    const turns = new Set((await file.readFile("utf8")).split("\n"));
+    return (turn) => typeof turn === "string" && turns.has(hash("turn", turn));
+  } finally {
+    await file.close();
+  }
+}
 
 export function validateCursor(s) {
   if (

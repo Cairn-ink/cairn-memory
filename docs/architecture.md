@@ -110,11 +110,12 @@ A public protocol change lands here first with a schema and test. Hosted support
 The plugin is the only component allowed to read a Claude Code transcript. It parses an incremental byte range and emits only allowlisted user/assistant text. It redacts locally before constructing the network payload.
 
 Stop and PreCompact synchronously pipe session id, transcript path, working
-directory, and a content-free control generation to a detached worker, close
-the pipe, then return. Assistant text present elsewhere in the hook event is
+directory, a content-free control generation, the hook's name and, when they are
+known, the transcript's size, the id of the prompt and a hash of the last answer to
+a detached worker, close the pipe, then return. Assistant text present elsewhere in the hook event is
 discarded. The handoff is never written to a queue file or added to the worker
-environment. This keeps response latency low and lets capture finish when a
-headless `claude -p` process tears down. Before starting each request, the worker
+environment. This keeps response latency low and lets capture finish when the
+session ends. Before starting each request, the worker
 checks the pause generation under the control lock; waiting workers cannot
 cross a pause/resume boundary and upload the previous generation's history.
 

@@ -1,6 +1,8 @@
 import { open, readdir, unlink } from 'node:fs/promises';
 import { readControlState } from '../client/control-state.mjs';
 import { hostedTargetId } from '../client/transport-hosted.mjs';
+import { accountFingerprint } from '../client/account.mjs';
+import { hostedPauseRecord } from '../client/hosted-pause.mjs';
 import { conforms } from '../client/hosted-contract.mjs';
 import { validateUsage } from '../client/runtime-usage.mjs';
 import { join, isAbsolute, dirname } from 'node:path';
@@ -34,6 +36,15 @@ export async function readCredential(path, endpoint) {
     typeof value.token !== 'string' || !value.token || value.token.length > 8192 ||
     /[\s\x00-\x1f\x7f]/u.test(value.token)) throw new Error('invalid_credential');
   return value.token;
+}
+// A pause on the website belongs to one account. Two accounts can use this computer.
+export const withAccount = async (config, token) =>
+  ({ ...config, hostedAccount: await accountFingerprint(config.endpoint, token) });
+// What the website said last to the account of this token, or undefined. Clients before
+// this one, and those that name no account, kept one record for each address.
+export async function lastPauseBytes(config, token) {
+  const read = own => privateRead(join(config.root,'hosted-pause',hostedPauseRecord(own)+'.json'),{missing:true});
+  return (token === undefined ? undefined : await read(await withAccount(config,token))) ?? read(config);
 }
 // Prompt-recall kill switch: owner-private prompt-recall.json beside the
 // installation. Absent means the A7-qualified default (on). {"version":1,
@@ -150,15 +161,15 @@ export async function captureStopNotice(configPath, config, input, qualification
     if (!config.enabled || signal?.aborted || input?.hook_event_name !== 'SessionStart' ||
         input.agent_id != null || input.agent_type != null) return '';
     const format = qualification.status === 'changed';
-    let missing = false;
+    let missing = false, token;
+    try { token = await readCredential(configPath, config.endpoint); } catch { missing = !format; }
     if (!format) {
-      try { await readCredential(configPath, config.endpoint); } catch { missing = true; }
       if (missing && qualification.status !== 'qualified') return '';
       if (!missing && await unreadCount(config.root, now()) < 3) return '';
     }
     if ((await readControlState(config.root)).paused) return '';
     const target = hostedTargetId(config);
-    const remoteBytes = await privateRead(join(config.root,'hosted-pause',target+'.json'), {missing:true});
+    const remoteBytes = await lastPauseBytes(config, token);
     if (remoteBytes !== undefined) {
       const remote = JSON.parse(remoteBytes);
       if (!conforms('pause-state',remote) || !remote.enforced || remote.paused) return '';

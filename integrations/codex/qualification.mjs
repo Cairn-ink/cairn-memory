@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { privateRead, privateWrite, checkedPath, privateDirectory } from '../client/private-state.mjs';
 import { collectEvidence } from './schema-evidence.mjs';
+import { detectDarwinHost } from './running-host-darwin.mjs'; import { detectWindowsHost } from './running-host-windows.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 export const canonical = value => JSON.stringify(sort(value));
@@ -35,11 +36,11 @@ export const KNOWN_FORMATS = Object.freeze([
 const policy = sha(canonical(KNOWN_FORMATS));
 export const validVersion = value => typeof value==='string' && /^\d+\.\d+\.\d+(?:[-+][a-zA-Z0-9.-]+)?$/u.test(value) && value.length<=100;
 export async function binaryIdentity(binaryPath) {
-  if (typeof binaryPath!=='string' || !binaryPath.startsWith('/') || binaryPath.includes('\0')) throw new Error('invalid_binary');
-  const info = await stat(binaryPath,{bigint:true});
-  if (!info.isFile() || info.size<=0n || info.size>1073741824n || (info.mode&0o022n)) throw new Error('unsafe_binary');
-  return sha(canonical([process.platform,info.dev.toString(),info.ino.toString(),info.size.toString(),
-    info.mtimeNs.toString(),info.ctimeNs.toString()]));
+  if (!programPath(binaryPath)) throw new Error('invalid_binary');
+  const info = await stat(binaryPath,{bigint:true}), windows = process.platform==='win32';
+  if (!info.isFile() || info.size<=0n || info.size>1073741824n || (!windows && info.mode&0o022n)) throw new Error('unsafe_binary');
+  return sha(canonical([process.platform,windows ? '' : info.dev.toString(),info.ino.toString(),info.size.toString(),
+    info.mtimeNs.toString(),(windows ? info.birthtimeNs : info.ctimeNs).toString()])); // on Windows see programPath below
 }
 
 // The shell/env trampoline is below the actual host. Walk upward, never fall
@@ -57,7 +58,7 @@ export function execInvocation(args) {
   return false;
 }
 export async function detectRunningHost({pid=process.ppid,proc='/proc',read=readFile,link=readlink,identity=binaryIdentity}={}) {
-  if (process.platform!=='linux') return undefined;
+  if (process.platform!=='linux') return process.platform==='darwin' ? detectDarwinHost({pid,identity}) : process.platform==='win32' ? detectWindowsHost({identity}) : undefined;
   const visited=new Set();
   let host, execSession=false;
   for(let depth=0;depth<24 && pid>1 && !visited.has(pid);depth++) {
@@ -82,15 +83,15 @@ export async function detectRunningHost({pid=process.ppid,proc='/proc',read=read
 export async function resolveCLI(env=process.env) {
   for(const directory of (env.PATH??'').split(delimiter)) {
     try {
-      const launcher=await realpath(resolve(directory||'.','codex'));
+      const launcher=await launcherIn(directory||'.');
       // Official npm launcher: resolve the same platform package as codex.js.
       if(basename(launcher)==='codex.js') {
-        const triple=process.arch==='arm64'?'aarch64-unknown-linux-musl':'x86_64-unknown-linux-musl';
-        const packageName=process.arch==='arm64'?'@openai/codex-linux-arm64':'@openai/codex-linux-x64';
+        const system=process.platform,arm=process.arch==='arm64',packageName=`@openai/codex-${system}-${arm?'arm64':'x64'}`;
         let vendor;
         try {vendor=join(dirname(createRequire(launcher).resolve(packageName+'/package.json')),'vendor');}
         catch {vendor=join(dirname(launcher),'..','vendor');}
-        const binaryPath=await realpath(join(vendor,triple,'bin','codex'));
+        const triple=(arm?'aarch64':'x86_64')+({darwin:'-apple-darwin',win32:'-pc-windows-msvc'}[system]??'-unknown-linux-musl');
+        const binaryPath=await realpath(join(vendor,triple,'bin',system==='win32'?'codex.exe':'codex'));
         return {binaryPath,identity:await binaryIdentity(binaryPath),kind:'cli'};
       }
       return {binaryPath:launcher,identity:await binaryIdentity(launcher),kind:'cli'};
@@ -99,11 +100,25 @@ export async function resolveCLI(env=process.env) {
   return undefined;
 }
 
+// Windows names its programs with a drive. There is no owner-only mode, the device number depends on the version of Node,
+// and the system itself changes the time of the last change of a program that nobody has replaced: when it was made counts.
+function programPath(path) {
+  return typeof path==='string' && !path.includes('\0') && (process.platform==='win32' ? /^[a-z]:\\/iu.test(path) : path.startsWith('/'));
+}
+// npm puts codex.cmd beside the package, or into node_modules\.bin.
+async function launcherIn(directory) {
+  if(process.platform!=='win32')return realpath(resolve(directory,'codex'));
+  try {return await realpath(resolve(directory,'codex.exe'));} catch {/* from npm, or not here */}
+  await stat(resolve(directory,'codex.cmd'));
+  try {return await realpath(resolve(directory,'node_modules/@openai/codex/bin/codex.js'));}
+  catch {return realpath(resolve(directory,'../@openai/codex/bin/codex.js'));}
+}
+
 // What we read of Codex, for hooks and for messages. Raise the revision in the list above when
 // this stays the same and the way of checking it changes.
 function neededFields() {
   const input = { session_id: 'string', cwd: 'string', transcript_path: 'string' };
-  const agent = { agent_id: 'string', agent_type: 'string' };
+  const turn = { ...input, turn_id: 'string' }, agent = { agent_id: 'string', agent_type: 'string' };
   const textPart = { properties: { type: { literal: 'text' }, text: 'string' } };
   // With a mark in any other form, the reader would hide ordinary replies too.
   const moderation = { only: ['null', 'object'], properties: { moderated: { only: ['boolean'] } } };
@@ -111,10 +126,10 @@ function neededFields() {
     hooks: {
       'session-start.command.input': { properties: { ...input, hook_event_name: { literal: 'SessionStart' }, source: 'string' },
         optional: agent },
-      'user-prompt-submit.command.input': { properties: { ...input, ...agent,
+      'user-prompt-submit.command.input': { properties: { ...turn, ...agent,
         hook_event_name: { literal: 'UserPromptSubmit' }, prompt: 'string' }, optional: { source: 'string' } },
-      'stop.command.input': { properties: { ...input, hook_event_name: { literal: 'Stop' } }, optional: { ...agent, source: 'string' } },
-      'pre-compact.command.input': { properties: { ...input, ...agent, hook_event_name: { literal: 'PreCompact' } },
+      'stop.command.input': { properties: { ...turn, hook_event_name: { literal: 'Stop' } }, optional: { ...agent, source: 'string' } },
+      'pre-compact.command.input': { properties: { ...turn, ...agent, hook_event_name: { literal: 'PreCompact' } },
         optional: { source: 'string' } },
       'user-prompt-submit.command.output': { properties: { hookSpecificOutput: { properties: {
         hookEventName: { literal: 'UserPromptSubmit' }, additionalContext: 'string' } } } },
@@ -242,7 +257,7 @@ async function safeCache(configPath,{create=false}={}) {
     if(!create || error.code!=='ENOENT')throw error;
     await mkdir(home,{recursive:true,mode:0o700});info=await lstat(home);
   }
-  if(!info.isDirectory() || info.isSymbolicLink() || info.uid!==process.getuid() || (info.mode&0o022))throw new Error('unsafe_home');
+  if(!info.isDirectory() || info.isSymbolicLink() || (process.platform!=='win32' && (info.uid!==process.getuid() || (info.mode&0o022))))throw new Error('unsafe_home');
   await checkedPath(parent,{directory:true,missing:true});
   if(create)await privateDirectory(parent);
   await checkedPath(parent,{directory:true});
@@ -253,7 +268,7 @@ const verdictPath = (configPath,host) => join(directory(configPath),host.identit
 export function validHost(host) {
   return host && /^[a-f0-9]{64}$/u.test(host.identity) && ['cli','app-server'].includes(host.kind) &&
     (host.execSession===undefined || typeof host.execSession==='boolean') &&
-    typeof host.binaryPath==='string' && host.binaryPath.startsWith('/') && !host.binaryPath.includes('\0') &&
+    programPath(host.binaryPath) &&
     (host.processPath===undefined || /^\/proc\/\d+\/exe$/u.test(host.processPath));
 }
 // /proc pins the executable that is actually running even if its on-disk path

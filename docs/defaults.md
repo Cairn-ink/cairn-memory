@@ -2,7 +2,9 @@
 
 Since installer 0.6.6, `setup --local` installs automatic plaintext conversation Raw
 capture by default, without a key or model calls. Each selected client gets one
-notice. Both clients share the 200,000,000-byte cap and the MCP database/namespace.
+notice. Both clients share the MCP database and namespace. The new local engine
+has no file size limit. The previous engine saves up to 200,000,000 bytes of
+conversation text per person across both clients.
 Use `setup --local --no-capture` or `config --local-capture off` to remove hooks
 and keep data. Before upgrading, `config --local-capture on` re-enables capture
 (optionally `--client claude|codex`) and read-only status shows on/off/blocked
@@ -76,8 +78,9 @@ recall tools. Prefer these contextRead tools for memory reads. The default dated
 combines Memory with eligible Raw evidence; its default budget is
 6,000 local tokens and 24 items. On the upgraded local engine, a default lookup of
 memories, with or without cards, uses the compact form described below and returns
-no Raw excerpts. A history lookup, or `representation:'representation-v2-dated'`,
-returns the dated read with them.
+no Raw excerpts. If it finds no memory and no card, it returns the dated read with
+them instead, unless you ever forgot or corrected a memory. A history lookup, or
+`representation:'representation-v2-dated'`, always returns the dated read.
 
 These defaults apply to the ordinary local MCP server, including the shared
 background server used by eligible sessions from the same installation on Linux
@@ -95,8 +98,9 @@ Library `openMemoryCore({path})` keeps Raw off;
 select `raw:true` for the local Raw composition and its default search lane.
 Local foreground setup can select Raw-only capture with interpretation consent
 false and plaintext Raw/foreground consent true. It saves Raw and advances turns
-without a key or provider. Its daily model-cost cap does not apply; the owner
-Raw cap does. See [local setup and hiding rules](raw-local-journal.md).
+without a key or provider. Its daily model-cost cap does not apply. The previous
+local engine still limits saved conversation text per person.
+See [local setup and hiding rules](raw-local-journal.md).
 Omission and `raw:false` both keep library construction Raw-free. Library
 contextRead still requires an explicit authority configuration. These defaults
 do not install a transcript hook, start capturing a conversation, or enable hosted processing.
@@ -150,7 +154,7 @@ For the confirmed 0.7.3 engine, see [keys and embeddings in installer 0.7.3](#ke
 
 | Capability | What it does | Default | Cost | Programmatic option / CLI switch |
 | --- | --- | --- | --- | --- |
-| Raw retention | Saves submitted capture messages through the Raw journal, with lineage and existing exclusion/forgetting controls | On in MCP and the installer; off in the library | Local plaintext disk, default 200,000,000-byte owner cap; no extra model call | MCP `raw:false` / `--no-raw` disables retention. Library callers enable it with `raw:true`; omit or use `raw:false` to disable. For a custom cap, sealing port or policy, use `rawConversations:{mode:'raw-v1',capBytes,port,readPolicy}`. `mode:'off'` disables saving while retaining management APIs. |
+| Raw retention | Saves submitted capture messages through the Raw journal, with lineage and existing exclusion/forgetting controls | On in MCP and the installer; off in the library | Local plaintext on disk. The previous engine and standalone servers default to 200,000,000 bytes per person. The new local engine has no file size limit. No extra model call | MCP `raw:false` / `--no-raw` disables retention. Library callers enable it with `raw:true`; omit or use `raw:false` to disable. For a custom cap, sealing port or policy, use `rawConversations:{mode:'raw-v1',capBytes,port,readPolicy}`. `mode:'off'` disables saving while retaining management APIs. |
 | Raw search | Searches retained Raw with BM25 plus semantic similarity fused by RRF when a provider is configured, using a separate derived index and canonical authorization checks | On when Raw retention is enabled; BM25 by default. Raw document and query embeddings require explicit opt-in and a provider; BM25 while vector coverage is partial | Local plaintext postings, metadata and vectors, up to 512 MiB per index; semantic queries and background Raw embedding use the shared embedding budget | `rawSearch:false` / `--no-raw-search`; omit to enable BM25. Opt into Raw embeddings with MCP `rawSemantic:true`, `--raw-semantic`, or an explicit `--context-embedder` group; an ambient key alone never enables Raw embeddings. Turning Raw off prevents new saving; existing retained data is not erased. |
 | Raw maintenance | Builds and refreshes the index after captures, with bounded background work | On with Raw search; the shared daemon suspends upkeep while no session is attached | One non-overlapping quantum per second, up to 16 rows / 25 ms; existing one-second publication cadence still applies | Follows `rawSearch` / `--no-raw-search`. `close()` stops scheduling and joins work. Capture never waits for index publication. Idle captures, including SessionEnd, wait for the next attach. Catch-up for about 24 queued parts is estimated at roughly 30 seconds under favorable conditions; contention and backlog can extend it. First reads use validated publications with partial coverage while catching up, and capture age is retained; this path makes no as-of freshness claim. |
 | contextRead tools | Finds candidates, refetches evidence and assembles bounded memory context | On in MCP | Local reads and tokenizer work; no language-model call | MCP option `contextRead:false` / `--no-context-read`; enable with `contextRead:'context-read-v1'` / `--context-read context-read-v1`. Core hosts supply `contextRead:{version:'context-read-v1',authority,counter,...}` to bind their own read authority. |

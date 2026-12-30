@@ -1,11 +1,11 @@
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { boundedJSON, localRoot, readDescriptor, withLocalLock } from './local-descriptor.mjs';
 import { installEngine, readBundledCoreLocal } from './local-engine.mjs';
 import { captureTargetFor } from './local-cutover-journal.mjs';
 import { SetupError } from './errors.mjs';
 import { shellArgument } from './output.mjs';
 import { cutoverImport } from './local-cutover-runtime.mjs';
-import { currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture } from './local-capture.mjs';
+import { codexUnsupported, currentCodexCheck, currentSavingStatus, captureReady, captureSettings, captureSkippedOverLimitRecords, checkUpgradedCodex, noteUnsavedConversations, showCapture, showUnsavedCodex } from './local-capture.mjs';
 
 const lines = {
   verified: 'Local cutover verified. Confirm to switch clients and remove the legacy store and migration backup.',
@@ -356,13 +356,17 @@ export async function showInstalledCutover(root, descriptor, context, { retryPre
       continue;
     }
     const skippedOverLimitRecords = await captureSkippedOverLimitRecords(root, client);
-    const check = client === 'codex' && (context.platform ?? process.platform) === 'linux' ?
+    const unsupported = await codexUnsupported(join(dirname(binding.executable), '../..'), client, context);
+    const check = client === 'codex' && !unsupported ?
       await currentCodexCheck(binding, descriptor.node, context, join(root, 'capture', client, 'core-' + journal.generation)) : undefined;
-    if (check && check.status !== 'qualified') {
+    if (unsupported) {
+      showCapture(client, { status: 'active' }, { ...context, unsupported }, skippedOverLimitRecords);
+    } else if (check && check.status !== 'qualified') {
       showCapture(client, { status: 'active', qualification: check }, context, skippedOverLimitRecords);
     } else if (skippedOverLimitRecords > 0) {
       write(`${label} ${context.t('local_capture_skipped_over_limit_records', { count: skippedOverLimitRecords })}`);
     }
+    if (client === 'codex') await showUnsavedCodex(root, { ...context, unsupported });
     if (check?.diagnostics) {
       if (check.diagnostics.skips >= 3) write(context.t('local_capture_codex_skips'));
       // The text about the last kind promises that new conversations are saved.

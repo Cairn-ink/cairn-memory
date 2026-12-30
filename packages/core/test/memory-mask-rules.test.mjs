@@ -37,6 +37,18 @@ const goldens = [[1, [
   "The password is [REDACTED].",
   "Endpoint demo://[REDACTED]@example.net/reports.",
   "Archive 2026-08-14 and invoice 4521-8834-1190.",
+]], [2, [
+  "Contact: [REDACTED].",
+  "Contact: [REDACTED].",
+  "Contact: [REDACTED].",
+  "Credential [REDACTED] remains.",
+  "Credential [REDACTED] remains.",
+  "[REDACTED]",
+  "Call [REDACTED]",
+  'Fixture {"refresh_token":"[REDACTED]"} stays.',
+  "The password is [REDACTED].",
+  "Endpoint demo://[REDACTED]@example.net/reports.",
+  "Archive 2026-08-14 and invoice 4521-8834-1190.",
 ]]];
 
 function ungatedSpellings(raw) {
