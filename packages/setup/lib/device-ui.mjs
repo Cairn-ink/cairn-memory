@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { release } from 'node:os';
 import { writeSync } from 'node:fs';
+import { screen } from './output.mjs';
 
 const userCode = value => typeof value === 'string' && /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}-[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{4}$/u.test(value);
 
@@ -61,7 +62,7 @@ export async function copyCode(code, { signal, run = runClipboard, ...options } 
 }
 
 export function spinner(write, remaining, saving = false, t, code, {
-  tty = Boolean(process.stdout.isTTY), render = value => writeSync(1, value),
+  tty = Boolean(process.stdout.isTTY), render = value => screen(value, writeSync),
 } = {}) {
   const message = () => {
     const seconds = typeof remaining === 'function' ? remaining() : remaining;

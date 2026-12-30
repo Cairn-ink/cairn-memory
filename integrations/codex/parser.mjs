@@ -90,7 +90,7 @@ export const INTERACTIVE_ORIGINATORS = Object.freeze(['codex-tui', 'codex_vscode
 export const interactiveSession = ({ source, originator } = {}) => source === 'cli' ||
   (source === 'vscode' && INTERACTIVE_ORIGINATORS.includes(originator));
 // Raise the first argument when changing logic outside the rule tables.
-export const PARSER_REVISION = hash(3, rules, SOURCES, INTERACTIVE_ORIGINATORS);
+export const PARSER_REVISION = hash(4, rules, SOURCES, INTERACTIVE_ORIGINATORS);
 export function verifyHeader(line, sessionId, { qualifiedCreatorVersion } = {}) {
   let row;
   try { row = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(line)); }
@@ -169,11 +169,17 @@ export function classify(row, sessionId, parts, unknown, omit, frozen = false) {
   return { role, reason: parts[role] };
 }
 
-export function parseLine(bytes, { sessionId, wireSessionId, epoch, start, end, onUser, frozen }) {
+// `leftOut` tells which turns of this conversation are never sent. Nothing in them is read, and
+// what follows waits for the next message of the person.
+export function parseLine(bytes, { sessionId, wireSessionId, epoch, start, end, onUser, frozen, leftOut }) {
   let row;
   try { row = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
   catch { return { start, end, reason: 'malformed' }; }
   const p = row?.payload, item = p?.item, user = item?.type === 'UserMessage';
+  if (leftOut?.(p?.turn_id)) {
+    onUser?.(true);
+    return { start, end, reason: 'non_conversation', leftOut: true };
+  }
   const texts = [], parts = { user: null, assistant: null };
   const role = user ? 'user' : 'assistant';
   if (Array.isArray(item?.content)) for (const part of item.content) {

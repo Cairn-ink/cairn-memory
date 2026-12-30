@@ -50,6 +50,7 @@ export const captureImports = {
       "fs": "closeSync constants fstatSync lstatSync openSync readFileSync readdirSync realpathSync",
       "async_hooks": "AsyncLocalStorage",
       "fs/promises": "link lstat mkdir open readdir realpath rename unlink",
+      "os": "userInfo",
       "path": "basename dirname isAbsolute join resolve",
       "crypto": "randomUUID"
     },
@@ -57,6 +58,10 @@ export const captureImports = {
       "getuid",
       "pid",
       "platform"
+    ],
+    "globals": [
+      "performance",
+      "setTimeout"
     ]
   },
   "integrations/client/raw/bounds.mjs": {
@@ -93,21 +98,7 @@ export const captureImports = {
       "Buffer"
     ]
   },
-  "integrations/client/raw/local-source-open.mjs": {
-    "builtins": {
-      "fs": "constants",
-      "fs/promises": "lstat open",
-      "path": "isAbsolute normalize",
-      "async_hooks": "AsyncLocalStorage"
-    },
-    "process": [
-      "getuid",
-      "platform"
-    ],
-    "globals": [
-      "Boolean"
-    ]
-  },
+  "integrations/client/raw/local-source-open.mjs": {},
   "integrations/client/raw/message.mjs": {
     "builtins": {
       "crypto": "createHmac"
@@ -162,6 +153,32 @@ export const captureImports = {
       "Boolean"
     ]
   },
+  "integrations/codex/running-host-darwin.mjs": {
+    "builtins": {
+      "child_process": "execFile",
+      "fs/promises": "stat",
+      "path": "basename"
+    },
+    "globals": [
+      "Boolean"
+    ]
+  },
+  "integrations/codex/running-host-windows.mjs": {
+    "builtins": {
+      "child_process": "execFile",
+      "fs/promises": "stat",
+      "path": "win32"
+    },
+    "process": [
+      "env",
+      "pid"
+    ],
+    "globals": [
+      "BigInt",
+      "Boolean",
+      "Buffer"
+    ]
+  },
   "integrations/codex/schema-evidence.mjs": {
     "builtins": {
       "child_process": "spawn",
@@ -170,7 +187,9 @@ export const captureImports = {
       "path": "join resolve"
     },
     "process": [
-      "getuid"
+      "env",
+      "getuid",
+      "platform"
     ],
     "globals": [
       "Buffer",
@@ -186,7 +205,7 @@ export const captureImports = {
   "integrations/codex/source.mjs": {
     "builtins": {
       "fs": "constants",
-      "fs/promises": "open",
+      "fs/promises": "lstat open",
       "path": "isAbsolute normalize",
       "async_hooks": "AsyncLocalStorage"
     },
@@ -195,8 +214,15 @@ export const captureImports = {
       "platform"
     ],
     "globals": [
+      "Boolean",
       "Buffer"
     ]
+  },
+  "integrations/codex/unclear-runs.mjs": {
+    "builtins": {
+      "crypto": "createHash",
+      "path": "join"
+    }
   },
   "packaging/core-local/capture-binding.mjs": {
     "builtins": {

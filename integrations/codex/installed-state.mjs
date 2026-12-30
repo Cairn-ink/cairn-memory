@@ -1,12 +1,14 @@
 import { open, readdir, unlink } from 'node:fs/promises';
 import { readControlState } from '../client/control-state.mjs';
 import { hostedTargetId } from '../client/transport-hosted.mjs';
+import { accountFingerprint } from '../client/account.mjs';
+import { hostedPauseRecord } from '../client/hosted-pause.mjs';
 import { conforms } from '../client/hosted-contract.mjs';
 import { validateUsage } from '../client/runtime-usage.mjs';
 import { join, isAbsolute, dirname } from 'node:path';
 import { PARSER_REVISION } from './parser.mjs';
 import { stateLock } from '../client/state-lock.mjs';
-import { privateRemove, privateRead, privateWrite, checkedPath } from '../client/private-state.mjs';
+import { privateRemove, privateRead, privateWrite, privateList, checkedPath } from '../client/private-state.mjs';
 import { normalizeEndpoint } from '../client/config.mjs';
 import { validVersion } from './qualification.mjs';
 
@@ -35,6 +37,15 @@ export async function readCredential(path, endpoint) {
     /[\s\x00-\x1f\x7f]/u.test(value.token)) throw new Error('invalid_credential');
   return value.token;
 }
+// A pause on the website belongs to one account. Two accounts can use this computer.
+export const withAccount = async (config, token) =>
+  ({ ...config, hostedAccount: await accountFingerprint(config.endpoint, token) });
+// What the website said last to the account of this token, or undefined. Clients before
+// this one, and those that name no account, kept one record for each address.
+export async function lastPauseBytes(config, token) {
+  const read = own => privateRead(join(config.root,'hosted-pause',hostedPauseRecord(own)+'.json'),{missing:true});
+  return (token === undefined ? undefined : await read(await withAccount(config,token))) ?? read(config);
+}
 // Prompt-recall kill switch: owner-private prompt-recall.json beside the
 // installation. Absent means the A7-qualified default (on). {"version":1,
 // "enabled":false} turns injection off; unreadable, unsafe or malformed fails closed.
@@ -53,9 +64,40 @@ export const writeCredential = (path, endpoint, token) => privateWrite(join(dirn
 
 // Deliberately closed: do not inherit host tokens, proxy credentials, Node
 // preload/debug flags or plugin options into the launcher, worker or version CLI.
+// Windows needs a few more to start a program, to reach the network and to have a place for temporary files.
+export function windowsEnvironment(home) {
+  if (process.platform !== 'win32') return {};
+  return { USERPROFILE: home, ...Object.fromEntries(['SystemRoot','SystemDrive','TEMP','TMP','LOCALAPPDATA','APPDATA','PATHEXT'].filter(name => process.env[name]).map(name => [name, process.env[name]])) };
+}
 export function childEnvironment(home) {
-  return { HOME: home, PATH: process.env.PATH ?? '/usr/bin:/bin',
+  return { HOME: home, ...windowsEnvironment(home), PATH: process.env.PATH ?? '/usr/bin:/bin',
     ...(process.env.TMPDIR ? { TMPDIR: process.env.TMPDIR } : {}), LANG: 'C.UTF-8' };
+}
+
+// On Windows a program that the hook starts keeps the hook open, so the shell of the hook starts it after the hook
+// (packages/setup/lib/codex-runtime.mjs says why). What it gets waits in a file: positions and paths, never text of a conversation.
+const taskName = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}\.(?:worker|qualify)$/u;
+const taskPath = (configPath, id, task) => join(dirname(configPath), 'background', `${id}.${task}`);
+export const validTask = (id, task) => typeof id === 'string' && taskName.test(`${id}.${task}`);
+export const leaveTask = (configPath, id, task, content) => privateWrite(taskPath(configPath, id, task), content);
+export async function takeTask(configPath, id, task) {
+  const path = taskPath(configPath, id, task), content = await privateRead(path, { missing: true });
+  if (content === undefined) return undefined;
+  await privateRemove(path);
+  // One whose program never started. The next turn saves what it was for.
+  for (const name of await privateList(dirname(path), { missing: true }).catch(() => []) ?? []) {
+    if (!taskName.test(name)) continue;
+    const old = join(dirname(path), name), info = await checkedPath(old, { missing: true }).catch(() => undefined);
+    if (info && Date.now() - info.mtimeMs > 600000) await privateRemove(old).catch(() => {});
+  }
+  return content;
+}
+// The shell gives everything that Codex has. A background program gets what it would get from the hook.
+export function onlyEnvironment(wanted, cwd) {
+  const names = new Set(Object.keys(wanted).map(name => name.toUpperCase()));
+  for (const name of Object.keys(process.env)) if (!names.has(name.toUpperCase())) delete process.env[name];
+  Object.assign(process.env, wanted);
+  if (cwd) process.chdir(cwd);
 }
 export function clientOptions(config) {
   return { client: 'codex', home: config.home, root: config.root, usesClaude: config.usesClaude,
@@ -150,15 +192,15 @@ export async function captureStopNotice(configPath, config, input, qualification
     if (!config.enabled || signal?.aborted || input?.hook_event_name !== 'SessionStart' ||
         input.agent_id != null || input.agent_type != null) return '';
     const format = qualification.status === 'changed';
-    let missing = false;
+    let missing = false, token;
+    try { token = await readCredential(configPath, config.endpoint); } catch { missing = !format; }
     if (!format) {
-      try { await readCredential(configPath, config.endpoint); } catch { missing = true; }
       if (missing && qualification.status !== 'qualified') return '';
       if (!missing && await unreadCount(config.root, now()) < 3) return '';
     }
     if ((await readControlState(config.root)).paused) return '';
     const target = hostedTargetId(config);
-    const remoteBytes = await privateRead(join(config.root,'hosted-pause',target+'.json'), {missing:true});
+    const remoteBytes = await lastPauseBytes(config, token);
     if (remoteBytes !== undefined) {
       const remote = JSON.parse(remoteBytes);
       if (!conforms('pause-state',remote) || !remote.enforced || remote.paused) return '';

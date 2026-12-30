@@ -900,48 +900,26 @@ for (const change of ['abort and reprepare', 'missing receipt']) {
   });
 }
 
-for (const condition of ['Linux pending', 'macOS simulated']) {
-  test('prepared Codex handoff leaves first opt-in with ' + condition, linux, async t => {
-    const f = fixture(t, { both: true });
-    if (!f) return;
-    let preload;
-    if (condition === 'Linux pending') {
-      writeFileSync(join(f.parent, 'codex.json'), '{}');
-    } else {
-      // Stub only the capture module's platform checks. Keep the real Linux
-      // locking and cutover implementations, with qualified Codex evidence.
-      preload = join(f.parent, 'mac-capture.mjs');
-      writeFileSync(preload, `
-        import { registerHooks } from 'node:module';
-        registerHooks({ load(url, context, next) {
-          const module = next(url, context);
-          if (!url.endsWith('/lib/local-capture.mjs')) return module;
-          return { ...module, source: module.source.toString().replaceAll('process.platform', "'darwin'") };
-        } });
-        const { captureReady } = await import(${JSON.stringify(join(dirname(installer), '../lib/local-capture.mjs'))});
-        const { existsSync } = await import('node:fs');
-        const root = ${JSON.stringify(f.root)};
-        if (existsSync(root + '/capture/codex/installation.json') &&
-            await captureReady(root, [{ client: 'codex' }], {})) throw Error('unexpected automatic eligibility');`);
-    }
-    operator(f, [...setup, '--no-capture'], { preload });
-    const first = operator(f, enableCapture, { preload, code: 2 });
-    if (preload) assert.match(first, /Codex format qualification: qualified/u);
-    else assert.match(first, /Codex format qualification: pending/u);
-    const d = await current(f);
-    assert.ok(!d.migration);
-    for (const client of ['claude', 'codex']) {
-      assert.ok(d.clients[client]);
-      assert.equal(readJSON(join(f.root, 'capture', client, 'installation.json')).phase, 'prepared');
-    }
-    for (let i = 0; i < 2; i++) {
-      const output = operator(f, setup, { preload });
-      assert.match(output, /Local cutover verified/u);
-      assert.match(output, /local-cutover --confirm/u);
-      assert.equal((await installedCutoverState(f.root, await current(f))).state, 'verified');
-    }
-  });
-}
+test('prepared Codex handoff leaves first opt-in with Linux pending', linux, async t => {
+  const f = fixture(t, { both: true });
+  if (!f) return;
+  writeFileSync(join(f.parent, 'codex.json'), '{}');
+  operator(f, [...setup, '--no-capture']);
+  const first = operator(f, enableCapture, { code: 2 });
+  assert.match(first, /Codex format qualification: pending/u);
+  const d = await current(f);
+  assert.ok(!d.migration);
+  for (const client of ['claude', 'codex']) {
+    assert.ok(d.clients[client]);
+    assert.equal(readJSON(join(f.root, 'capture', client, 'installation.json')).phase, 'prepared');
+  }
+  for (let i = 0; i < 2; i++) {
+    const output = operator(f, setup);
+    assert.match(output, /Local cutover verified/u);
+    assert.match(output, /local-cutover --confirm/u);
+    assert.equal((await installedCutoverState(f.root, await current(f))).state, 'verified');
+  }
+});
 
 async function assertClaudeSaving(f) {
   await active(f);

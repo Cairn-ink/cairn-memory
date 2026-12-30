@@ -50,9 +50,9 @@ npx @cairn-ink/memory setup
 | --- | --- | --- |
 | 帳號 | 不需要 | 需要 [cairn.ink](https://cairn.ink) 帳號，用瀏覽器登入一次 |
 | 記憶放在哪 | 這台電腦上的 SQLite 資料庫 | cairn.ink |
-| 自動保存什麼 | 你和 Claude Code、Codex 的對話，以明文保存（Linux 和 WSL；macOS 目前只有 Claude Code） | 你的對話，由 cairn.ink 整理成記憶（Codex 目前只有 Linux 和 WSL） |
+| 自動保存什麼 | 你和 Claude Code、Codex 的對話，以明文保存（Linux、WSL 和 macOS） | 你的對話，由 cairn.ink 整理成記憶 |
 | 存一筆記憶 | 你開口，agent 才存 | 自動，也可以請 agent 存 |
-| 怎麼找回來 | 你問，agent 才去查 | 每次提問自動帶入相關記憶（Codex 目前只有 Linux 和 WSL） |
+| 怎麼找回來 | 你問，agent 才去查 | 每次提問自動帶入相關記憶 |
 | 換一台電腦 | 不會同步 | 登入後是同一份記憶 |
 | 費用 | 免費 | 見[方案與價格](https://cairn.ink/zh-Hant/pricing) |
 
@@ -84,8 +84,8 @@ Codex 還要到 `/hooks` 允許 Cairn 的設定。一台電腦一次只能用一
 
 如果 agent 沒有去用記憶工具，直接點名：「用 cairn-local 的記憶工具」。
 
-本機模式也會在你工作時把對話存下來，之後可以直接問（Linux、WSL，以及 macOS 上的
-Claude Code；見[目前狀態](#目前狀態)）：
+本機模式也會在你工作時把對話存下來，之後可以直接問（Linux、WSL 和 macOS；
+見[目前狀態](#目前狀態)）：
 
 ```text
 上週我們對資料庫搬遷做了什麼決定？
@@ -114,7 +114,7 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
 
 | 層 | 放什麼 | 本機模式 | 雲端模式 |
 | --- | --- | --- | --- |
-| **對話** | 講過的內容，以可搜尋的文字保存 | 自動存在你的電腦上（Linux 和 WSL；macOS 上的 Claude Code） | 送到 cairn.ink |
+| **對話** | 講過的內容，以可搜尋的文字保存 | 自動存在你的電腦上（Linux、WSL 和 macOS） | 送到 cairn.ink |
 | **記憶** | 值得留下的偏好、決定和事實，每筆都附 Source Receipt | 你或 agent 開口才存 | 從對話自動整理出來，也可以開口存 |
 | **卡片** | 用你存下的內容做成、可以搜尋的頁面 | 新版的本機引擎會在你的電腦上用選出的已保存訊息建立卡片 | 把相關記憶整理成主題頁，連成你在 cairn.ink 上瀏覽的地圖 |
 
@@ -134,11 +134,16 @@ Cairn.ink Memory 把 agent 學到的東西分成三層存放，就像一座石�
   `/cairn-memory:pause` 和 `/cairn-memory:resume`。暫停期間的內容事後不會補存。
 - **兩個工具。** 第一次一起設定只要用瀏覽器登入一次。先裝 Claude Code、後加
   Codex，需要用同一個帳號再登入一次。
-- **Codex。** 自動記憶目前只支援 Linux 和 WSL。Codex 換了新版本，Cairn 會自己
+- **Codex。** 自動記憶支援 Linux、WSL、macOS 和 Windows。Codex 換了新版本，Cairn 會自己
   檢查，檢查的時候照常保存。如果 Codex 改掉了 Cairn 要讀的東西，就先停止保存，
   並在 Codex 裡提醒你更新 Cairn。`npx @cairn-ink/memory status` 會顯示目前的狀況。
-  在 macOS 上只支援記憶工具，不會自動保存，也不會自動帶入記憶。`codex exec`
+  ChatGPT 桌面 App 裡的 Codex 還不支援。如果你在支援之前就在 Mac 或 Windows 上設定過
+  Codex，請再執行一次 setup，它會先問過你，才打開自動記憶。`codex exec`
   這類自動執行的工作預設不會保存，要另外開啟。
+- **在 Windows 上，** Cairn 放在你電腦裡的東西靠你個人資料夾本來的權限保護，Codex 的
+  資料夾也要在裡面。Claude Code 和 Codex 用同一個帳號，但專案裡的記憶各記各的，
+  暫停也要分開按。
+  每次提問，Codex 會多等不到一秒；每次回答完，多等大約一秒。
 
 在工作對話上開啟之前，請先讀
 [雲端會送出什麼、怎麼控制](https://cairn.ink/zh-Hant/memory/privacy)。
@@ -153,8 +158,8 @@ Codex 的規則，以及外掛的隱私約定。
   `data/memory.sqlite`，明文搜尋索引放在旁邊的 `memory.sqlite.raw-search`。
   不會傳任何東西給 Cairn，也不需要 Cairn 帳號。
   安裝時會從 npm 下載引擎需要的套件。
-- **已保存的對話。** 在 Linux 和 WSL 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
-  這個資料庫，上限 200 MB。在 macOS 上會存 Claude Code 的對話。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
+- **已保存的對話。** 在 Linux、WSL 和 macOS 上，本機模式會自動把你和 Claude Code、Codex 的對話文字存進
+  這個資料庫。資料庫沒有大小上限；有些安裝還在用的舊版引擎，存到 200 MB 就會停止保存。保存對話本身不需要帳號、不需要金鑰，也不呼叫模型。沒有待完成的升級時，可用
   `npx @cairn-ink/memory setup --local --no-capture` 或
   `npx @cairn-ink/memory config --local-capture off` 關閉。升級後也可用這兩個指令。
   不加 `--client` 就會關閉兩個工具的對話儲存，之後才加入的工具也適用。
@@ -291,9 +296,10 @@ Codex 的規則，以及外掛的隱私約定。
   可能不在裡面，所以查不到不代表沒存到。大約 50,000 則以上的歷史可能永遠建不完。
 - **本機模式要你開口才會回想。** 本機模式不會自己把記憶帶進提問，你問了，
   agent 才去查。
-- **平台。** 自動保存在 Linux、WSL 上執行；macOS 從安裝器 0.6.7 起支援 Claude Code。
-  Codex 在 macOS 還不支援自動保存，但記憶工具可以用；若只要設定 Claude Code，請執行
-  `npx @cairn-ink/memory setup --local --client claude`。Windows 原生環境下 `setup --local` 會拒絕執行，請用 WSL，或照
+- **平台。** 自動保存在 Linux、WSL、macOS 上執行，Claude Code 和 Codex 都有。
+  ChatGPT 桌面 App 裡的 Codex 還不支援。在 macOS 上，分不清楚 Codex 是你開的還是
+  程式自動開的，那段對話就不存；`npx @cairn-ink/memory status` 會說有幾段。
+  Windows 原生環境下 `setup --local` 會拒絕執行，請用雲端模式、WSL，或照
   [PowerShell 原始碼安裝指南（英文）](docs/windows-install.md)操作。
 - **macOS 上用 Homebrew 裝的 Node。** 安裝時會記下 Node 帶版本號的路徑，所以
   `brew upgrade` 更新 Node 之後請重新執行 setup。

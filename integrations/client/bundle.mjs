@@ -12,6 +12,7 @@ export const DEFERRED_CLIENT_MODULES = Object.freeze([
   'common-profile.mjs',
 ]);
 export const CLIENT_MODULES = Object.freeze({
+  'account.mjs': 'account.mjs',
   'automatic-policy.mjs': 'automatic-policy.mjs',
   'hosted-pause.mjs': 'hosted-pause.mjs',
   'runtime-usage.mjs': 'runtime-usage.mjs',
@@ -21,6 +22,7 @@ export const CLIENT_MODULES = Object.freeze({
   'hosted-contract.mjs': 'hosted-contract.mjs',
   'hosted-schemas.mjs': 'hosted-schemas.mjs',
   'config.mjs': 'config.mjs',
+  'context-read.mjs': 'context-read.mjs',
   'control-state.mjs': 'control-state.mjs',
   'file-lock.mjs': 'file-lock.mjs',
   'identity.mjs': 'identity.mjs',

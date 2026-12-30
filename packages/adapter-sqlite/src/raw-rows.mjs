@@ -80,6 +80,14 @@ export function* rawRowsNewestFirst(db, scope, after) {
   }
 }
 
+/** Whether any of the scopes of one owner holds a saved message. Reads no text.
+ * @param {Connection} db @param {readonly Scope[]} scopes */
+export function hasRawRows(db, scopes) {
+  const keys = scopes.map(scopeKey);
+  return db.prepare(`SELECT 1 FROM cairn_raw_messages WHERE owner_id = ? AND namespace_key IN (${keys.map(() => "?").join()}) LIMIT 1`)
+    .get(keys[0][0], ...keys.map(([, namespace]) => namespace)) !== undefined;
+}
+
 /** @param {Connection} db @param {Scope} scope @param {Session} session */
 export function rawWriter(db, scope, session) {
   const stmt = db.prepare(`INSERT INTO cairn_raw_messages

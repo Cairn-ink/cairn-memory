@@ -76,7 +76,7 @@ function hook(client, event, entry, node = process.execPath) {
     ...(event === 'UserPromptSubmit' ? {} : {
       matcher: '^mcp__cairn_handoff__handoff_' + (post ? 'send$' : ''),
     }),
-    hooks: [{ type: 'command', command, timeout: post ? 120 : 4, ...(post && { async: true }) }],
+    hooks: [{ type: 'command', command, timeout: post ? (client === 'codex' ? 420 : 120) : 4, ...(post && { async: true }) }],
   };
 }
 
@@ -93,10 +93,30 @@ function hooks(text, client, entry, previous) {
     const current = hook(client, event, entry);
     const commands = [current.hooks[0].command];
     if (previous) commands.push(hook(client, event, previous.entry, previous.node).hooks[0].command);
-    value.hooks[event] = groups.map(group => ({
-      ...group, hooks: group.hooks.filter(item => !commands.includes(item?.command)),
-    })).filter(group => group.hooks.length);
-    value.hooks[event].push(current);
+    // Codex remembers approvals by position and content. Upgrade the first
+    // matching command in place, and remove only duplicates we own.
+    let placed = false;
+    const next = [];
+    for (const group of groups) {
+      const items = [];
+      for (const item of group.hooks) {
+        if (!commands.includes(item?.command)) {
+          items.push(item);
+        } else if (!placed) {
+          placed = true;
+          if (group.matcher === current.matcher) {
+            items.push(current.hooks[0]);
+          } else {
+            // Restore our matcher without applying it to another hook.
+            if (items.length) next.push({ ...group, hooks: items.splice(0) });
+            next.push(current);
+          }
+        }
+      }
+      if (items.length || !group.hooks.length) next.push({ ...group, hooks: items });
+    }
+    if (!placed) next.push(current);
+    value.hooks[event] = next;
   }
   return JSON.stringify(value, null, 2) + '\n';
 }
@@ -227,7 +247,12 @@ export async function showHandoffStatus({ env, clients, write, t, home = homedir
     try {
       const [mcp] = paths(home, env, client);
       const text = await read(mcp);
-      if (!text?.includes(name)) continue;
+      if (!text?.includes(name)) {
+        // A valid grant can outlive the app profile that used it. Keep
+        // memory-only installs quiet and never re-register on a status check.
+        if (saved(client)) write(t('handoff_missing', { client: display(client) }));
+        continue;
+      }
       const runtime = await bundle(root);
       const steps = await plan(home, env, client, root, runtime.entry);
       const exact = steps.every(unchanged);

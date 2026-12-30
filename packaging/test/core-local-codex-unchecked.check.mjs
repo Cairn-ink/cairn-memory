@@ -9,6 +9,7 @@ import test from 'node:test';
 import { initLocalRawStore } from '../../integrations/client/raw/local-setup-init.mjs';
 import { createLocalRawSetup, setupLocalRaw } from '../../integrations/client/raw/local-setup.mjs';
 import * as shared from '../../integrations/codex/qualification.mjs';
+import { clearPositions } from '../../packages/setup/lib/local-capture.mjs';
 import { runLocalCutover } from '../../packages/setup/lib/local-cutover.mjs';
 import { installerFixture } from '../../packages/setup/test/daemon-installer-fixture.mjs';
 import { createTestWorkspace } from '../../tools/testing/workspace.mjs';
@@ -347,6 +348,25 @@ test('unchecked local capture', linux, async t => {
       assert.equal(f.saved().includes(id), !refused);
     });
   }
+
+  await t.test('turning saving off and on does not lift a refusal', async () => {
+    const refuse = { ephemeral: true }, chats = {};
+    for (const id of ['refused first', 'refused later', 'never refused']) {
+      const m = chats[id] = f.conversation(id.replace(' ', '-'));
+      await m.hook('SessionStart', { source: 'startup', ...(id === 'refused first' && refuse) });
+      m.say(id + ' before');
+      await m.hook('Stop', id === 'refused later' ? refuse : {});
+    }
+    await clearPositions(join(f.directory, '../state'));
+    for (const [id, m] of Object.entries(chats)) {
+      const outcome = await m.hook('UserPromptSubmit');
+      assert.equal(outcome.reason, id === 'never refused' ? undefined : 'capture_refused');
+      m.say(id + ' after');
+      await m.hook('Stop');
+    }
+    assert.deepEqual(f.saved().filter(text => text.includes(' refused ') || text.startsWith('refused ')),
+      ['never refused before', 'never refused after']);
+  });
 
   for (const [field, change] of [
     ['record', row => { row.type = 'future'; }],

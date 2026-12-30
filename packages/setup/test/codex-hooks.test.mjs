@@ -696,13 +696,15 @@ test('CX-5 pause, generation change or cancellation during the final kill-switch
   assert.equal(f.requests.length,before);
 });
 
-test('CX-5 remote generation change between recall fetch and injection withholds context',async t=>{
+test('CX-5 a pause on the website during the search: this prompt gets its memories, the next one sends nothing',async t=>{
   const f=await memoryRuntime(t);
   f.recall({memories:[{id:'12345678-1234-4234-8234-123456789abc',content:'Prefer diagrams.',kind:'preference',
     scope:'personal',projectId:null,origin:'explicit',confidence:1,createdAt:'2026-10-01T00:00:00Z',updatedAt:'2026-10-01T00:00:00Z',
     receipts:[{client:'claude-code',sessionId:'s',eventId:'e',role:'user',excerpt:'I prefer diagrams.',createdAt:'2026-10-01T00:00:00Z'}]}]});
-  f.delay(async route=>{if(route.endsWith('/recall'))f.pause({paused:false,generation:1,enforced:true});});
-  assert.equal(await f.invoke('UserPromptSubmit',{prompt:'Preferences?',transcript_path:f.path}),'');
+  f.delay(async route=>{if(route.endsWith('/recall'))f.pause({paused:true,generation:1,enforced:true});});
+  assert.match(await f.invoke('UserPromptSubmit',{prompt:'Preferences?',transcript_path:f.path}),/Prefer diagrams\./);
+  assert.equal(f.requests.filter(r=>r.route.endsWith('/recall')).length,1);
+  assert.equal(await f.invoke('UserPromptSubmit',{prompt:'And now?',transcript_path:f.path}),'');
   assert.equal(f.requests.filter(r=>r.route.endsWith('/recall')).length,1);
   f.pause({paused:false,generation:0,enforced:true});
   await assert.rejects(f.invoke('SessionStart'),/pause_unavailable/);
