@@ -2,17 +2,29 @@
 
 Hosted memory tools for OpenClaw, using a memory-only Cairn token. Requires **OpenClaw 2026.12.7 or later** with the **Knowledge** memory provider. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. This version supports only a **Gateway with no messaging channel**. Use only the local CLI, terminal chat and Control UI on loopback. Start the Gateway before running setup in an interactive terminal.
 
-Run these in order. The first command selects Knowledge; neither the install nor setup does that for you.
+**If you run your models through `llmman`, stop here and do not install this version.** Version 0.1.0 does not recognize OpenClaw's bundled `llmman` model provider, and setup stops with `S1` while it is enabled. Wait for a version of this plugin that supports it.
+
+First check the [Local Gateway requirements](#local-gateway-requirements), including `gateway.bind`, and create a memory-only token as described in [Setup](#setup).
+
+Select Knowledge as the memory provider. Neither the install nor setup does this for you:
 
 ```sh
 openclaw config set plugins.slots.memory knowledge
+```
+
+On OpenClaw 2026.12.7 and 2026.12.8, skip this step, because they do not include `llmman`. Later releases, tested up to 2026.12.25, include it and turn it on. If you do not use it, turn it off:
+
+```sh
 openclaw plugins disable llmman
+```
+
+Install the plugin:
+
+```sh
 openclaw plugins install clawhub:@cairn-ink/openclaw-memory
 ```
 
-The second command is for OpenClaw 2026.12.9 and later. Those releases include `llmman`, a model provider that is on by default. Version 0.1.0 of this plugin does not recognize it, and setup stops with `S1`. Skip the command on OpenClaw 2026.12.7 and 2026.12.8, which do not include it. **If you run your models through llmman, do not disable it. Wait for the next version of this plugin.**
-
-The install asks you to confirm twice. Then start the Gateway, or restart it if it is already running, and run:
+The install asks you to confirm twice. Start the Gateway, or restart it if it is already running, then run setup:
 
 ```sh
 openclaw cairn setup
