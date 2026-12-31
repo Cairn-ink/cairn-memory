@@ -24,7 +24,9 @@ openclaw cairn setup
 
 When setup finishes, restart the Gateway once more and start a new session.
 
-If setup stops with `S1`, it lists the plugins it does not recognize. A newer OpenClaw release can add one that is on by default. If you do not use it, run `openclaw plugins disable <id>`, restart the Gateway and run setup again. If you do use it, wait for a version of this plugin that recognizes it. Version 0.1.0 stops this way when OpenClaw's bundled `llmman` is enabled, as it is by default in OpenClaw 2026.12.9 and 2026.12.25. Update the plugin.
+If setup stops with `S1`, it names any plugins it refused. A newer OpenClaw release can bring one that is on by default. If a named plugin came with OpenClaw and you do not use it, run `openclaw plugins disable <id>`, restart the Gateway and run setup again. If you do use it, wait for a version of this plugin that recognizes it. Remove a named plugin that you installed yourself. If no plugin is named, check the requirements below.
+
+Version 0.1.0 of this plugin refuses OpenClaw's bundled `llmman` without naming it. Update the plugin, restart the Gateway and run setup again.
 
 **Before anyone else can message this agent, revoke the Cairn token.** In OpenClaw, anyone who
 can send the agent a message can make it use its tools. A person you approve for direct

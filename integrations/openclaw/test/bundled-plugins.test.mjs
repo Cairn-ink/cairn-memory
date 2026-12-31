@@ -53,6 +53,30 @@ test("unprintable or long ids are not repeated, and the list is short", async (t
   assert.deepEqual(named(many.lines), ["new-0, new-1, new-2, new-3, new-4 and others"]);
 });
 
+test("each row is judged once: a row that changes when read again stays refused", async (t) => {
+  let enabledReads = 0, idReads = 0;
+  const changing = { id: "future", installed: true, origin: "bundled", get enabled() { return ++enabledReads === 1; } };
+  const run = await setup(t, changing);
+  assert.deepEqual([run.ok, run.writes, run.requests, run.answers.length, enabledReads], [false, 0, 0, 3, 1]);
+  assert.deepEqual(named(run.lines), ["future"]);
+  const renamed = { installed: true, enabled: true, origin: "bundled", get id() { return ++idReads === 1 ? "future" : "openai"; } };
+  const again = await setup(t, renamed);
+  assert.deepEqual([again.ok, again.writes, named(again.lines), idReads], [false, 0, ["future"], 1]);
+  const first = { ...llmman, id: "earlier" };
+  const later = { ...llmman, get enabled() { first.enabled = false; return true; } };
+  assert.equal((await setup(t, first, later)).ok, false);
+});
+
+test("a refusal for another reason does not repeat names from before", async (t) => {
+  const cloud = await fakeCloud(t), lines = [];
+  assert.deepEqual(named((await setup(t, { ...llmman, id: "future" })).lines), ["future"]);
+  const api = { runtime: { channel, state: { resolveStateDir: () => tmpdir() }, config: { current: () => onboard() } } };
+  assert.equal(await runSetup(api, { io: { ask: async () => "", print: (line) => lines.push(line) },
+    callGateway: async () => { throw new Error("unreachable"); } }), false);
+  assert.ok(lines.some((line) => line.startsWith("- S1:")));
+  assert.deepEqual([named(lines), cloud.requests.length], [[], 0]);
+});
+
 test("the version sent to Cairn is the package version", async () => {
   const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
   const source = await readFile(new URL("../src/hosted.mjs", import.meta.url), "utf8");

@@ -10,10 +10,12 @@ import { listDirectoryTreeStrictSync, readRegularFileSync, statRegularFileSync }
 import { allowedPlugins, channelIds, channelVariable } from "./catalog.mjs";
 
 // Ids of the plugins the running Gateway reported and setup refused. Nothing else from a report is ever shown.
+// Reading the advice takes them, so a later refusal for another reason does not repeat them.
 let unrecognized = [];
 export const advice = {
   get S1() {
     const names = unrecognized.slice(0, 5).join(", ") + (unrecognized.length > 5 ? " and others" : "");
+    unrecognized = [];
     return "remove channel accounts and unrecognised plugins, start the Gateway, then run setup again" +
       (names ? ` (not recognised: ${names})` : "");
   },
@@ -312,16 +314,22 @@ async function authorize(api, inspection, run, refuse) {
   } finally { permits.delete(permit); }
 }
 
-function livePlugin(plugin, index, plugins) {
-  if (index === 0) {
-    unrecognized = [];
-    unrecognized = plugins.filter((row) => !acceptedPlugin(row))
-      .map(({ id }) => typeof id === "string" && /^[a-z0-9@][a-z0-9@/_.-]{0,63}$/i.test(id) ? id : "?");
+// Called through every(): the first call judges all rows, each exactly once, so a refusal can name them all.
+function livePlugin(_, index, plugins) {
+  if (index > 0) return true;
+  unrecognized = [];
+  const refused = [];
+  for (const plugin of plugins) {
+    const { id } = record(plugin);
+    if (!acceptedPlugin(plugin, id)) {
+      refused.push(typeof id === "string" && /^[a-z0-9@][a-z0-9@/_.-]{0,63}$/i.test(id) ? id : "?");
+    }
   }
-  return acceptedPlugin(plugin);
+  unrecognized = refused;
+  return refused.length === 0;
 }
-function acceptedPlugin(plugin) {
-  const { id, installed, enabled, origin } = record(plugin);
+function acceptedPlugin(plugin, id) {
+  const { installed, enabled, origin } = plugin;
   if (typeof id !== "string" || typeof installed !== "boolean" ||
       typeof enabled !== "boolean" || typeof origin !== "string") return false;
   if (!installed) return true;
