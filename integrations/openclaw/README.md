@@ -2,10 +2,29 @@
 
 Hosted memory tools for OpenClaw, using a memory-only Cairn token. Requires **OpenClaw 2026.12.7 or later** with the **Knowledge** memory provider. OpenClaw itself requires Node `>=24.16.0 <25` or `>=26.1.0`. This version supports only a **Gateway with no messaging channel**. Use only the local CLI, terminal chat and Control UI on loopback. Start the Gateway before running setup in an interactive terminal.
 
+First check the [Local Gateway requirements](#local-gateway-requirements), including `gateway.bind`, and create a memory-only token as described in [Setup](#setup).
+
+Select Knowledge as the memory provider. Neither the install nor setup does this for you:
+
+```sh
+openclaw config set plugins.slots.memory knowledge
+```
+
+Install the plugin:
+
 ```sh
 openclaw plugins install clawhub:@cairn-ink/openclaw-memory
+```
+
+The install asks you to confirm twice. Start the Gateway, or restart it if it is already running, then run setup:
+
+```sh
 openclaw cairn setup
 ```
+
+When setup finishes, restart the Gateway once more and start a new session.
+
+If setup stops with `S1`, it lists the plugins it does not recognize. A newer OpenClaw release can add one that is on by default. If you do not use it, run `openclaw plugins disable <id>`, restart the Gateway and run setup again. If you do use it, wait for a version of this plugin that recognizes it. Version 0.1.0 stops this way when OpenClaw's bundled `llmman` is enabled, as it is by default in OpenClaw 2026.12.9 and 2026.12.25. Update the plugin.
 
 **Before anyone else can message this agent, revoke the Cairn token.** In OpenClaw, anyone who
 can send the agent a message can make it use its tools. A person you approve for direct

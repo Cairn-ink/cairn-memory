@@ -19,7 +19,7 @@ export async function requestJson({ permit, endpoint, token, path, body, signal,
   signal?.throwIfAborted();
   const options = { method: body === undefined ? "GET" : "POST", redirect: "error", signal,
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", Accept: path === "/api/mcp" ? "application/json, text/event-stream" : "application/json",
-      "User-Agent": "cairn-openclaw/0.1.0", ...(path === "/api/mcp" ? { "MCP-Protocol-Version": MCP_PROTOCOL } : {}) },
+      "User-Agent": "cairn-openclaw/0.1.1", ...(path === "/api/mcp" ? { "MCP-Protocol-Version": MCP_PROTOCOL } : {}) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }) };
   await refreshPermit(permit);
   assertCurrent();
@@ -92,7 +92,7 @@ export function createHostedClient({ permit, endpoint, token, recallTimeoutMs = 
             return object(value.result) ? { value: value.result } : { error: failure("cairn_transport_failed", true) };
           };
           const initialized = await rpc("initialize", { protocolVersion: MCP_PROTOCOL, capabilities: {},
-            clientInfo: { name: "cairn-openclaw", version: "0.1.0" } });
+            clientInfo: { name: "cairn-openclaw", version: "0.1.1" } });
           if (initialized.error) return initialized.error;
           if (initialized.value.protocolVersion !== MCP_PROTOCOL) return failure("cairn_protocol_mismatch");
           const remember = name === "cairn_remember_memory";

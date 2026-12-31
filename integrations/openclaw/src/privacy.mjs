@@ -9,8 +9,14 @@ import { resolveConfigDir } from "openclaw/plugin-sdk/text-utility-runtime";
 import { listDirectoryTreeStrictSync, readRegularFileSync, statRegularFileSync } from "openclaw/plugin-sdk/file-access-runtime";
 import { allowedPlugins, channelIds, channelVariable } from "./catalog.mjs";
 
+// Ids of the plugins the running Gateway reported and setup refused. Nothing else from a report is ever shown.
+let unrecognized = [];
 export const advice = {
-  S1: "remove channel accounts and unrecognised plugins, start the Gateway, then run setup again",
+  get S1() {
+    const names = unrecognized.slice(0, 5).join(", ") + (unrecognized.length > 5 ? " and others" : "");
+    return "remove channel accounts and unrecognised plugins, start the Gateway, then run setup again" +
+      (names ? ` (not recognised: ${names})` : "");
+  },
   N1: 'set plugins.slots.memory to "knowledge" (OpenClaw 2026.12.7 or later)',
   N2: "remove channels and commands.ownerAllowFrom",
   N3: "remove all channel pairing approvals and check pairing store access",
@@ -306,7 +312,15 @@ async function authorize(api, inspection, run, refuse) {
   } finally { permits.delete(permit); }
 }
 
-function livePlugin(plugin) {
+function livePlugin(plugin, index, plugins) {
+  if (index === 0) {
+    unrecognized = [];
+    unrecognized = plugins.filter((row) => !acceptedPlugin(row))
+      .map(({ id }) => typeof id === "string" && /^[a-z0-9@][a-z0-9@/_.-]{0,63}$/i.test(id) ? id : "?");
+  }
+  return acceptedPlugin(plugin);
+}
+function acceptedPlugin(plugin) {
   const { id, installed, enabled, origin } = record(plugin);
   if (typeof id !== "string" || typeof installed !== "boolean" ||
       typeof enabled !== "boolean" || typeof origin !== "string") return false;
