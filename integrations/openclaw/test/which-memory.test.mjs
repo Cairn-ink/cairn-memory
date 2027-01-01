@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import plugin from "../src/index.mjs";
-import { createHostedClient } from "../src/hosted.mjs";
+import { context, createHostedClient } from "./private-host.mjs";
 import { FORGOTTEN_NOTE, promptGuidance, toolSchemas } from "../src/tools.mjs";
-import { context, fakeCloud, ID, TOKEN } from "./cloud.mjs";
+import { fakeCloud, ID, TOKEN } from "./cloud.mjs";
 
 const description = (name) => toolSchemas.find((schema) => schema.name === name).description;
 const forget = "cairn_forget_memory";
