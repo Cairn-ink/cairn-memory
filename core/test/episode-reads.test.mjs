@@ -135,7 +135,7 @@ test('E3/E7/E9 reads never invoke generation, forgotten episode digests disappea
   assert.ok(Buffer.byteLength(JSON.stringify({ok:true,value:detail}))<=65536);
   ok(core.forgetEpisode({namespace:ns,episodeId:r.episodeId,expectedRevision:detail.episode.revision}));
   assert.equal(core.getEpisode({namespace:ns,episodeId:r.episodeId}).error.code,'episode_not_found');
-  assert.equal(ok(core.listEpisodes({...input,timeBasis:'receipt',since:'2026-01-01T00:00:00.000Z',until:'2027-01-01T00:00:00.000Z'})).items.length,0);
+  assert.equal(ok(core.listEpisodes({...input,timeBasis:'receipt',since:'2026-08-31T00:00:00.000Z',until:'2027-09-01T00:00:00.000Z'})).items.length,0);
 });
 
 test('E9 whole-record envelope budgeting includes cursor and rejects an oversized first item',()=>{

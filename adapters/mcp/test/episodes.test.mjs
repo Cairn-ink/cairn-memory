@@ -69,8 +69,8 @@ test('UTC half-open ranges accept exactly 366 days and reject noncanonical, reve
   for (const name of ['list_session_episodes', 'list_memories_by_time']) {
     ok(await call(h, name, { since: '2024-01-01T00:00:00.000Z', until: '2025-01-01T00:00:00.000Z', limit: 50 }));
     for (const args of [{ ...range, until: range.since }, { ...range, since: range.until },
-      { ...range, until: '2027-01-03T00:00:00.000Z' }, { ...range, since: '2026-02-30T00:00:00.000Z' }]) fails(await call(h, name, args), 'invalid_input');
-    for (const args of [{ ...range, since: '2026-01-01T00:00:00+00:00' }, { ...range, limit: 0 }, { ...range, limit: 51 },
+      { ...range, until: '2027-09-03T00:00:00.000Z' }, { ...range, since: '2027-02-30T00:00:00.000Z' }]) fails(await call(h, name, args), 'invalid_input');
+    for (const args of [{ ...range, since: '2027-01-01T00:00:00+00:00' }, { ...range, limit: 0 }, { ...range, limit: 51 },
       { ...range, cursor: 'x'.repeat(8193) }]) await invalid(h, name, args);
   }
   await invalid(h, 'list_session_episodes', { ...range, states: ['active'] });

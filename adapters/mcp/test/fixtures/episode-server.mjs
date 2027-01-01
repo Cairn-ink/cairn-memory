@@ -12,7 +12,7 @@ import { createTestWorkspace } from '../../../../tools/testing/workspace.mjs';
 import { createCairnServer } from '../../server.mjs';
 
 export const namespace = { ownerId: 'synthetic-se5', scope: 'project', projectId: 'synthetic-project' };
-export const range = { since: '2026-01-01T00:00:00.000Z', until: '2027-01-01T00:00:00.000Z' };
+export const range = { since: '2026-08-31T00:00:00.000Z', until: '2027-09-01T00:00:00.000Z' };
 export const ok = result => { assert.equal(result.ok, true, JSON.stringify(result)); return result.value; };
 export const fails = (result, code) => { assert.equal(result.ok, false, JSON.stringify(result)); assert.equal(result.error.code, code); };
 const workspaces = new Map();
