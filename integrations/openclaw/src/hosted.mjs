@@ -1,6 +1,6 @@
 import { refreshPermit, requirePermit } from "./privacy.mjs";
 import { endpointOrigin, validToken } from "./config.mjs";
-import { formatMemories, toolArguments } from "./tools.mjs";
+import { FORGOTTEN_NOTE, formatMemories, toolArguments } from "./tools.mjs";
 export const MCP_PROTOCOL = "2025-06-18";
 export const BODY_CAP = 1024 * 1024;
 export const failure = (code, retryable = false) => ({ ok: false, error: { code, retryable } });
@@ -121,6 +121,8 @@ export function createHostedClient({ permit, endpoint, token, recallTimeoutMs = 
             result = success({ text: scrub((value.content ?? []).filter((x) => x?.type === "text" &&
               typeof x.text === "string").map((x) => x.text).join("\n").slice(0, 8000), token) });
           }
+          // Outside `value`: this sentence is ours, not server data.
+          if (name === "cairn_forget_memory" && structured?.forgotten === true) result.note = FORGOTTEN_NOTE;
         }
         assertCurrent();
         signal.throwIfAborted();
