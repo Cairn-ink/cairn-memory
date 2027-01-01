@@ -32,6 +32,10 @@ openclaw cairn setup
 
 When setup finishes, restart the Gateway once more and start a new session.
 
+After you ask the agent to save something to Cairn, open [cairn.ink](https://cairn.ink) and check that the note is there.
+
+OpenClaw also has its own built-in memory. It is separate from Cairn and is kept on your own computer. Forgetting a note in Cairn does not remove anything from OpenClaw's own memory. To remove it there too, ask the agent to do that.
+
 **Before anyone else can message this agent, revoke the Cairn token.** In OpenClaw, anyone who
 can send the agent a message can make it use its tools. A person you approve for direct
 messages, or a member of a group you open to the agent, can make it read your Cairn token from
