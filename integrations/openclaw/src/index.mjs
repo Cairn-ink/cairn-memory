@@ -16,9 +16,10 @@ export default definePluginEntry({
         if (factoryFailures(api, context).length) return null;
         return { ...schema, workspaceAccess: false,
           async execute(_toolCallId, params, signal) {
-            let details;
+            let details, unsure = false;
             try {
-              const refuse = () => failure("cairn_agent_not_private");
+              // Once a save may have reached Cairn, a refusal must not read as "not saved".
+              const refuse = () => unsure ? failure("cairn_transport_failed", true) : failure("cairn_agent_not_private");
               details = await withToolPermit(api, context, async (permit, current) => {
                 const config = current.plugins?.entries?.[PLUGIN_ID]?.config;
                 const client = createHostedClient({ permit, endpoint: config?.endpoint ?? DEFAULT_ENDPOINT, token: config?.token });
@@ -27,6 +28,8 @@ export default definePluginEntry({
                   permit, endpoint: config?.endpoint ?? DEFAULT_ENDPOINT,
                   root: join(api.runtime.state.resolveStateDir(), "plugins", PLUGIN_ID),
                 }, config?.token, context, signal, call) : await call();
+                unsure = schema.name === "cairn_remember_memory" &&
+                  (result.ok || ["cairn_transport_failed", "cairn_tool_failed", "cairn_unavailable"].includes(result.error.code));
                 if ((await runtimeFailures(api, context)).length) return refuse();
                 if (result.ok) {
                   context.assertInvocationCurrent();

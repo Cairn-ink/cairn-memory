@@ -10,10 +10,11 @@ export const toolSchemas = [
     parameters: schema({ query: { type: "string", minLength: 1, maxLength: 4000 },
       limit: { type: "integer", minimum: 1, maximum: 12, default: 6 } }, ["query"]) },
   { name: "cairn_remember_memory", label: "Remember Cairn memory",
-    description: "Save a note to Cairn, the user's own memory service. Use this tool whenever the user says Cairn. " +
+    description: "Save a note to Cairn, the user's own memory service. Use this tool whenever the user says Cairn and asks to save or remember something. " +
       "Other memory tools, such as knowledge_remember, do not save to Cairn. " +
       "Say that something was saved to Cairn only after this tool returned success in this turn. " +
       "If it failed or was not called, say that it was not saved to Cairn. " +
+      "For cairn_transport_failed, cairn_tool_failed or cairn_unavailable, say instead that you do not know whether it was saved. " +
       "Save only what the user explicitly asked to remember. Previously forgotten notes cannot be saved again. " +
       "A note is at most 300 characters. Save longer text as several notes that each make sense alone.",
     parameters: schema({ content: { type: "string", minLength: 4 },
@@ -28,7 +29,8 @@ export const promptGuidance = "## Cairn\n" +
   "Cairn is the user's own memory service, separate from OpenClaw's own memory. " +
   "When the user says Cairn, use the cairn_* tools. Other memory tools, such as knowledge_remember, do not save to Cairn.\n" +
   "Say that something was saved to Cairn only after cairn_remember_memory returned success in this turn. " +
-  "If it failed or was not called, say that it was not saved to Cairn.\n" +
+  "If it failed or was not called, say that it was not saved to Cairn. " +
+  "For cairn_transport_failed, cairn_tool_failed or cairn_unavailable, say instead that you do not know whether it was saved.\n" +
   "Do not copy notes found in Cairn into another memory tool unless the user asks. " +
   "Forgetting a note in Cairn does not change OpenClaw's own memory.";
 export const FORGOTTEN_NOTE = "Forgotten in Cairn. OpenClaw's own memory is separate and was not changed. " +

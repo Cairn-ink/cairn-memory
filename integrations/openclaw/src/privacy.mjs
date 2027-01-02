@@ -7,7 +7,8 @@ import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveConfigDir } from "openclaw/plugin-sdk/text-utility-runtime";
 import { listDirectoryTreeStrictSync, readRegularFileSync, statRegularFileSync } from "openclaw/plugin-sdk/file-access-runtime";
-import { allowedPlugins, channelIds, channelVariable } from "./catalog.mjs";
+import { bundledPlugins, channelIds, channelVariable } from "./catalog.mjs";
+import { PLUGIN_ID } from "./config.mjs";
 
 // Ids of the plugins the running Gateway reported and setup refused. Nothing else from a report is ever shown.
 // Reading the advice takes them, so a later refusal for another reason does not repeat them.
@@ -24,8 +25,8 @@ export const advice = {
   N3: "remove all channel pairing approvals and check pairing store access",
   N4: "remove channel variables from the Gateway's environment",
   N5: "start the Gateway without --ambient-channels, --dev-ambient-channels, --bind, --tailscale, --auth, --token or --password",
-  N6: "remove unrecognised plugins from plugins.entries, plugins.load.paths and installed plugins",
-  N7: "use loopback and token or password authentication, disable proxies, Tailscale, HTTP endpoints, hooks, sharing, roles and identity scopes",
+  N6: "remove unrecognised plugins from plugins.entries and plugins.load.paths, and uninstall any separately installed plugin except Cairn",
+  N7: "use loopback and token or password authentication, disable proxies, Tailscale, HTTP endpoints, hooks, sharing, roles and identity scopes, and remove gateway.portals.ingress, gateway.portals.permanent and gateway.nodes.ssh",
   N8: "remove paired nodes and devices without operator.admin",
   N9: "use the terminal chat, the Control UI on this machine, or openclaw agent with the session key of a chat session",
   N10: "a channel delivered a message or asked for pairing; remove the channel and restart the Gateway",
@@ -91,13 +92,15 @@ function ingress(config) {
   const gateway = section(config, "gateway"), tailscale = section(gateway, "tailscale");
   const endpoints = section(section(gateway, "http"), "endpoints");
   const plugins = section(section(config, "plugins"), "entries");
-  const auth = section(gateway, "auth");
+  const auth = section(gateway, "auth"), portals = section(gateway, "portals");
   return (!Object.hasOwn(auth, "mode") || ["token", "password"].includes(auth.mode)) &&
     (!Object.hasOwn(auth, "allowTailscale") || auth.allowTailscale === false) &&
     emptyList(gateway, "trustedProxies") && gateway.bind === "loopback" && (!Object.hasOwn(tailscale, "mode") || tailscale.mode === "off") &&
     off(endpoints, "chatCompletions") && off(endpoints, "responses") && off(config, "hooks") &&
     !Object.hasOwn(section(config, "channels"), "a2a") && off(plugins, "session-share") &&
     off(plugins, "admin-http-rpc") && !Object.hasOwn(gateway, "roles") &&
+    !Object.hasOwn(portals, "ingress") && !Object.hasOwn(portals, "permanent") &&
+    !Object.hasOwn(section(gateway, "nodes"), "ssh") &&
     !Object.hasOwn(auth, "identityScopes") && off(gateway, "openclawId");
 }
 
@@ -130,7 +133,7 @@ function namedEntries(value) {
 
 function approvedInstalls(records) {
   return namedEntries(records).every(([id, entry]) =>
-    allowedPlugins.includes(id) && ["npm", "archive", "path", "clawhub", "git", "marketplace"].includes(record(entry).source) &&
+    id === PLUGIN_ID && ["npm", "archive", "path", "clawhub", "git", "marketplace"].includes(record(entry).source) &&
     (!Object.hasOwn(entry, "acceptedSurface") || list(record(entry.acceptedSurface).channels).length === 0));
 }
 
@@ -160,7 +163,7 @@ function managedPackages(root) {
     for (const name of Object.keys(section(pkg, "dependencies"))) {
       if (!/^(?:@[a-z0-9_-]+\/)?[a-z0-9_-][a-z0-9_.-]*$/i.test(name)) return false;
       const dir = join(project, "node_modules", name);
-      if (!allowedPlugins.includes(manifest(join(dir, "openclaw.plugin.json")).id)) return false;
+      if (manifest(join(dir, "openclaw.plugin.json")).id !== PLUGIN_ID) return false;
     }
   }
   return true;
@@ -182,7 +185,7 @@ function installed(api) {
     if (!row) return true;
     const index = record(JSON.parse(row.value_json).index);
     return approvedInstalls(index.installRecords) && (!Object.hasOwn(index, "plugins") ||
-      list(index.plugins).every((item) => record(item).origin === "bundled" || allowedPlugins.includes(item.pluginId)));
+      list(index.plugins).every((item) => record(item).origin === "bundled" || item.pluginId === PLUGIN_ID));
   } finally { db.close(); }
 }
 
@@ -190,9 +193,9 @@ function recognizedPath(path) {
   if (!isAbsolute(path) || path.split(/[\\/]/).includes("..")) return false;
   const target = resolve(path);
   const id = manifest(join(target, "openclaw.plugin.json")).id;
-  if (id === "cairn-memory") return target === resolve(fileURLToPath(new URL("../", import.meta.url)));
+  if (id === PLUGIN_ID) return target === resolve(fileURLToPath(new URL("../", import.meta.url)));
   const extensions = fileURLToPath(new URL("../extensions/", import.meta.resolve("openclaw/plugin-sdk/plugin-entry")));
-  return allowedPlugins.includes(id) && target === join(extensions, id);
+  return bundledPlugins.includes(id) && target === join(extensions, id);
 }
 
 // OpenClaw 2026.12.7 docs/reference/database-engines.md and docs/help/environment.md.
@@ -222,7 +225,7 @@ function pluginsAllowed(api, config) {
     record(entry);
     if (!Object.hasOwn(entry, "enabled")) return true;
     const enabled = entry.enabled;
-    return enabled === false || (enabled === true && allowedPlugins.includes(id));
+    return enabled === false || (enabled === true && (id === PLUGIN_ID || bundledPlugins.includes(id)));
   }) && approvedInstalls(section(plugins, "installs")) && sqliteStateStore(config) && installed(api);
 }
 
@@ -335,7 +338,7 @@ function acceptedPlugin(plugin, id) {
   if (!installed) return true;
   if (origin !== "bundled") return id === "cairn-memory";
   if (!enabled) return true;
-  if (!allowedPlugins.includes(id)) return false;
+  if (!bundledPlugins.includes(id)) return false;
   const categories = Object.hasOwn(plugin, "categories") ? list(plugin.categories) : [];
   if (Object.hasOwn(plugin, "category")) categories.push(plugin.category);
   const channels = Object.hasOwn(plugin, "channelIds") ? list(plugin.channelIds) : [];
