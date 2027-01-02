@@ -1,7 +1,7 @@
 // OpenClaw 2026.12.7 to 2026.12.25, docs/plugins/plugin-inventory.md (core npm package).
 // llmman, a model provider, is bundled and on by default since 2026.12.9.
-export const allowedPlugins = Object.freeze([
-  "cairn-memory", "active-memory", "advisor", "agent-guidance", "agentsapi", "alibaba", "anthropic",
+export const bundledPlugins = Object.freeze([
+  "active-memory", "advisor", "agent-guidance", "agentsapi", "alibaba", "anthropic",
   "apple-fm", "autoreview", "azure-speech", "bifrost", "bonjour", "browser", "canvas", "clawrouter",
   "cloudflare", "code-mode-quickjs", "copilot-proxy", "crabbox", "cua-computer", "deep-research",
   "deepgram", "device-pair", "document-extract", "elevenlabs", "fal", "file-transfer", "geolocation",
