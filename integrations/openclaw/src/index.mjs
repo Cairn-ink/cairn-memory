@@ -3,7 +3,7 @@ import { definePluginEntry, buildJsonPluginConfigSchema } from "openclaw/plugin-
 import { join } from "node:path";
 import { configSchema, DEFAULT_ENDPOINT, PLUGIN_ID, removeAutomaticRecall } from "./config.mjs";
 import { createHostedClient, failure } from "./hosted.mjs";
-import { toolSchemas } from "./tools.mjs";
+import { promptGuidance, toolSchemas } from "./tools.mjs";
 import { runSetup } from "./setup.mjs";
 import { withRecallPause } from "./pause.mjs";
 export default definePluginEntry({
@@ -41,7 +41,7 @@ export default definePluginEntry({
           },
         };
       },
-    }, { name: schema.name, optional: true });
+    }, { name: schema.name, optional: true, promptGuidance });
     api.registerCli(({ program }) => {
       const cairn = program.command("cairn").description("Configure hosted Cairn memory");
       cairn.command("setup").description("Validate and save a memory-only credential")
